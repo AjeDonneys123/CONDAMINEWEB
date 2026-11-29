@@ -472,23 +472,8 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
       <div className="login-card narrow">
         <h2 className="app-logo">Connexion</h2>
         <p className="app-subtitle">Choisis ton mode de connexion</p>
-        <a
-          href="/capconda.zip?v=0.3.2"
-          download="capconda.zip"
-          className="login-extension-download"
-          title="Télécharger l’extension Chrome CondaWeb"
-        >
-          <span>🧩</span>
-          <span>
-            Télécharger CapConda
-            <small>Capture d’écran et outils IA · Windows et Mac</small>
-          </span>
-        </a>
+        <InstallAppButton />
         {devFinderEnabled && <div className="dev-mode-badge">DEV ON</div>}
-
-        <div className="mt-5">
-          <InstallAppButton />
-        </div>
         <form onSubmit={handleLogin} className="login-inputs mt-6">
           {googleClientId && (
             <div className="login-google-section login-google-primary">

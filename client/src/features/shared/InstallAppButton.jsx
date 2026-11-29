@@ -43,14 +43,18 @@ export default function InstallAppButton({ compact = false }) {
   return (
     <>
       <button type="button" onClick={() => void install()} className={`install-app-button ${compact ? 'compact' : ''}`}>
-        📱 {compact ? 'INSTALLER' : 'Installer CondaWeb sur mon téléphone'}
+        <span className="install-app-icon">📱</span>
+        <span className="install-app-label">
+          {compact ? 'CondaApp' : 'Télécharger CondaApp'}
+          {!compact && <small>Application élève · Android et iPhone</small>}
+        </span>
       </button>
       {helpOpen && (
-        <div className="install-help-backdrop" role="dialog" aria-modal="true" aria-label="Installer CondaWeb">
+        <div className="install-help-backdrop" role="dialog" aria-modal="true" aria-label="Installer CondaApp">
           <div className="install-help-card">
             <button type="button" className="install-help-close" onClick={() => setHelpOpen(false)} aria-label="Fermer">×</button>
             <div className="install-help-icon">📱</div>
-            <h2>Installer CondaWeb</h2>
+            <h2>Installer CondaApp</h2>
             {isIos ? (
               <ol>
                 <li>Ouvre cette page dans <strong>Safari</strong>.</li>
@@ -64,7 +68,7 @@ export default function InstallAppButton({ compact = false }) {
                 <li>Confirme avec <strong>Installer</strong>.</li>
               </ol>
             )}
-            <p>L’icône CondaWeb apparaîtra ensuite avec tes autres applications.</p>
+            <p>L’icône CondaApp apparaîtra ensuite avec tes autres applications.</p>
             <button type="button" className="install-help-ok" onClick={() => setHelpOpen(false)}>J’ai compris</button>
           </div>
         </div>

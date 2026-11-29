@@ -1,7 +1,7 @@
 {
-  "name": "CondaWeb Élève",
-  "short_name": "CondaWeb",
-  "description": "Cours, activités, révisions et suivi scolaire CondaWeb.",
+  "name": "CondaApp",
+  "short_name": "CondaApp",
+  "description": "L’application élève de CondaWeb : travail, révisions et suivi scolaire.",
   "lang": "fr",
   "start_url": "/",
   "scope": "/",
