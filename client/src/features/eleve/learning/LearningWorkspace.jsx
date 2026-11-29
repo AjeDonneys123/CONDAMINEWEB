@@ -18,6 +18,73 @@ const normalize = (txt = '') =>
         .replace(/\s+/g, ' ')
         .trim();
 
+const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKey = '') => {
+    const expected = String(expectedRaw || '').trim();
+    if (!expected) return [];
+    const unique = [];
+    const seen = new Set();
+    const push = (val) => {
+        const clean = String(val || '').trim();
+        const k = clean.toLowerCase();
+        if (!clean || seen.has(k)) return;
+        seen.add(k);
+        unique.push(clean);
+    };
+    push(expected);
+    (Array.isArray(savedChoices) ? savedChoices : []).forEach(push);
+    // Si la reponse est une annee pure (ex: 610) et qu'il manque des distracteurs,
+    // generer des annees plausibles plutot que de melanger des categories.
+    if (unique.length < 4 && /^\d{3,4}$/.test(expected)) {
+        const year = Number.parseInt(expected, 10);
+        const offsets = year < 1000 ? [-40, 12, 22, -25, 38] : (year < 1800 ? [-15, 10, 26, -30] : [-12, 6, 15, -6]);
+        const maxYear = new Date().getFullYear();
+        for (const delta of offsets) {
+            if (unique.length >= 4) break;
+            const c = year + delta;
+            if (c > 0 && c <= maxYear && c !== year) push(String(c));
+        }
+    }
+    const list = unique.slice(0, 4);
+    if (list.length < 2) return [];
+    const seed = String(seedKey || expected).split('').reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) % 997, 7);
+    return list
+        .map((value, idx) => ({ value, rank: ((seed + idx * 17) % 13) }))
+        .sort((a, b) => a.rank - b.rank)
+        .map((entry) => entry.value);
+};
+
+const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) => {
+    // Reconstruit uniquement la ligne/phrase contenant targetIndex,
+    // avec les autres trous de la meme ligne affiches comme texte normal.
+    let before = '';
+    for (let i = targetIndex; i >= 0; i -= 1) {
+        const chunk = String(parts[i] || '');
+        const nl = chunk.lastIndexOf('\n');
+        if (nl >= 0) {
+            before = chunk.slice(nl + 1) + before;
+            break;
+        }
+        before = chunk + before;
+        if (i > 0) before = String(blanks[i - 1]?.raw || '') + before;
+    }
+    let after = '';
+    for (let i = targetIndex + 1; i < parts.length; i += 1) {
+        const chunk = String(parts[i] || '');
+        const nl = chunk.indexOf('\n');
+        if (nl >= 0) {
+            after += chunk.slice(0, nl);
+            break;
+        }
+        after += chunk;
+        if (i < blanks.length) after += String(blanks[i]?.raw || '');
+    }
+    const cleanBefore = before
+        .replace(/^\s*(?:partie\s+)?(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+)[^\n]*$/i, '')
+        .replace(/^\s*(?:\d{1,2}\s*[-.)]\s*|[•\-–—]\s*)/, '')
+        .trimStart();
+    return { before: cleanBefore, after: after.trimEnd() };
+};
+
 const normalizeDifficultAnswer = (txt = '') => normalize(txt)
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -761,7 +828,12 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [quizStates, setQuizStates] = useState({});
     const [easyQuizSelections, setEasyQuizSelections] = useState({});
     const [easyQuizChecked, setEasyQuizChecked] = useState({});
+    const [easyQuizCursor, setEasyQuizCursor] = useState({});
+    const [easyQuizWrongChoices, setEasyQuizWrongChoices] = useState({});
     const [fillDifficultyOverride, setFillDifficultyOverride] = useState({});
+    const [fillCardCursor, setFillCardCursor] = useState({});
+    const [fillCardFeedback, setFillCardFeedback] = useState({});
+    const [fillCardCompleted, setFillCardCompleted] = useState({});
     const [questionFeedback, setQuestionFeedback] = useState(null);
     const [questionSuccessFlash, setQuestionSuccessFlash] = useState(false);
     const studentRewardKey = `condaweb-training-points-v1:${String(user?._id || user?.id || user?.name || 'student').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -3475,73 +3547,148 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     const stepKey = String(currentStep.id || stepIndex);
                     const quizQuestions = (Array.isArray(currentStep.quizQuestions) ? currentStep.quizQuestions : [])
                         .filter((q) => String(q?.question || '').trim() || (Array.isArray(q?.choices) && q.choices.some((c) => String(c || '').trim())));
+                    if (quizQuestions.length === 0) {
+                        return <div className="learning-missing">Aucune question QCM configurée pour cette étape.</div>;
+                    }
                     const selectedMap = easyQuizSelections[stepKey] || {};
-                    const isChecked = easyQuizChecked[stepKey] === true;
+                    const wrongMap = easyQuizWrongChoices[stepKey] || {};
+                    const cursor = Math.max(0, Math.min(quizQuestions.length - 1, Number(easyQuizCursor[stepKey] || 0)));
+                    const quizQuestion = quizQuestions[cursor];
+                    const qKey = String(quizQuestion.id || cursor);
+                    const chosen = selectedMap[qKey];
+                    const correctIndex = Number(quizQuestion.correctIndex || 0);
+                    const isAnsweredRight = Number.isInteger(chosen) && chosen === correctIndex;
+                    const wrongList = Array.isArray(wrongMap[qKey]) ? wrongMap[qKey] : [];
+                    const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
+                    const answeredCount = quizQuestions.filter((q, idx) => {
+                        const k = String(q.id || idx);
+                        return Number.isInteger(selectedMap[k]) && selectedMap[k] === Number(q.correctIndex || 0);
+                    }).length;
+                    const pct = Math.round((answeredCount / quizQuestions.length) * 100);
+
+                    const handleSelectEasyChoice = (cIdx) => {
+                        if (isAnsweredRight) return;
+                        setGateHint('');
+                        if (cIdx === correctIndex) {
+                            const nextSelections = { ...selectedMap, [qKey]: cIdx };
+                            setEasyQuizSelections((prev) => ({ ...prev, [stepKey]: nextSelections }));
+                            setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: false }));
+                            awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
+                            if (cursor < quizQuestions.length - 1) {
+                                window.setTimeout(() => {
+                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(quizQuestions.length - 1, cursor + 1) }));
+                                }, 550);
+                            }
+                        } else {
+                            setEasyQuizWrongChoices((prev) => ({
+                                ...prev,
+                                [stepKey]: {
+                                    ...(prev[stepKey] || {}),
+                                    [qKey]: [...new Set([...wrongList, cIdx])]
+                                }
+                            }));
+                        }
+                    };
+
                     return (
-                        <div className="learning-quiz-list">
-                            <div className="learning-quiz-intro">
-                                🟢 Niveau facile · Choisis la bonne réponse pour chaque question.
+                        <div className="mx-auto max-w-2xl">
+                            <div className="mb-3 flex items-center justify-between gap-3">
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-800">
+                                    🟢 Niveau facile
+                                </span>
+                                <span className="text-xs font-black text-slate-500">
+                                    Question {cursor + 1} / {quizQuestions.length}
+                                </span>
                             </div>
-                            {quizQuestions.length === 0 ? (
-                                <div className="learning-missing">Aucune question QCM configurée pour cette étape.</div>
-                            ) : quizQuestions.map((quizQuestion, qIdx) => {
-                                const qKey = String(quizQuestion.id || qIdx);
-                                const chosen = selectedMap[qKey];
-                                const correctIndex = Number(quizQuestion.correctIndex || 0);
-                                const isRight = isChecked && Number.isInteger(chosen) && chosen === correctIndex;
-                                const isWrong = isChecked && (!Number.isInteger(chosen) || chosen !== correctIndex);
-                                const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
-                                return (
-                                    <article
-                                        key={qKey}
-                                        className={`learning-quiz-item ${isRight ? 'is-correct' : ''} ${isWrong ? 'is-incorrect' : ''}`}
+                            <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                <div className="h-full rounded-full bg-emerald-500 transition-all duration-300" style={{ width: `${Math.max(8, pct)}%` }} />
+                            </div>
+                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                                <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
+                                    {quizQuestion.question || `Question ${cursor + 1}`}
+                                </div>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    {choices.map((choiceText, cIdx) => {
+                                        if (!String(choiceText || '').trim()) return null;
+                                        const isCorrectPicked = isAnsweredRight && cIdx === correctIndex;
+                                        const isWrongPicked = wrongList.includes(cIdx);
+                                        return (
+                                            <button
+                                                key={`${qKey}_c_${cIdx}`}
+                                                type="button"
+                                                disabled={isAnsweredRight || isWrongPicked}
+                                                onClick={() => handleSelectEasyChoice(cIdx)}
+                                                className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition sm:text-base ${
+                                                    isCorrectPicked
+                                                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
+                                                        : isWrongPicked
+                                                            ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
+                                                            : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
+                                                }`}
+                                            >
+                                                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
+                                                    isCorrectPicked
+                                                        ? 'bg-emerald-500 text-white'
+                                                        : isWrongPicked
+                                                            ? 'bg-rose-400 text-white'
+                                                            : 'bg-white text-slate-600 border border-slate-200'
+                                                }`}>
+                                                    {isCorrectPicked ? '✓' : isWrongPicked ? '✕' : String.fromCharCode(65 + cIdx)}
+                                                </span>
+                                                <span className="flex-1">{choiceText}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                {isAnsweredRight && (
+                                    <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
+                                        <span>✓ Bonne réponse !</span>
+                                        {cursor < quizQuestions.length - 1 ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: cursor + 1 }))}
+                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                            >
+                                                Question suivante →
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={handleValidate}
+                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                            >
+                                                Terminer le niveau facile ✓
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                                {!isAnsweredRight && wrongList.length > 0 && (
+                                    <div className="mt-4 rounded-2xl bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700">
+                                        Pas tout à fait — choisis une autre réponse.
+                                    </div>
+                                )}
+                            </article>
+                            {quizQuestions.length > 1 && (
+                                <div className="mt-4 flex items-center justify-between text-xs font-bold text-slate-500">
+                                    <button
+                                        type="button"
+                                        disabled={cursor <= 0}
+                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.max(0, cursor - 1) }))}
+                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                                     >
-                                        <div className="learning-quiz-head">
-                                            <div>
-                                                <span className="learning-quiz-number">Question {qIdx + 1}</span>
-                                                <div className="learning-question">{quizQuestion.question || `Question ${qIdx + 1}`}</div>
-                                            </div>
-                                            <span className="learning-quiz-status">
-                                                {isRight ? '✓ Validée' : (isWrong ? 'À revoir' : 'QCM')}
-                                            </span>
-                                        </div>
-                                        <div className="grid grid-cols-1 gap-2 mt-2 sm:grid-cols-2">
-                                            {choices.map((choiceText, cIdx) => {
-                                                if (!String(choiceText || '').trim()) return null;
-                                                const active = chosen === cIdx;
-                                                const showCorrect = isChecked && active && cIdx === correctIndex;
-                                                const showWrong = isChecked && active && cIdx !== correctIndex;
-                                                return (
-                                                    <button
-                                                        key={`${qKey}_c_${cIdx}`}
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setEasyQuizSelections((prev) => ({
-                                                                ...prev,
-                                                                [stepKey]: { ...(prev[stepKey] || {}), [qKey]: cIdx }
-                                                            }));
-                                                            setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: false }));
-                                                            setGateHint('');
-                                                        }}
-                                                        className={`rounded-xl border-2 px-3 py-2.5 text-left text-sm font-bold transition ${
-                                                            showCorrect
-                                                                ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
-                                                                : showWrong
-                                                                    ? 'border-rose-500 bg-rose-50 text-rose-900'
-                                                                    : active
-                                                                        ? 'border-blue-500 bg-blue-50 text-blue-900'
-                                                                        : 'border-slate-200 bg-white text-slate-800 hover:border-blue-300'
-                                                        }`}
-                                                    >
-                                                        <span className="mr-2 font-black">{String.fromCharCode(65 + cIdx)}.</span>
-                                                        {choiceText}
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-                                    </article>
-                                );
-                            })}
+                                        ← Précédente
+                                    </button>
+                                    <span>{answeredCount} / {quizQuestions.length} réussie{answeredCount > 1 ? 's' : ''}</span>
+                                    <button
+                                        type="button"
+                                        disabled={cursor >= quizQuestions.length - 1}
+                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(quizQuestions.length - 1, cursor + 1) }))}
+                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                                    >
+                                        Suivante →
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     );
                 })()}
@@ -3571,36 +3718,287 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 {!!studentGptStatus && <div className="learning-meta">{studentGptStatus}</div>}
                             </div>
                         )}
-                        {!isHardRecitation && <>
-                        {questionItems.some((item) => item.validationType === 'fill_blanks') && (
-                            <div className="mb-3 flex flex-wrap items-center gap-2">
-                                {(() => {
-                                    const stepKey = String(currentStep.id || stepIndex);
-                                    const effectiveMode = fillDifficultyOverride[stepKey]
-                                        || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                        {!isHardRecitation && (() => {
+                            const hasOnlyFillBlanks = questionItems.length > 0 && questionItems.every((item) => item.validationType === 'fill_blanks');
+                            if (hasOnlyFillBlanks) {
+                                const stepKey = String(currentStep.id || stepIndex);
+                                const effectiveMode = fillDifficultyOverride[stepKey]
+                                    || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                                const cards = [];
+                                questionItems.forEach((item) => {
+                                    const parsed = parseFillBlankText(item.question);
+                                    parsed.blanks.forEach((blank, bIdx) => {
+                                        const sentence = extractSingleBlankSentence(parsed.parts, parsed.blanks, bIdx);
+                                        const cardId = `${item.id}::${bIdx}`;
+                                        const choices = effectiveMode !== 'hard'
+                                            ? buildCoherentStudentChoices(parsed.answers[bIdx], item.blankChoices?.[bIdx], cardId)
+                                            : [];
+                                        cards.push({
+                                            cardId,
+                                            itemId: item.id,
+                                            blankIndex: bIdx,
+                                            blank,
+                                            expected: parsed.answers[bIdx] || blank.raw || '',
+                                            placeholder: parsed.placeholders?.[bIdx] || blank.placeholder || '',
+                                            before: sentence.before,
+                                            after: sentence.after,
+                                            choices
+                                        });
+                                    });
+                                });
+                                if (cards.length > 0) {
+                                    const cursor = Math.max(0, Math.min(cards.length - 1, Number(fillCardCursor[stepKey] || 0)));
+                                    const card = cards[cursor];
+                                    const completedMap = fillCardCompleted[stepKey] || {};
+                                    const cardDone = completedMap[card.cardId] === true;
+                                    const feedback = fillCardFeedback[stepKey]?.[card.cardId] || null;
+                                    const currentVal = String((currentQuizState.blankAnswers?.[card.itemId] || [])[card.blankIndex] || '');
+                                    const doneCount = cards.filter((c) => completedMap[c.cardId] === true).length;
+                                    const pct = Math.round((doneCount / cards.length) * 100);
+
+                                    const advanceOrFinishCard = (nextCompletedMap) => {
+                                        const allDone = cards.every((c) => nextCompletedMap[c.cardId] === true);
+                                        if (allDone) {
+                                            awardLearningStars(`success:${currentQuizKey}`, 40);
+                                            window.setTimeout(() => { void finishQuestionPage(); }, 500);
+                                        } else {
+                                            const nextIdx = cards.findIndex((c, idx) => idx > cursor && !nextCompletedMap[c.cardId]);
+                                            const fallbackIdx = nextIdx >= 0 ? nextIdx : cards.findIndex((c) => !nextCompletedMap[c.cardId]);
+                                            if (fallbackIdx >= 0) {
+                                                window.setTimeout(() => {
+                                                    setFillCardCursor((prev) => ({ ...prev, [stepKey]: fallbackIdx }));
+                                                }, 550);
+                                            }
+                                        }
+                                    };
+
+                                    const submitSingleCardAnswer = (candidateValue) => {
+                                        const val = String(candidateValue ?? currentVal).trim();
+                                        updateBlankAnswer(card.itemId, card.blankIndex, val);
+                                        const isOk = evaluateFillBlankAnswer(card.blank, val);
+                                        if (isOk) {
+                                            const nextCompleted = { ...completedMap, [card.cardId]: true };
+                                            setFillCardCompleted((prev) => ({ ...prev, [stepKey]: nextCompleted }));
+                                            setFillCardFeedback((prev) => ({
+                                                ...prev,
+                                                [stepKey]: { ...(prev[stepKey] || {}), [card.cardId]: { status: 'correct', wrongValues: [] } }
+                                            }));
+                                            awardLearningStars(`fill-card:${stepKey}:${card.cardId}`, 4);
+                                            setGateHint('');
+                                            advanceOrFinishCard(nextCompleted);
+                                        } else {
+                                            const prevWrong = Array.isArray(feedback?.wrongValues) ? feedback.wrongValues : [];
+                                            setFillCardFeedback((prev) => ({
+                                                ...prev,
+                                                [stepKey]: {
+                                                    ...(prev[stepKey] || {}),
+                                                    [card.cardId]: {
+                                                        status: 'incorrect',
+                                                        wrongValues: [...new Set([...prevWrong, val])]
+                                                    }
+                                                }
+                                            }));
+                                            if (effectiveMode === 'hard' && val) {
+                                                const key = normalizeDifficultAnswer(card.expected);
+                                                if (key) {
+                                                    const nextWords = {
+                                                        ...(masteryPath.wordsToLearn || {}),
+                                                        [key]: {
+                                                            expected: card.expected,
+                                                            lastAnswer: val,
+                                                            count: Number(masteryPath.wordsToLearn?.[key]?.count || 0) + 1,
+                                                            updatedAt: new Date().toISOString()
+                                                        }
+                                                    };
+                                                    persistMasteryPath({ ...masteryPath, wordsToLearn: nextWords });
+                                                }
+                                            }
+                                        }
+                                    };
+
+                                    const wrongValues = Array.isArray(feedback?.wrongValues) ? feedback.wrongValues : [];
                                     return (
-                                        <>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
-                                                className={`rounded-xl border-2 px-3 py-1.5 text-xs font-black ${effectiveMode === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-600'}`}
-                                            >
-                                                🔵 Moyen (4 choix par trou)
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
-                                                className={`rounded-xl border-2 px-3 py-1.5 text-xs font-black ${effectiveMode === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-600'}`}
-                                            >
-                                                🟣 Difficile (sans choix)
-                                            </button>
-                                        </>
+                                        <div className="mx-auto max-w-2xl">
+                                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
+                                                        className={`rounded-full border-2 px-3 py-1 text-xs font-black transition ${effectiveMode === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-500'}`}
+                                                    >
+                                                        🔵 Moyen · 4 choix
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
+                                                        className={`rounded-full border-2 px-3 py-1 text-xs font-black transition ${effectiveMode === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-500'}`}
+                                                    >
+                                                        🟣 Difficile · sans choix
+                                                    </button>
+                                                </div>
+                                                <span className="text-xs font-black text-slate-500">
+                                                    Question {cursor + 1} / {cards.length}
+                                                </span>
+                                            </div>
+                                            <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                                <div className={`h-full rounded-full transition-all duration-300 ${effectiveMode === 'hard' ? 'bg-violet-500' : 'bg-blue-500'}`} style={{ width: `${Math.max(8, pct)}%` }} />
+                                            </div>
+
+                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                                                <div className="mb-5 text-lg font-bold leading-relaxed text-slate-800 sm:text-xl">
+                                                    <span>{card.before}</span>
+                                                    <span className={`mx-1.5 inline-block rounded-xl border-2 px-3 py-0.5 font-black align-baseline ${
+                                                        cardDone
+                                                            ? 'border-emerald-400 bg-emerald-50 text-emerald-800'
+                                                            : feedback?.status === 'incorrect'
+                                                                ? 'border-rose-400 bg-rose-50 text-rose-700'
+                                                                : effectiveMode === 'hard'
+                                                                    ? 'border-violet-300 bg-violet-50 text-violet-800'
+                                                                    : 'border-blue-300 bg-blue-50 text-blue-800'
+                                                    }`}>
+                                                        {cardDone ? card.expected : (currentVal || card.placeholder || '________')}
+                                                    </span>
+                                                    <span>{card.after}</span>
+                                                </div>
+
+                                                {card.choices.length >= 2 && effectiveMode !== 'hard' ? (
+                                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                                        {card.choices.map((choiceOpt, cIdx) => {
+                                                            const isRightChoice = cardDone && normalize(choiceOpt) === normalize(card.expected);
+                                                            const isWrongChoice = wrongValues.some((w) => normalize(w) === normalize(choiceOpt));
+                                                            return (
+                                                                <button
+                                                                    key={`${card.cardId}_choice_${cIdx}`}
+                                                                    type="button"
+                                                                    disabled={cardDone || isWrongChoice}
+                                                                    onClick={() => submitSingleCardAnswer(choiceOpt)}
+                                                                    className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition sm:text-base ${
+                                                                        isRightChoice
+                                                                            ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
+                                                                            : isWrongChoice
+                                                                                ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
+                                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-blue-400 hover:bg-blue-50/40 active:scale-[0.99]'
+                                                                    }`}
+                                                                >
+                                                                    <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
+                                                                        isRightChoice
+                                                                            ? 'bg-emerald-500 text-white'
+                                                                            : isWrongChoice
+                                                                                ? 'bg-rose-400 text-white'
+                                                                                : 'bg-white text-slate-600 border border-slate-200'
+                                                                    }`}>
+                                                                        {isRightChoice ? '✓' : isWrongChoice ? '✕' : String.fromCharCode(65 + cIdx)}
+                                                                    </span>
+                                                                    <span className="flex-1">{choiceOpt}</span>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                ) : (
+                                                    <div className="space-y-3">
+                                                        <div className="flex items-center gap-2">
+                                                            <input
+                                                                type="text"
+                                                                className="flex-1 rounded-2xl border-2 border-violet-300 bg-white px-4 py-3 text-base font-bold text-slate-900 outline-none focus:border-violet-500"
+                                                                value={currentVal}
+                                                                disabled={cardDone}
+                                                                placeholder={card.placeholder ? `Écris ta réponse (${card.placeholder})…` : 'Écris ta réponse…'}
+                                                                onChange={(e) => updateBlankAnswer(card.itemId, card.blankIndex, e.target.value)}
+                                                                onKeyDown={(e) => {
+                                                                    if (e.key === 'Enter' && !cardDone && currentVal.trim()) {
+                                                                        e.preventDefault();
+                                                                        submitSingleCardAnswer(currentVal);
+                                                                    }
+                                                                }}
+                                                                autoFocus
+                                                            />
+                                                            {!cardDone && (
+                                                                <button
+                                                                    type="button"
+                                                                    className={`learning-quiz-mic learning-fill-mic ${activeBlankMic === `${card.itemId}:${card.blankIndex}` ? 'is-recording' : ''}`}
+                                                                    title="Dicter la réponse"
+                                                                    onClick={() => dictateBlank(card.itemId, card.blankIndex)}
+                                                                >🎙️</button>
+                                                            )}
+                                                            {!cardDone && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={!currentVal.trim()}
+                                                                    onClick={() => submitSingleCardAnswer(currentVal)}
+                                                                    className="rounded-2xl bg-violet-600 px-5 py-3 text-sm font-black text-white hover:bg-violet-700 disabled:opacity-40"
+                                                                >
+                                                                    Valider
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                        {feedback?.status === 'incorrect' && !cardDone && (
+                                                            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-bold text-rose-800">
+                                                                Réponse attendue : <strong className="text-emerald-700">{card.expected}</strong> — recopie-la pour la mémoriser.
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+
+                                                {cardDone && (
+                                                    <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
+                                                        <span>✓ Bien joué !</span>
+                                                        {cursor < cards.length - 1 ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setFillCardCursor((prev) => ({ ...prev, [stepKey]: cursor + 1 }))}
+                                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                                            >
+                                                                Question suivante →
+                                                            </button>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    awardLearningStars(`success:${currentQuizKey}`, 40);
+                                                                    void finishQuestionPage();
+                                                                }}
+                                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                                            >
+                                                                Valider cette étape ✓
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                                {!cardDone && feedback?.status === 'incorrect' && card.choices.length >= 2 && effectiveMode !== 'hard' && (
+                                                    <div className="mt-4 rounded-2xl bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700">
+                                                        Pas tout à fait — choisis une autre réponse.
+                                                    </div>
+                                                )}
+                                            </article>
+
+                                            {cards.length > 1 && (
+                                                <div className="mt-4 flex items-center justify-between text-xs font-bold text-slate-500">
+                                                    <button
+                                                        type="button"
+                                                        disabled={cursor <= 0}
+                                                        onClick={() => setFillCardCursor((prev) => ({ ...prev, [stepKey]: Math.max(0, cursor - 1) }))}
+                                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                                                    >
+                                                        ← Précédente
+                                                    </button>
+                                                    <span>{doneCount} / {cards.length} validée{doneCount > 1 ? 's' : ''}</span>
+                                                    <button
+                                                        type="button"
+                                                        disabled={cursor >= cards.length - 1}
+                                                        onClick={() => setFillCardCursor((prev) => ({ ...prev, [stepKey]: Math.min(cards.length - 1, cursor + 1) }))}
+                                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                                                    >
+                                                        Suivante →
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
                                     );
-                                })()}
-                            </div>
-                        )}
+                                }
+                            }
+                            return <>
                         <div className="learning-quiz-intro">
-                            Complète le texte à trous. Les accents, apostrophes, tirets et variantes de caractères français sont acceptés avec souplesse.
+                            Complète les questions ci-dessous.
                         </div>
                         <div className="learning-quiz-list">
                             {questionItems.map((item, index) => {
@@ -3819,7 +4217,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 </button>
                             </div>
                         )}
-                        </>}
+                        </>; })()}
                     </>
                 )}
             </div>

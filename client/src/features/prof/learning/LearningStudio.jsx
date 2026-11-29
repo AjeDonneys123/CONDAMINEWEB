@@ -144,6 +144,83 @@ const normalizeFillBlankForTest = (value = '') => String(value || '')
     .join(' ')
     .trim();
 
+const classifyBlankCategory = (value = '', placeholder = '') => {
+    const text = String(value || '').trim();
+    const hint = String(placeholder || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    if (/^\d{3,4}\s*[-–—]\s*\d{3,4}$/.test(text)) return 'year_range';
+    if (/^\d{3,4}$/.test(text)) return 'year';
+    if (/^(?:[ivx]+e?|\d{1,2}e?)\s*si[eè]cle/i.test(text) || /\bsiecle\b/.test(hint)) return 'century';
+    if (/^\d{1,2}\s+(?:janvier|f[eé]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[eé]cembre)\s+\d{3,4}$/i.test(text)) return 'full_date';
+    if (/\b(date|annee|periode|chronologie|epoque)\b/.test(hint)) {
+        if (/^\d{3,4}$/.test(text)) return 'year';
+        return 'date';
+    }
+    if (/^\d[\d\s.,]*%?$/.test(text)) return 'number';
+    if (/\b(personnage|roi|reine|empereur|dirigeant|prophete|marchand|chef|auteur|general|president|homme|femme|personne|monarque|figure|acteur|groupe|peuple)\b/.test(hint)) return 'person';
+    if (/\b(lieu|ville|cite|capitale|pays|region|continent|mer|fleuve|bataille|empire|royaume|territoire|espace|zone)\b/.test(hint)) return 'place';
+    if (/\b(religion|notion|concept|regime|systeme|texte|traite|loi|accord|idee|courant|mouvement|institution|terme|mot)\b/.test(hint)) return 'concept';
+    if (/^[A-ZÉÈÊËÀÂÄÔÖÙÛÜÇ]/.test(text)) return 'proper';
+    return 'common';
+};
+
+const generateCoherentTemporalDistractors = (value = '', category = '') => {
+    const text = String(value || '').trim();
+    if (category === 'year') {
+        const year = Number.parseInt(text, 10);
+        if (!Number.isFinite(year)) return [];
+        const offsets = year < 1000
+            ? [-40, 12, 22, -25, 38, -60]
+            : year < 1800
+                ? [-15, 10, 26, -30, 18, -8]
+                : [-12, 6, 15, -6, 22, -20];
+        const maxYear = new Date().getFullYear();
+        const out = [];
+        for (const delta of offsets) {
+            const candidate = year + delta;
+            if (candidate <= 0 || candidate > maxYear || candidate === year) continue;
+            const formatted = String(candidate);
+            if (!out.includes(formatted)) out.push(formatted);
+            if (out.length >= 3) break;
+        }
+        return out;
+    }
+    if (category === 'year_range') {
+        const match = text.match(/^(\d{3,4})\s*([-–—])\s*(\d{3,4})$/);
+        if (!match) return [];
+        const start = Number.parseInt(match[1], 10);
+        const sep = match[2];
+        const end = Number.parseInt(match[3], 10);
+        const span = Math.max(1, end - start);
+        return [-20, 15, -10, 30]
+            .map((delta) => `${start + delta}${sep}${start + delta + span}`)
+            .filter((item) => item !== text)
+            .slice(0, 3);
+    }
+    if (category === 'century') {
+        const romans = ['Ier', 'IIe', 'IIIe', 'IVe', 'Ve', 'VIe', 'VIIe', 'VIIIe', 'IXe', 'Xe', 'XIe', 'XIIe', 'XIIIe', 'XIVe', 'XVe', 'XVIe', 'XVIIe', 'XVIIIe', 'XIXe', 'XXe', 'XXIe'];
+        const match = text.match(/^([IVX]+e?r?|\d{1,2}e?r?)(\s*si[eè]cle.*)$/i);
+        if (!match) return [];
+        const suffix = match[2];
+        const idx = romans.findIndex((r) => r.toLowerCase() === match[1].toLowerCase() || r.replace(/er|e$/i, '').toLowerCase() === match[1].replace(/er|e$/i, '').toLowerCase());
+        if (idx < 0) return [];
+        const picks = [idx - 2, idx - 1, idx + 1, idx + 2, idx + 3]
+            .filter((n) => n >= 0 && n < romans.length && n !== idx)
+            .map((n) => `${romans[n]}${suffix}`);
+        return picks.slice(0, 3);
+    }
+    if (category === 'full_date') {
+        const match = text.match(/^(\d{1,2}\s+[a-zéûîôà]+\s+)(\d{3,4})$/i);
+        if (!match) return [];
+        const year = Number.parseInt(match[2], 10);
+        return [-10, 4, 15].map((delta) => `${match[1]}${year + delta}`);
+    }
+    return [];
+};
+
 const collectBlankDistractorPool = (texts = []) => {
     const seen = new Set();
     const pool = [];
@@ -154,15 +231,30 @@ const collectBlankDistractorPool = (texts = []) => {
             const key = candidate.toLowerCase();
             if (!candidate || seen.has(key)) return;
             seen.add(key);
-            pool.push(candidate);
+            pool.push({
+                value: candidate,
+                placeholder: String(blank?.placeholder || '').trim(),
+                category: classifyBlankCategory(candidate, blank?.placeholder || '')
+            });
         });
     });
     return pool;
 };
 
-const alignFourBlankChoices = (expected = '', existingRow = [], distractorPool = [], { autoFill = false } = {}) => {
+const normalizePoolEntry = (item) => {
+    if (item && typeof item === 'object') {
+        const value = String(item.value || '').trim();
+        const placeholder = String(item.placeholder || '').trim();
+        return value ? { value, placeholder, category: item.category || classifyBlankCategory(value, placeholder) } : null;
+    }
+    const value = String(item || '').trim();
+    return value ? { value, placeholder: '', category: classifyBlankCategory(value, '') } : null;
+};
+
+const alignFourBlankChoices = (expected = '', existingRow = [], distractorPool = [], { autoFill = false, placeholder = '' } = {}) => {
     const answer = String(expected || '').trim();
     const answerKey = answer.toLowerCase();
+    const targetCategory = classifyBlankCategory(answer, placeholder);
     const raw = Array.isArray(existingRow) ? existingRow.map((item) => String(item ?? '')) : [];
     // Si la ligne existante vient d'un import (ex: CHOIX : a | b | c | d), on place
     // la bonne reponse en position 0 et on conserve les 3 autres comme distracteurs.
@@ -182,11 +274,19 @@ const alignFourBlankChoices = (expected = '', existingRow = [], distractorPool =
     while (distractors.length < 3) distractors.push('');
     distractors = distractors.slice(0, 3);
 
-    if (autoFill) {
+    if (autoFill && answer) {
         const used = new Set([answerKey, ...distractors.map((d) => String(d || '').trim().toLowerCase()).filter(Boolean)]);
-        const candidates = (Array.isArray(distractorPool) ? distractorPool : [])
-            .map((item) => String(item || '').trim())
-            .filter((item) => item && !used.has(item.toLowerCase()));
+        const poolEntries = (Array.isArray(distractorPool) ? distractorPool : [])
+            .map(normalizePoolEntry)
+            .filter((entry) => entry && !used.has(entry.value.toLowerCase()));
+        // Strictement meme categorie semantique (jamais un personnage pour une date !)
+        const coherentCandidates = poolEntries
+            .filter((entry) => entry.category === targetCategory)
+            .map((entry) => entry.value);
+        // Pour les dates/annees/siecles, completer avec des reperes chronologiques plausibles
+        const temporalExtras = generateCoherentTemporalDistractors(answer, targetCategory)
+            .filter((item) => !used.has(item.toLowerCase()));
+        const candidates = [...coherentCandidates, ...temporalExtras];
         let cursor = 0;
         distractors = distractors.map((d) => {
             if (String(d || '').trim()) return d;
@@ -210,7 +310,7 @@ const buildBlankChoicesForQuestion = (questionText = '', existingBlankChoices = 
         blank.raw,
         Array.isArray(existingBlankChoices) ? existingBlankChoices[idx] : [],
         combinedPool,
-        { autoFill }
+        { autoFill, placeholder: blank.placeholder }
     ));
 };
 
@@ -229,7 +329,7 @@ const FillBlankMediumChoicesEditor = ({ question = '', blankChoices = [], distra
         blank.raw,
         Array.isArray(blankChoices) ? blankChoices[idx] : [],
         combinedPool,
-        { autoFill: false }
+        { autoFill: false, placeholder: blank.placeholder }
     ));
     const hasMissingDistractor = resolvedRows.some((row) => row.slice(1).some((choice) => !String(choice || '').trim()));
 
@@ -307,7 +407,7 @@ const FillBlankMediumChoicesEditor = ({ question = '', blankChoices = [], distra
                                             value={row[slot] || ''}
                                             onChange={(e) => handleChoiceChange(blankIdx, slot, e.target.value)}
                                             onKeyDown={(e) => e.stopPropagation()}
-                                            placeholder={`Distracteur ${slot}`}
+                                            placeholder={`Distracteur cohérent ${slot}`}
                                             className="min-w-0 flex-1 bg-transparent text-[12px] font-bold text-slate-800 outline-none"
                                         />
                                     </label>
@@ -1327,24 +1427,46 @@ const scoreCourseForChapter = (course = {}, chapter = {}) => {
 
 const buildAutoEasyQcmFromSheet = (sheetStep = null, distractorPool = []) => {
     const fillText = sheetToFillBlankText(sheetStep);
-    const parsed = parseFillBlankForTest(fillText);
-    if (!parsed.blanks.length) {
-        return [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }];
-    }
+    const lines = String(fillText || '')
+        .replace(/\r/g, '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line && !/^(?:partie\s+)?(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+).+/i.test(line));
     const localPool = collectBlankDistractorPool([fillText]);
     const combinedPool = [...localPool, ...(Array.isArray(distractorPool) ? distractorPool : [])];
-    return parsed.blanks.slice(0, 6).map((blank, idx) => {
-        const before = String(parsed.parts[idx] || '').replace(/\s+/g, ' ').trim().slice(-70);
-        const after = String(parsed.parts[idx + 1] || '').replace(/\s+/g, ' ').trim().slice(0, 70);
-        const promptParts = [before ? `…${before}` : '', '_____', after ? `${after}…` : ''].filter(Boolean);
-        const choices = alignFourBlankChoices(blank.raw, [], combinedPool, { autoFill: true });
-        return {
+    const generated = [];
+
+    for (const rawLine of lines) {
+        if (generated.length >= 6) break;
+        const cleanLine = rawLine.replace(/^(?:\d{1,2}\s*[-.)]\s*|[•\-–—]\s*)/, '').trim();
+        const parsedLine = parseFillBlankForTest(cleanLine);
+        if (!parsedLine.blanks.length) continue;
+        // Une question simple par point de la lecon, portant sur le premier repere cle de la phrase
+        const targetBlankIdx = 0;
+        const blank = parsedLine.blanks[targetBlankIdx];
+        let sentence = '';
+        parsedLine.parts.forEach((part, pIdx) => {
+            sentence += part;
+            if (pIdx < parsedLine.blanks.length) {
+                sentence += pIdx === targetBlankIdx ? '______' : parsedLine.blanks[pIdx].raw;
+            }
+        });
+        const choices = alignFourBlankChoices(blank.raw, [], combinedPool, {
+            autoFill: true,
+            placeholder: blank.placeholder
+        });
+        generated.push({
             id: uid(),
-            question: `Complète : ${promptParts.join(' ')}`.trim(),
+            question: sentence.replace(/\s+/g, ' ').trim(),
             choices,
             correctIndex: 0
-        };
-    });
+        });
+    }
+
+    if (!generated.length) {
+        return [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }];
+    }
+    return generated;
 };
 
 const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
@@ -6171,9 +6293,9 @@ STRUCTURE D'APPRENTISSAGE OBLIGATOIRE
 - Chaque leçon comporte exactement 6 points numérotés.
 - Ces 6 points forment trois tiers mémorisables : tiers 1 = points 1 et 2 ; tiers 2 = points 3 et 4 ; tiers 3 = points 5 et 6.
 - Chaque tiers doit pouvoir être appris et évalué indépendamment, puis repris exactement au dernier tiers validé.
-- Dans chaque point, distingue deux profondeurs de connaissance :
-  1. NOTIONS FONDAMENTALES : réponses indispensables du niveau FACILE. Affiche chaque réponse en gras et en rouge avec son indice, sous la forme exacte <span style="color:#dc2626"><strong>Réponse_Indice</strong></span>.
-  2. APPROFONDISSEMENT : réponses supplémentaires du niveau MOYEN. Affiche-les en gras noir, sous la forme exacte **Réponse_Indice**.
+- HIÉRARCHISATION OBLIGATOIRE (ESSENTIEL vs SECONDAIRE) : tu dois absolument distinguer ce qui est vital de ce qui est un détail d'approfondissement :
+  1. L'ESSENTIEL — NOTIONS FONDAMENTALES (niveau FACILE) : uniquement les 3 à 5 repères centraux que tout élève doit maîtriser au minimum pour comprendre le cœur de la leçon (idée principale, définition clé, acteur ou événement majeur). JAMAIS un détail mineur, une date secondaire ou un exemple anecdotique. Affiche-les en gras rouge avec indice : <span style="color:#dc2626"><strong>Réponse_Indice</strong></span>.
+  2. LE SECONDAIRE — APPROFONDISSEMENT (niveaux MOYEN et DIFFICILE) : précisions, dates complémentaires, lieux, exemples, vocabulaire d'approfondissement. Affiche-les en gras noir avec indice : **Réponse_Indice**.
 - Le niveau DIFFICILE reprend exactement les trous du niveau MOYEN, mais sans aucune proposition de réponse.
 - N'utilise le rouge pour rien d'autre que les notions fondamentales évaluées au niveau facile.
 
@@ -6244,11 +6366,11 @@ LEÇON 1 : [titre de I]
 LEÇON 2 : [titre de II]
 LEÇON 3 : [titre de III]
 ...
-RÈGLES STRICTES
-Chaque leçon doit comporter entre 4 et 6 questions, même si la partie contient moins ou plus d'idées principales.
-Les questions doivent couvrir toutes les connaissances essentielles de la partie.
-Les questions doivent être réparties entre les idées principales et leurs sous-idées importantes.
-Numéroter les questions :
+RÈGLES STRICTES DU NIVEAU FACILE
+- Chaque leçon comporte entre 4 et 6 questions BASIQUES, CLAIRES et COMPLÈTES (vraies phrases interrogatives, jamais de fragments tronqués).
+- Ces questions portent UNIQUEMENT sur L'ESSENTIEL de la leçon (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
+- Côté élève, une seule question est affichée à la fois : chaque question doit donc être 100 % autonome et compréhensible seule.
+- Numéroter les questions :
 1-
 2-
 3-
@@ -6258,12 +6380,18 @@ a)
 b)
 c)
 d)
-Une seule réponse est correcte.
-Mettre en gras uniquement la bonne réponse, et toute la bonne réponse (dans le QCM, la réponse en gras ne doit PAS comporter d'indice placeholder, uniquement la proposition brute).
-Les mauvaises réponses doivent être plausibles mais sans ambiguïté.
-Les questions doivent porter uniquement sur les NOTIONS FONDAMENTALES affichées en rouge dans la fiche.
-Chaque proposition (a, b, c, d) doit être écrite sur sa propre ligne.
-Ne produire aucune correction séparée : la bonne réponse est uniquement identifiable grâce au gras.
+- Une seule réponse est correcte.
+- Mettre en gras uniquement la bonne réponse, et toute la bonne réponse (dans le QCM, la réponse en gras ne doit PAS comporter d'indice placeholder, uniquement la proposition brute).
+- RÈGLE ABSOLUE DE COHÉRENCE DES 4 CHOIX (FONDAMENTAL) :
+  • Les 4 propositions doivent impérativement appartenir à la MÊME CATÉGORIE sémantique et grammaticale.
+  • Si la bonne réponse est une DATE ou une ANNÉE (ex. 610), les 4 choix doivent être 4 dates/années plausibles de la même période (ex. 570, 610, 622, 632) — JAMAIS un personnage, un lieu ou un mot commun !
+  • Si la bonne réponse est un SIÈCLE, les 4 choix doivent être 4 siècles.
+  • Si la bonne réponse est un PERSONNAGE, les 4 choix doivent être 4 personnages crédibles.
+  • Si la bonne réponse est un LIEU / VILLE / RÉGION, les 4 choix doivent être 4 lieux.
+  • Si la bonne réponse est une NOTION / RELIGION / DÉFINITION / CAUSE, les 4 choix doivent être 4 notions / définitions / causes de même nature grammaticale et de longueur comparable.
+  • INTERDICTION ABSOLUE de piocher des mots au hasard dans le reste de la fiche s'ils n'ont pas la même catégorie que la réponse attendue.
+- Chaque proposition (a, b, c, d) doit être écrite sur sa propre ligne.
+- Ne produire aucune correction séparée : la bonne réponse est uniquement identifiable grâce au gras.
 FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
 Après le dernier QCM, écrire exactement :
 NIVEAU MOYEN — TEXTE À TROUS
@@ -6271,12 +6399,13 @@ Créer un bloc par leçon puis un bloc par tiers, dans l'ordre exact :
 LEÇON 1 — TIERS 1 (POINTS 1 ET 2)
 LEÇON 1 — TIERS 2 (POINTS 3 ET 4)
 LEÇON 1 — TIERS 3 (POINTS 5 ET 6)
-Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
-Un seul choix est correct. Les distracteurs doivent être plausibles, de même nature grammaticale et sans ambiguïté.
-Inclure les notions fondamentales et les approfondissements.
-Le niveau DIFFICILE sera généré automatiquement par CondaWeb à partir de ce niveau moyen en masquant les quatre choix : ne crée aucun bloc difficile séparé.
+- Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
+- Côté élève, un seul trou est demandé à la fois : les 4 choix doivent TOUS s'insérer grammaticalement et logiquement dans la phrase à la place du trou (4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu, 4 noms communs de même genre/nombre pour un nom commun — JAMAIS de mot hors catégorie !).
+- Un seul choix est correct ; les 3 distracteurs doivent être plausibles et sans ambiguïté.
+- Inclure les notions fondamentales et les approfondissements.
+- Le niveau DIFFICILE sera généré automatiquement par CondaWeb à partir de ce niveau moyen en masquant les quatre choix : ne crée aucun bloc difficile séparé.
 À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire avant le titre de la fiche.
-À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire après la dernière réponse du dernier QCM.
+À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire après la dernière ligne CHOIX du niveau moyen.
 
 VÉRIFICATION AVANT DE RÉPONDRE
 - Le titre et tout le contenu portent bien sur « ${chapterTitle} ».
@@ -6284,13 +6413,13 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
 - Chaque mot ou expression en gras dans la fiche de cours comporte obligatoirement son indice placeholder sous la forme **Réponse_Indice** (ex: **1789_Date**, **Athènes_Cité**).
 - Chaque leçon possède exactement 6 points divisés en trois tiers 1-2, 3-4 et 5-6.
-- Les notions fondamentales sont en gras rouge et alimentent le QCM facile ; les approfondissements sont en gras noir.
-- Dans le niveau facile, les 4 propositions sont rédigées proprement et seule la bonne réponse est en gras brut, sans indice placeholder.
-- Le niveau moyen fournit exactement quatre choix sous chaque trou et couvre les notions fondamentales ainsi que les approfondissements.
+- L'essentiel (notions fondamentales en gras rouge) est clairement distingué du secondaire (approfondissements en gras noir).
+- Dans le niveau facile, chaque question est simple, autonome, porte uniquement sur l'essentiel, et ses 4 choix sont strictement de la même catégorie (ex: 4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu) ; seule la bonne réponse est en gras brut, sans indice placeholder.
+- Dans le niveau moyen, chaque trou dispose exactement de 4 choix cohérents et grammaticalement compatibles sous la forme « CHOIX : ... | ... | ... | ... ».
 - Aucun bloc difficile séparé n'est produit : CondaWeb retire automatiquement les choix du niveau moyen.
-- Chaque grande partie possède son bloc LEÇON correspondant dans le QCM.
-- Le bloc FICHE CONDAWEB est directement copiable dans CondaWeb, sans introduction de Gemini, sans sources et sans conclusion ajoutée.
-- La fiche et le QCM sont adaptés au niveau ${targetLevel || 'indiqué'} de l'élève.`;
+- Chaque grande partie possède son bloc LEÇON correspondant dans le QCM et dans le niveau moyen.
+- Le bloc FICHE CONDAWEB est directement copiable dans CondaWeb, sans introduction, sans sources et sans conclusion ajoutée.
+- La fiche et les exercices sont adaptés au niveau ${targetLevel || 'indiqué'} de l'élève.`;
         // L'ouverture doit être synchrone avec le clic pour ne pas être bloquée
         // par Safari/Chrome avant l'écriture asynchrone dans le presse-papiers.
         window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer');
