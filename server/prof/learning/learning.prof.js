@@ -705,6 +705,15 @@ const sanitizeSections = (sections = []) => {
     return out.length ? out : [{ id: 'sec_1', name: 'Section 1', order: 0, visible: true }];
 };
 
+const sanitizeBlankChoices = (raw = []) => {
+    if (!Array.isArray(raw)) return [];
+    return raw
+        .slice(0, 120)
+        .map((row) => (Array.isArray(row) ? row : [])
+            .slice(0, 4)
+            .map((choice) => String(choice || '').trim().slice(0, 300)));
+};
+
 const sanitizeSteps = (steps = []) => {
     if (!Array.isArray(steps)) return [];
     const sanitized = steps
@@ -719,17 +728,19 @@ const sanitizeSteps = (steps = []) => {
                 generalSheetGenerated: step?.generalSheetGenerated === true
             };
             if (type === 'quiz') {
+                const learningDifficulty = String(step?.learningDifficulty || '').toLowerCase() === 'easy' ? 'easy' : '';
+                const isEasyLearningQuiz = learningDifficulty === 'easy' || step?.hiddenFromLearning === false || step?.gameQuestionBank === false;
                 return {
                     ...base,
-                    hiddenFromLearning: true,
-                    gameQuestionBank: true,
+                    learningDifficulty: isEasyLearningQuiz ? 'easy' : '',
+                    hiddenFromLearning: isEasyLearningQuiz ? false : step?.hiddenFromLearning !== false,
+                    gameQuestionBank: isEasyLearningQuiz ? false : step?.gameQuestionBank !== false,
                     quizSourceTitle: String(step?.quizSourceTitle || '').trim().slice(0, 160),
                     quizQuestions: (Array.isArray(step?.quizQuestions) ? step.quizQuestions : [])
                         .map((question, questionIndex) => {
-                            const choices = (Array.isArray(question?.choices) ? question.choices : [])
-                                .map((choice) => String(choice || '').trim().slice(0, 500))
-                                .slice(0, 4);
-                            const correctIndex = Math.max(0, Math.min(Math.max(0, choices.length - 1), Number(question?.correctIndex || 0)));
+                            const rawChoices = Array.isArray(question?.choices) ? question.choices : [];
+                            const choices = [0, 1, 2, 3].map((choiceIdx) => String(rawChoices[choiceIdx] || '').trim().slice(0, 500));
+                            const correctIndex = Math.max(0, Math.min(3, Number(question?.correctIndex || 0)));
                             return {
                                 id: String(question?.id || `quiz_${idx + 1}_${questionIndex + 1}`).slice(0, 120),
                                 question: String(question?.question || '').trim().slice(0, 1000),
@@ -737,7 +748,7 @@ const sanitizeSteps = (steps = []) => {
                                 correctIndex
                             };
                         })
-                        .filter((question) => question.question && question.choices.filter(Boolean).length >= 2)
+                        .filter((question) => question.question || question.choices.some(Boolean))
                         .slice(0, 100)
                 };
             }
@@ -867,8 +878,14 @@ const sanitizeSteps = (steps = []) => {
                 ...base,
                 difficulty: ['easy', 'medium', 'hard'].includes(String(step?.difficulty || '').toLowerCase())
                     ? String(step.difficulty).toLowerCase()
-                    : 'easy',
-                questionMode: String(step?.questionMode || '').toLowerCase() === 'hard' ? 'hard' : 'easy',
+                    : 'medium',
+                questionMode: ['easy', 'medium', 'hard'].includes(String(step?.questionMode || '').toLowerCase())
+                    ? String(step.questionMode).toLowerCase()
+                    : 'medium',
+                learningDifficulty: ['easy', 'medium', 'hard', 'training'].includes(String(step?.learningDifficulty || '').toLowerCase())
+                    ? String(step.learningDifficulty).toLowerCase()
+                    : (step?.trainingMode === true ? 'training' : 'medium'),
+                trainingMode: step?.trainingMode === true || String(step?.learningDifficulty || '').toLowerCase() === 'training',
                 autoLinkedSheetId: String(step?.autoLinkedSheetId || '').trim().slice(0, 160),
                 autoLinkedSheetMode: String(step?.autoLinkedSheetMode || '').toLowerCase() === 'plan' ? 'plan' : 'full',
                 autoRevisionKind: String(step?.autoRevisionKind || '').toLowerCase() === 'plan' ? 'plan' : 'full',
@@ -901,6 +918,7 @@ const sanitizeSteps = (steps = []) => {
                             answer: String(pair?.answer || pair?.expectedAnswer || '').trim().slice(0, 500),
                             generatedByAi: pair?.generatedByAi === true,
                             validationType: pair?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                            blankChoices: sanitizeBlankChoices(pair?.blankChoices),
                             expectedKeywords: Array.isArray(pair?.expectedKeywords)
                                 ? pair.expectedKeywords.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 20)
                                 : []
@@ -924,6 +942,7 @@ const sanitizeSteps = (steps = []) => {
                                 expectedAnswer: String(q?.expectedAnswer || '').trim().slice(0, 500),
                                 generatedByAi: q?.generatedByAi === true,
                                 validationType: q?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                                blankChoices: sanitizeBlankChoices(q?.blankChoices),
                                 expectedKeywords: Array.isArray(q?.expectedKeywords)
                                     ? q.expectedKeywords.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 30)
                                     : []
@@ -2112,7 +2131,31 @@ router.patch('/:id/step-data', async (req, res) => {
         if (patch.sheetText !== undefined) target.sheetText = String(patch.sheetText || '').slice(0, 60000);
         if (patch.sheetTextHtml !== undefined) target.sheetTextHtml = String(patch.sheetTextHtml || '').slice(0, 120000);
         if (patch.videoTranscript !== undefined) target.videoTranscript = String(patch.videoTranscript || '').slice(0, 60000);
-        if (patch.questionMode !== undefined) target.questionMode = String(patch.questionMode || '').toLowerCase() === 'hard' ? 'hard' : 'easy';
+        if (patch.questionMode !== undefined) {
+            const qm = String(patch.questionMode || '').toLowerCase();
+            target.questionMode = ['easy', 'medium', 'hard'].includes(qm) ? qm : 'medium';
+        }
+        if (patch.learningDifficulty !== undefined) {
+            const ld = String(patch.learningDifficulty || '').toLowerCase();
+            target.learningDifficulty = ['easy', 'medium', 'hard', 'training'].includes(ld) ? ld : '';
+        }
+        if (patch.trainingMode !== undefined) target.trainingMode = patch.trainingMode === true;
+        if (patch.hiddenFromLearning !== undefined) target.hiddenFromLearning = patch.hiddenFromLearning === true;
+        if (patch.gameQuestionBank !== undefined) target.gameQuestionBank = patch.gameQuestionBank === true;
+        if (Array.isArray(patch.quizQuestions)) {
+            target.quizQuestions = patch.quizQuestions
+                .slice(0, 100)
+                .map((question, questionIndex) => {
+                    const rawChoices = Array.isArray(question?.choices) ? question.choices : [];
+                    return {
+                        id: String(question?.id || `quiz_${idx + 1}_${questionIndex + 1}`).slice(0, 120),
+                        question: String(question?.question || '').trim().slice(0, 1000),
+                        choices: [0, 1, 2, 3].map((choiceIdx) => String(rawChoices[choiceIdx] || '').trim().slice(0, 500)),
+                        correctIndex: Math.max(0, Math.min(3, Number(question?.correctIndex || 0)))
+                    };
+                })
+                .filter((question) => question.question || question.choices.some(Boolean));
+        }
         if (patch.startSec !== undefined) {
             target.startSec = Math.max(0, Number(patch.startSec || 0));
         }
@@ -2129,6 +2172,7 @@ router.patch('/:id/step-data', async (req, res) => {
                     answer: String(pair?.answer || pair?.expectedAnswer || '').trim().slice(0, 500),
                     generatedByAi: pair?.generatedByAi === true,
                     validationType: pair?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                    blankChoices: sanitizeBlankChoices(pair?.blankChoices),
                     expectedKeywords: Array.isArray(pair?.expectedKeywords)
                         ? pair.expectedKeywords.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 20)
                         : []
@@ -2140,10 +2184,12 @@ router.patch('/:id/step-data', async (req, res) => {
             Object.keys(patch.questionSectionQuestions).forEach((k) => {
                 const rows = Array.isArray(patch.questionSectionQuestions[k]) ? patch.questionSectionQuestions[k] : [];
                 cleanMap[String(k)] = rows.slice(0, 30).map((q) => ({
-                    q: String(q?.q || q?.question || '').trim().slice(0, 500),
-                    question: String(q?.question || q?.q || '').trim().slice(0, 500),
+                    q: String(q?.q || q?.question || '').trim().slice(0, q?.validationType === 'fill_blanks' ? 60000 : 500),
+                    question: String(q?.question || q?.q || '').trim().slice(0, q?.validationType === 'fill_blanks' ? 60000 : 500),
                     expectedAnswer: String(q?.expectedAnswer || '').trim().slice(0, 500),
                     generatedByAi: q?.generatedByAi === true,
+                    validationType: q?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                    blankChoices: sanitizeBlankChoices(q?.blankChoices),
                     expectedKeywords: Array.isArray(q?.expectedKeywords)
                         ? q.expectedKeywords.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 20)
                         : []

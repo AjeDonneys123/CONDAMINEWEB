@@ -84,7 +84,10 @@ const synchronizeLinkedSheetQuestions = (rawSteps = []) => {
                 answer: '',
                 expectedKeywords: [],
                 generatedByAi: false,
-                validationType: 'fill_blanks'
+                validationType: 'fill_blanks',
+                blankChoices: Array.isArray(step?.questionAnswerPairs?.[0]?.blankChoices)
+                    ? step.questionAnswerPairs[0].blankChoices
+                    : []
             }]
         };
     });

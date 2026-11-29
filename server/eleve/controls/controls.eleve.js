@@ -352,6 +352,11 @@ router.post('/:id/contest', async (req, res) => {
 
         if (!submission) return res.status(404).json({ error: 'Copie introuvable' });
 
+        const item = (row.items || []).find((candidate) => String(candidate.id) === String(req.body?.itemId));
+        if (item?.type === 'qcm') {
+            return res.status(400).json({ error: 'Les questions QCM ne peuvent pas être contestées.' });
+        }
+
         const answer = submission.answers?.find(a => String(a.itemId) === String(req.body?.itemId));
         const blankIndex = Number(req.body?.blankIndex);
         const blank = Number.isInteger(blankIndex) ? answer?.blankResults?.find(result => Number(result.index) === blankIndex) : null;

@@ -338,7 +338,8 @@ function extractQuestionItems(step = null, module = null) {
                 question,
                 expectedAnswer,
                 expectedKeywords,
-                validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open'
+                validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                blankChoices: Array.isArray(row?.blankChoices) ? row.blankChoices : []
             });
         });
     });
@@ -357,7 +358,8 @@ function extractQuestionItems(step = null, module = null) {
             question,
             expectedAnswer,
             expectedKeywords,
-            validationType: pair?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open'
+            validationType: pair?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+            blankChoices: Array.isArray(pair?.blankChoices) ? pair.blankChoices : []
         });
     });
     if (out.length > 0) return out;
@@ -757,6 +759,9 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [gateHint, setGateHint] = useState('');
     const [questionCursor, setQuestionCursor] = useState(0);
     const [quizStates, setQuizStates] = useState({});
+    const [easyQuizSelections, setEasyQuizSelections] = useState({});
+    const [easyQuizChecked, setEasyQuizChecked] = useState({});
+    const [fillDifficultyOverride, setFillDifficultyOverride] = useState({});
     const [questionFeedback, setQuestionFeedback] = useState(null);
     const [questionSuccessFlash, setQuestionSuccessFlash] = useState(false);
     const studentRewardKey = `condaweb-training-points-v1:${String(user?._id || user?.id || user?.name || 'student').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -2567,9 +2572,13 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             .some((variant) => (` ${studentValue} `).includes(` ${variant} `));
         const studentValue = normalizeWithoutArticles(value);
         if (!studentValue || !blank) return false;
+        const stepKey = String(currentStep?.id || stepIndex);
+        const isDifficultFill = (fillDifficultyOverride[stepKey] || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium')) === 'hard';
         if (blank.type === 'exact') return blank.items.some((item) => {
             const expectedValue = normalizeWithoutArticles(item);
-            return studentValue === expectedValue || containsItem(studentValue, item);
+            return studentValue === expectedValue
+                || containsItem(studentValue, item)
+                || (isDifficultFill && difficultAnswerMatches(studentValue, expectedValue));
         });
         const matched = blank.items.filter((item) => containsItem(studentValue, item)).length;
         const required = blank.type === 'list_strict'
@@ -2704,6 +2713,25 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 setStepIndex(questionStepIndex);
                 setGateHint('Tu peux maintenant afficher les réponses incorrectes pour les apprendre.');
                 return;
+            }
+        }
+        if (currentStep.type === 'quiz') {
+            const quizQuestions = (Array.isArray(currentStep.quizQuestions) ? currentStep.quizQuestions : [])
+                .filter((q) => String(q?.question || '').trim() && (Array.isArray(q?.choices) ? q.choices.filter((c) => String(c || '').trim()).length >= 2 : false));
+            const stepKey = String(currentStep.id || stepIndex);
+            const selectedMap = easyQuizSelections[stepKey] || {};
+            if (quizQuestions.length > 0) {
+                setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: true }));
+                const wrongCount = quizQuestions.filter((q, qIdx) => {
+                    const qKey = String(q.id || qIdx);
+                    const chosen = selectedMap[qKey];
+                    return !Number.isInteger(chosen) || chosen !== Number(q.correctIndex || 0);
+                }).length;
+                if (wrongCount > 0) {
+                    setGateHint(`${wrongCount} question${wrongCount > 1 ? 's' : ''} à corriger avant de valider le niveau facile.`);
+                    return;
+                }
+                awardLearningStars(`easy-quiz:${stepKey}`, 20);
             }
         }
         if (currentStep.type === 'question' && isHardRecitation) {
@@ -3069,7 +3097,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
             <div className="learning-card">
                 <div className="learning-step-title">
-                    <span>{currentStep.type === 'sheet' ? '📄' : currentStep.type === 'video' ? '🎬' : '🎤'} {currentStep.title || 'Étape'}</span>
+                    <span>{currentStep.type === 'sheet' ? '📄' : currentStep.type === 'video' ? '🎬' : currentStep.type === 'quiz' ? '🟢' : '🔵'} {currentStep.title || 'Étape'}</span>
                     {currentStep.type === 'sheet' && learningPoints.length > 0 && !masteryRun && (
                         <button type="button" className="mastery-test-selected" disabled={selectedLearningPoints.length === 0} onClick={() => startMasteryRun('selection', null, selectedLearningPoints)}>
                             🧠 Tester{selectedLearningPoints.length > 0 ? ` (${selectedLearningPoints.length})` : ''}
@@ -3443,6 +3471,81 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     </>
                 )}
 
+                {currentStep.type === 'quiz' && (() => {
+                    const stepKey = String(currentStep.id || stepIndex);
+                    const quizQuestions = (Array.isArray(currentStep.quizQuestions) ? currentStep.quizQuestions : [])
+                        .filter((q) => String(q?.question || '').trim() || (Array.isArray(q?.choices) && q.choices.some((c) => String(c || '').trim())));
+                    const selectedMap = easyQuizSelections[stepKey] || {};
+                    const isChecked = easyQuizChecked[stepKey] === true;
+                    return (
+                        <div className="learning-quiz-list">
+                            <div className="learning-quiz-intro">
+                                🟢 Niveau facile · Choisis la bonne réponse pour chaque question.
+                            </div>
+                            {quizQuestions.length === 0 ? (
+                                <div className="learning-missing">Aucune question QCM configurée pour cette étape.</div>
+                            ) : quizQuestions.map((quizQuestion, qIdx) => {
+                                const qKey = String(quizQuestion.id || qIdx);
+                                const chosen = selectedMap[qKey];
+                                const correctIndex = Number(quizQuestion.correctIndex || 0);
+                                const isRight = isChecked && Number.isInteger(chosen) && chosen === correctIndex;
+                                const isWrong = isChecked && (!Number.isInteger(chosen) || chosen !== correctIndex);
+                                const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
+                                return (
+                                    <article
+                                        key={qKey}
+                                        className={`learning-quiz-item ${isRight ? 'is-correct' : ''} ${isWrong ? 'is-incorrect' : ''}`}
+                                    >
+                                        <div className="learning-quiz-head">
+                                            <div>
+                                                <span className="learning-quiz-number">Question {qIdx + 1}</span>
+                                                <div className="learning-question">{quizQuestion.question || `Question ${qIdx + 1}`}</div>
+                                            </div>
+                                            <span className="learning-quiz-status">
+                                                {isRight ? '✓ Validée' : (isWrong ? 'À revoir' : 'QCM')}
+                                            </span>
+                                        </div>
+                                        <div className="grid grid-cols-1 gap-2 mt-2 sm:grid-cols-2">
+                                            {choices.map((choiceText, cIdx) => {
+                                                if (!String(choiceText || '').trim()) return null;
+                                                const active = chosen === cIdx;
+                                                const showCorrect = isChecked && active && cIdx === correctIndex;
+                                                const showWrong = isChecked && active && cIdx !== correctIndex;
+                                                return (
+                                                    <button
+                                                        key={`${qKey}_c_${cIdx}`}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setEasyQuizSelections((prev) => ({
+                                                                ...prev,
+                                                                [stepKey]: { ...(prev[stepKey] || {}), [qKey]: cIdx }
+                                                            }));
+                                                            setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: false }));
+                                                            setGateHint('');
+                                                        }}
+                                                        className={`rounded-xl border-2 px-3 py-2.5 text-left text-sm font-bold transition ${
+                                                            showCorrect
+                                                                ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                                                                : showWrong
+                                                                    ? 'border-rose-500 bg-rose-50 text-rose-900'
+                                                                    : active
+                                                                        ? 'border-blue-500 bg-blue-50 text-blue-900'
+                                                                        : 'border-slate-200 bg-white text-slate-800 hover:border-blue-300'
+                                                        }`}
+                                                    >
+                                                        <span className="mr-2 font-black">{String.fromCharCode(65 + cIdx)}.</span>
+                                                        {choiceText}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </article>
+                                );
+                            })}
+                        </div>
+                    );
+                })()}
+
                 {currentStep.type === 'question' && (
                     <>
                         {isHardRecitation && (
@@ -3469,6 +3572,33 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             </div>
                         )}
                         {!isHardRecitation && <>
+                        {questionItems.some((item) => item.validationType === 'fill_blanks') && (
+                            <div className="mb-3 flex flex-wrap items-center gap-2">
+                                {(() => {
+                                    const stepKey = String(currentStep.id || stepIndex);
+                                    const effectiveMode = fillDifficultyOverride[stepKey]
+                                        || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                                    return (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
+                                                className={`rounded-xl border-2 px-3 py-1.5 text-xs font-black ${effectiveMode === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-600'}`}
+                                            >
+                                                🔵 Moyen (4 choix par trou)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
+                                                className={`rounded-xl border-2 px-3 py-1.5 text-xs font-black ${effectiveMode === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-600'}`}
+                                            >
+                                                🟣 Difficile (sans choix)
+                                            </button>
+                                        </>
+                                    );
+                                })()}
+                            </div>
+                        )}
                         <div className="learning-quiz-intro">
                             Complète le texte à trous. Les accents, apostrophes, tirets et variantes de caractères français sont acceptés avec souplesse.
                         </div>
@@ -3512,6 +3642,39 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                 const blankIsCorrect = blankResults[blankIndex] === true;
                                                                 const showExpectedForBlank = showFillCorrection && !blankIsCorrect;
                                                                 const placeholder = fillBlank.placeholders?.[blankIndex] || fillBlank.blanks?.[blankIndex]?.placeholder || '';
+                                                                const stepKey = String(currentStep.id || stepIndex);
+                                                                const effectiveMode = fillDifficultyOverride[stepKey]
+                                                                    || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                                                                const showChoicesForBlank = canEdit && effectiveMode !== 'hard';
+                                                                const blankChoiceOptions = (() => {
+                                                                    if (!showChoicesForBlank) return [];
+                                                                    const expectedRaw = String(fillBlank.answers[blankIndex] || '').trim();
+                                                                    const saved = Array.isArray(item.blankChoices?.[blankIndex])
+                                                                        ? item.blankChoices[blankIndex].map((c) => String(c || '').trim()).filter(Boolean)
+                                                                        : [];
+                                                                    const unique = [];
+                                                                    const seen = new Set();
+                                                                    const push = (val) => {
+                                                                        const clean = String(val || '').trim();
+                                                                        const k = clean.toLowerCase();
+                                                                        if (!clean || seen.has(k)) return;
+                                                                        seen.add(k);
+                                                                        unique.push(clean);
+                                                                    };
+                                                                    if (expectedRaw) push(expectedRaw);
+                                                                    saved.forEach(push);
+                                                                    (fillBlank.answers || []).forEach((other) => {
+                                                                        if (unique.length < 4) push(other);
+                                                                    });
+                                                                    const list = unique.slice(0, 4);
+                                                                    if (list.length < 2) return [];
+                                                                    // Ordre deterministe stable pour ce trou (evite que la bonne reponse soit toujours en 1er)
+                                                                    const seed = `${item.id}:${blankIndex}:${expectedRaw}`.split('').reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) % 997, 7);
+                                                                    return list
+                                                                        .map((value, idx) => ({ value, rank: ((seed + idx * 17) % 13) }))
+                                                                        .sort((a, b) => a.rank - b.rank)
+                                                                        .map((entry) => entry.value);
+                                                                })();
                                                                 return (
                                                                     <span className={`learning-fill-blank-stack ${showExpectedForBlank ? 'has-correction' : ''}`}>
                                                                         <span className="learning-fill-answer-line">
@@ -3535,6 +3698,27 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                                 <button type="button" className="learning-answer-erase" title="Effacer ce trou" aria-label={`Effacer le trou ${blankIndex + 1}`} onClick={() => updateBlankAnswer(item.id, blankIndex, '')}>×</button>
                                                                             )}
                                                                         </span>
+                                                                        {blankChoiceOptions.length > 0 && (
+                                                                            <span className="mt-1.5 flex flex-wrap gap-1.5">
+                                                                                {blankChoiceOptions.map((choiceOpt, cIdx) => {
+                                                                                    const isPicked = normalize(blankValues[blankIndex] || '') === normalize(choiceOpt);
+                                                                                    return (
+                                                                                        <button
+                                                                                            key={`${item.id}_b_${blankIndex}_opt_${cIdx}`}
+                                                                                            type="button"
+                                                                                            onClick={() => updateBlankAnswer(item.id, blankIndex, choiceOpt)}
+                                                                                            className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                                                                                isPicked
+                                                                                                    ? 'border-blue-500 bg-blue-600 text-white'
+                                                                                                    : 'border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100'
+                                                                                            }`}
+                                                                                        >
+                                                                                            {choiceOpt}
+                                                                                        </button>
+                                                                                    );
+                                                                                })}
+                                                                            </span>
+                                                                        )}
                                                                         {showExpectedForBlank && (
                                                                             <span className="learning-fill-inline-correction">
                                                                                 {fillBlank.answers[blankIndex] || 'Réponse non configurée'}
@@ -3665,11 +3849,13 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     <button className="learning-btn" disabled={saving} onClick={handleValidate}>
                         {saving
                             ? 'Validation...'
-                            : (currentStep?.type === 'question'
-                                ? (isHardRecitation ? 'Valider après le retour GPT' : 'Vérifier mes réponses')
-                                : (isInformationalOnly
-                                    ? 'Continuer'
-                                    : (stepIndex >= steps.length - 1 ? 'Valider le module' : 'Valider étape')))}
+                            : (currentStep?.type === 'quiz'
+                                ? 'Vérifier le QCM'
+                                : (currentStep?.type === 'question'
+                                    ? (isHardRecitation ? 'Valider après le retour GPT' : 'Vérifier mes réponses')
+                                    : (isInformationalOnly
+                                        ? 'Continuer'
+                                        : (stepIndex >= steps.length - 1 ? 'Valider le module' : 'Valider étape'))))}
                     </button>
                 )}
                 {!isInformationalOnly && (

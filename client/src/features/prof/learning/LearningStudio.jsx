@@ -144,6 +144,183 @@ const normalizeFillBlankForTest = (value = '') => String(value || '')
     .join(' ')
     .trim();
 
+const collectBlankDistractorPool = (texts = []) => {
+    const seen = new Set();
+    const pool = [];
+    (Array.isArray(texts) ? texts : []).forEach((text) => {
+        const parsed = parseFillBlankForTest(text);
+        parsed.blanks.forEach((blank) => {
+            const candidate = String(blank?.raw || '').trim();
+            const key = candidate.toLowerCase();
+            if (!candidate || seen.has(key)) return;
+            seen.add(key);
+            pool.push(candidate);
+        });
+    });
+    return pool;
+};
+
+const alignFourBlankChoices = (expected = '', existingRow = [], distractorPool = [], { autoFill = false } = {}) => {
+    const answer = String(expected || '').trim();
+    const answerKey = answer.toLowerCase();
+    const raw = Array.isArray(existingRow) ? existingRow.map((item) => String(item ?? '')) : [];
+    // Si la ligne existante vient d'un import (ex: CHOIX : a | b | c | d), on place
+    // la bonne reponse en position 0 et on conserve les 3 autres comme distracteurs.
+    let distractors = [];
+    if (raw.length > 0) {
+        const matchIdx = answer
+            ? raw.findIndex((item) => String(item || '').trim().toLowerCase() === answerKey)
+            : 0;
+        if (matchIdx === 0) {
+            distractors = [raw[1] ?? '', raw[2] ?? '', raw[3] ?? ''];
+        } else if (matchIdx > 0) {
+            distractors = raw.filter((_, idx) => idx !== matchIdx).slice(0, 3);
+        } else {
+            distractors = [raw[1] ?? raw[0] ?? '', raw[2] ?? '', raw[3] ?? ''];
+        }
+    }
+    while (distractors.length < 3) distractors.push('');
+    distractors = distractors.slice(0, 3);
+
+    if (autoFill) {
+        const used = new Set([answerKey, ...distractors.map((d) => String(d || '').trim().toLowerCase()).filter(Boolean)]);
+        const candidates = (Array.isArray(distractorPool) ? distractorPool : [])
+            .map((item) => String(item || '').trim())
+            .filter((item) => item && !used.has(item.toLowerCase()));
+        let cursor = 0;
+        distractors = distractors.map((d) => {
+            if (String(d || '').trim()) return d;
+            while (cursor < candidates.length && used.has(candidates[cursor].toLowerCase())) cursor += 1;
+            const picked = candidates[cursor] || '';
+            if (picked) {
+                used.add(picked.toLowerCase());
+                cursor += 1;
+            }
+            return picked;
+        });
+    }
+    return [answer, distractors[0] ?? '', distractors[1] ?? '', distractors[2] ?? ''];
+};
+
+const buildBlankChoicesForQuestion = (questionText = '', existingBlankChoices = [], distractorPool = [], { autoFill = false } = {}) => {
+    const parsed = parseFillBlankForTest(questionText);
+    const localPool = collectBlankDistractorPool([questionText]);
+    const combinedPool = [...localPool, ...(Array.isArray(distractorPool) ? distractorPool : [])];
+    return parsed.blanks.map((blank, idx) => alignFourBlankChoices(
+        blank.raw,
+        Array.isArray(existingBlankChoices) ? existingBlankChoices[idx] : [],
+        combinedPool,
+        { autoFill }
+    ));
+};
+
+const FillBlankMediumChoicesEditor = ({ question = '', blankChoices = [], distractorPool = [], onChange }) => {
+    const parsed = parseFillBlankForTest(question);
+    if (!parsed.blanks.length) {
+        return (
+            <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-[11px] font-bold text-blue-800">
+                🔵 Niveau moyen (4 choix par trou) : mets au moins un mot entre guillemets <code>"réponse"</code> dans le texte ci-dessus pour éditer ses 4 propositions.
+            </div>
+        );
+    }
+    const localPool = collectBlankDistractorPool([question]);
+    const combinedPool = [...localPool, ...(Array.isArray(distractorPool) ? distractorPool : [])];
+    const resolvedRows = parsed.blanks.map((blank, idx) => alignFourBlankChoices(
+        blank.raw,
+        Array.isArray(blankChoices) ? blankChoices[idx] : [],
+        combinedPool,
+        { autoFill: false }
+    ));
+    const hasMissingDistractor = resolvedRows.some((row) => row.slice(1).some((choice) => !String(choice || '').trim()));
+
+    const handleChoiceChange = (blankIndex, choiceSlot, value) => {
+        const next = resolvedRows.map((row, rIdx) => {
+            if (rIdx !== blankIndex) return [...row];
+            const copy = [...row];
+            copy[choiceSlot] = value;
+            return copy;
+        });
+        onChange(next);
+    };
+
+    const handleAutoFill = () => {
+        onChange(buildBlankChoicesForQuestion(question, blankChoices, distractorPool, { autoFill: true }));
+    };
+
+    return (
+        <div className="mt-3 rounded-2xl border-2 border-blue-200 bg-blue-50/50 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <div className="text-[12px] font-black uppercase text-blue-900">
+                        🔵 Niveau moyen · 4 propositions par trou ({parsed.blanks.length} trou{parsed.blanks.length > 1 ? 's' : ''})
+                    </div>
+                    <div className="text-[10px] font-bold text-blue-700">
+                        Affichées sous chaque trou en mode Moyen, masquées automatiquement en mode Difficile.
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    className="rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[10px] font-black uppercase text-blue-800 hover:bg-blue-600 hover:text-white"
+                    onClick={handleAutoFill}
+                >
+                    {hasMissingDistractor ? '✨ Remplir les 4 choix manquants' : '✨ Regénérer les choix vides'}
+                </button>
+            </div>
+            <div className="space-y-2.5 max-h-[340px] overflow-auto pr-1 custom-scrollbar">
+                {parsed.blanks.map((blank, blankIdx) => {
+                    const row = resolvedRows[blankIdx] || [blank.raw, '', '', ''];
+                    const beforeSnippet = String(parsed.parts[blankIdx] || '').trim().slice(-36);
+                    const afterSnippet = String(parsed.parts[blankIdx + 1] || '').trim().slice(0, 36);
+                    return (
+                        <div key={`medium_blank_choices_${blankIdx}`} className="rounded-xl border border-blue-200 bg-white p-2.5 shadow-sm">
+                            <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                                <span className="rounded-md bg-blue-100 px-2 py-0.5 text-[10px] font-black uppercase text-blue-800">
+                                    Trou {blankIdx + 1}
+                                </span>
+                                {blank.placeholder && (
+                                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-black text-slate-600">
+                                        Indice : {blank.placeholder}
+                                    </span>
+                                )}
+                                <span className="truncate text-[11px] text-slate-500">
+                                    {beforeSnippet ? `…${beforeSnippet} ` : ''}
+                                    <strong className="text-emerald-700">[{blank.raw}]</strong>
+                                    {afterSnippet ? ` ${afterSnippet}…` : ''}
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                                <div className="flex items-center gap-2 rounded-lg border-2 border-emerald-400 bg-emerald-50 px-2.5 py-1.5">
+                                    <span className="shrink-0 text-[10px] font-black uppercase text-emerald-700">✓ Correcte</span>
+                                    <input
+                                        type="text"
+                                        readOnly
+                                        value={row[0] || ''}
+                                        className="min-w-0 flex-1 bg-transparent text-[12px] font-black text-emerald-900 outline-none"
+                                        title="Synchronisée avec le mot entre guillemets dans le texte"
+                                    />
+                                </div>
+                                {[1, 2, 3].map((slot) => (
+                                    <label key={`blank_${blankIdx}_slot_${slot}`} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 focus-within:border-blue-400 focus-within:bg-white">
+                                        <span className="shrink-0 text-[10px] font-black uppercase text-slate-400">Choix {slot + 1}</span>
+                                        <input
+                                            type="text"
+                                            value={row[slot] || ''}
+                                            onChange={(e) => handleChoiceChange(blankIdx, slot, e.target.value)}
+                                            onKeyDown={(e) => e.stopPropagation()}
+                                            placeholder={`Distracteur ${slot}`}
+                                            className="min-w-0 flex-1 bg-transparent text-[12px] font-bold text-slate-800 outline-none"
+                                        />
+                                    </label>
+                                ))}
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+};
+
 const FillBlankStudentTester = ({ question = '', onClose }) => {
     const parsed = parseFillBlankForTest(question);
     const [answers, setAnswers] = useState(() => parsed.blanks.map(() => ''));
@@ -837,10 +1014,14 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
     // NotebookLM insère parfois plusieurs paragraphes vides entre deux idées.
     // Ils ne portent aucune information et produisent de très grands blancs dans la fiche.
     blocks = blocks.filter((block) => String(block?.text || '').replace(/\u00a0/g, ' ').trim());
-    const qcmStart = blocks.findIndex((block) => /^(?:❓\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block.text || '').trim()));
-    const lessonBlocks = normalizeGeneralSheetLessonBlocks(qcmStart >= 0 ? blocks.slice(0, qcmStart) : blocks);
+    const qcmStart = blocks.findIndex((block) => /^(?:❓\s*)?(?:NIVEAU\s+FACILE\s*[—\-–:]\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block.text || '').trim()));
+    const mediumStart = blocks.findIndex((block, idx) => idx > Math.max(-1, qcmStart)
+        && /^(?:🔵\s*)?NIVEAU\s+MOYEN\b/i.test(String(block.text || '').trim()));
+    const lessonEnd = qcmStart >= 0 ? qcmStart : (mediumStart >= 0 ? mediumStart : blocks.length);
+    const lessonBlocks = normalizeGeneralSheetLessonBlocks(blocks.slice(0, lessonEnd));
     // Dans le QCM, a), b), c), d) restent des choix : ils ne sont jamais changés en tirets.
-    const quizBlocks = qcmStart >= 0 ? blocks.slice(qcmStart + 1) : [];
+    const quizBlocks = qcmStart >= 0 ? blocks.slice(qcmStart + 1, mediumStart >= 0 ? mediumStart : blocks.length) : [];
+    const mediumBlocks = mediumStart >= 0 ? blocks.slice(mediumStart + 1) : [];
     const isRomanHeading = (text = '') => /^(VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+).+/i.test(String(text || '').trim());
     const hasRomanHierarchy = lessonBlocks.some((block) => isRomanHeading(block.text));
     const headingInfo = (text = '') => {
@@ -922,9 +1103,35 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
                 correctIndex: question.correctIndex >= 0 ? question.correctIndex : 0
             }));
     });
+    const mediumChoiceGroups = new Map();
+    let currentMediumLessonKey = '1';
+    mediumBlocks.forEach((block) => {
+        const text = String(block.text || '').trim();
+        if (!text) return;
+        const lessonMatch = text.match(/^(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\b/i);
+        if (lessonMatch) {
+            const rawKey = String(lessonMatch[1] || '1');
+            currentMediumLessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
+            return;
+        }
+        const choicesMatch = text.match(/^CHOIX\s*:\s*(.+)$/i);
+        if (choicesMatch) {
+            const opts = String(choicesMatch[1] || '')
+                .split('|')
+                .map((opt) => String(opt || '').trim())
+                .filter(Boolean)
+                .slice(0, 4);
+            if (opts.length >= 2) {
+                const list = mediumChoiceGroups.get(currentMediumLessonKey) || [];
+                list.push([...opts, '', '', '', ''].slice(0, 4));
+                mediumChoiceGroups.set(currentMediumLessonKey, list);
+            }
+        }
+    });
     return {
         documentTitle: firstContent,
         quizGroups,
+        mediumChoiceGroups: Object.fromEntries(mediumChoiceGroups.entries()),
         parts: parts.map((part) => ({
             ...part,
             text: part.blocks.map((row) => row.text).join('\n').trim(),
@@ -1012,6 +1219,11 @@ const synchronizeLinkedSheetQuestions = (rawSteps = []) => {
         if (!sheet) return step;
         const mode = step?.autoLinkedSheetMode === 'plan' ? 'plan' : 'full';
         const revision = sheetToRevisionQuestion(sheet, mode);
+        const existingBlankChoices = Array.isArray(step?.questionAnswerPairs?.[0]?.blankChoices)
+            ? step.questionAnswerPairs[0].blankChoices
+            : (Array.isArray(step?.questionSectionQuestions?.['0']?.[0]?.blankChoices)
+                ? step.questionSectionQuestions['0'][0].blankChoices
+                : []);
         return {
             ...step,
             autoLinkedSheetId: linkedId,
@@ -1025,7 +1237,8 @@ const synchronizeLinkedSheetQuestions = (rawSteps = []) => {
                 answer: '',
                 expectedKeywords: [],
                 generatedByAi: false,
-                validationType: 'fill_blanks'
+                validationType: 'fill_blanks',
+                blankChoices: existingBlankChoices
             }]
         };
     });
@@ -1112,6 +1325,134 @@ const scoreCourseForChapter = (course = {}, chapter = {}) => {
     return score;
 };
 
+const buildAutoEasyQcmFromSheet = (sheetStep = null, distractorPool = []) => {
+    const fillText = sheetToFillBlankText(sheetStep);
+    const parsed = parseFillBlankForTest(fillText);
+    if (!parsed.blanks.length) {
+        return [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }];
+    }
+    const localPool = collectBlankDistractorPool([fillText]);
+    const combinedPool = [...localPool, ...(Array.isArray(distractorPool) ? distractorPool : [])];
+    return parsed.blanks.slice(0, 6).map((blank, idx) => {
+        const before = String(parsed.parts[idx] || '').replace(/\s+/g, ' ').trim().slice(-70);
+        const after = String(parsed.parts[idx + 1] || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+        const promptParts = [before ? `…${before}` : '', '_____', after ? `${after}…` : ''].filter(Boolean);
+        const choices = alignFourBlankChoices(blank.raw, [], combinedPool, { autoFill: true });
+        return {
+            id: uid(),
+            question: `Complète : ${promptParts.join(' ')}`.trim(),
+            choices,
+            correctIndex: 0
+        };
+    });
+};
+
+const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
+    const steps = (Array.isArray(rawSteps) ? rawSteps : []).map((s) => ({ ...s }));
+    const poolTexts = [];
+    steps.forEach((s) => {
+        if (s?.type === 'sheet' && !s?.isGeneralSheetMaster && !s?.informationalOnly) {
+            poolTexts.push(sheetToFillBlankText(s));
+        }
+        if (s?.type === 'question') {
+            (Array.isArray(s?.questionAnswerPairs) ? s.questionAnswerPairs : []).forEach((p) => {
+                if (p?.question) poolTexts.push(p.question);
+            });
+            const qMap = s?.questionSectionQuestions && typeof s.questionSectionQuestions === 'object' ? s.questionSectionQuestions : {};
+            Object.values(qMap).forEach((rows) => {
+                (Array.isArray(rows) ? rows : []).forEach((r) => {
+                    if (r?.question || r?.q) poolTexts.push(r.question || r.q);
+                });
+            });
+        }
+    });
+    const distractorPool = collectBlankDistractorPool(poolTexts);
+
+    const normalized = steps.map((s) => {
+        if (s?.type === 'quiz') {
+            const quizQuestions = (Array.isArray(s.quizQuestions) && s.quizQuestions.length > 0
+                ? s.quizQuestions
+                : [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }]
+            ).map((q) => {
+                const rawChoices = Array.isArray(q?.choices) ? q.choices : [];
+                return {
+                    ...q,
+                    id: q?.id || uid(),
+                    choices: [0, 1, 2, 3].map((ci) => String(rawChoices[ci] ?? '')),
+                    correctIndex: Math.max(0, Math.min(3, Number(q?.correctIndex || 0)))
+                };
+            });
+            return {
+                ...s,
+                learningDifficulty: 'easy',
+                hiddenFromLearning: false,
+                gameQuestionBank: false,
+                quizQuestions
+            };
+        }
+        if (s?.type === 'question') {
+            const nextPairs = (Array.isArray(s.questionAnswerPairs) ? s.questionAnswerPairs : []).map((pair) => {
+                if (pair?.validationType !== 'fill_blanks') return pair;
+                return {
+                    ...pair,
+                    blankChoices: buildBlankChoicesForQuestion(pair.question || '', pair.blankChoices, distractorPool, { autoFill: true })
+                };
+            });
+            let nextSectionMap = s.questionSectionQuestions;
+            if (nextSectionMap && typeof nextSectionMap === 'object') {
+                const copyMap = {};
+                Object.keys(nextSectionMap).forEach((k) => {
+                    const rows = Array.isArray(nextSectionMap[k]) ? nextSectionMap[k] : [];
+                    copyMap[k] = rows.map((row) => {
+                        if (row?.validationType !== 'fill_blanks') return row;
+                        return {
+                            ...row,
+                            blankChoices: buildBlankChoicesForQuestion(row.question || row.q || '', row.blankChoices, distractorPool, { autoFill: true })
+                        };
+                    });
+                });
+                nextSectionMap = copyMap;
+            }
+            return {
+                ...s,
+                questionMode: String(s.questionMode || '').toLowerCase() === 'hard' ? 'hard' : 'medium',
+                learningDifficulty: s.trainingMode ? 'training' : (s.learningDifficulty || 'medium'),
+                questionAnswerPairs: nextPairs,
+                ...(nextSectionMap ? { questionSectionQuestions: nextSectionMap } : {})
+            };
+        }
+        return s;
+    });
+
+    // Pour chaque section contenant une fiche de lecon (hors superfiche maitre / plan)
+    // sans etape Facile (QCM), on cree automatiquement son QCM facile editable.
+    const result = [];
+    const sectionsWithQuiz = new Set(
+        normalized.filter((s) => s?.type === 'quiz').map((s) => String(s?.sectionId || ''))
+    );
+    const createdForSection = new Set();
+    normalized.forEach((s) => {
+        result.push(s);
+        const secId = String(s?.sectionId || '');
+        const isLessonSheet = s?.type === 'sheet' && s?.isGeneralSheetMaster !== true && s?.informationalOnly !== true;
+        if (isLessonSheet && secId && !sectionsWithQuiz.has(secId) && !createdForSection.has(secId)) {
+            createdForSection.add(secId);
+            const sectionObj = (Array.isArray(sections) ? sections : []).find((sec) => String(sec?.id || '') === secId);
+            const lessonSuffix = String(sectionObj?.name || '').trim();
+            result.push({
+                ...emptyStep('quiz'),
+                sectionId: secId,
+                title: lessonSuffix ? `Facile · QCM · ${lessonSuffix}` : 'Facile · QCM',
+                learningDifficulty: 'easy',
+                hiddenFromLearning: false,
+                gameQuestionBank: false,
+                quizQuestions: buildAutoEasyQcmFromSheet(s, distractorPool)
+            });
+        }
+    });
+    return result;
+};
+
 export default function LearningStudio({ initialData, chapters, user, targetSection, targetLevel, globalClassId = '', onClose, allStudents: propStudents, allClasses: propClasses }) {
     // targetLevel is absent for some entry points (notably a classroom such
     // as “5D”). Resolve the level from the actual destination as well, so a
@@ -1138,10 +1479,13 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         ...(() => {
             const sections = normalizeLoadedSections(initialData?.sections);
             const defaultSectionId = String(sections[0]?.id || 'sec_1');
-            const steps = synchronizeLinkedSheetQuestions(normalizeLoadedSteps(initialData?.steps).map((s) => ({
-                ...s,
-                sectionId: String(s?.sectionId || defaultSectionId)
-            })));
+            const steps = ensureTieredStepsForLessons(
+                sections,
+                synchronizeLinkedSheetQuestions(normalizeLoadedSteps(initialData?.steps).map((s) => ({
+                    ...s,
+                    sectionId: String(s?.sectionId || defaultSectionId)
+                })))
+            );
             return { sections, steps };
         })(),
         _id: initialData?._id,
@@ -1872,7 +2216,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     answer,
                     expectedKeywords,
                     generatedByAi: r?.generatedByAi === true,
-                    validationType: r?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open'
+                    validationType: r?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                    blankChoices: Array.isArray(r?.blankChoices) ? r.blankChoices : []
                 };
             })
             .filter((r) => r.question || r.answer || r.expectedKeywords.length)
@@ -1948,7 +2293,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     answer,
                     expectedKeywords,
                     generatedByAi: row?.generatedByAi === true,
-                    validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open'
+                    validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                    blankChoices: Array.isArray(row?.blankChoices) ? row.blankChoices : []
                 };
             });
         }
@@ -2986,7 +3332,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                         expectedAnswer: String(row?.expectedAnswer || row?.answer || '').trim(),
                         expectedKeywords: normalizeExpectedKeywordDrafts(row?.expectedKeywords),
                         generatedByAi: row?.generatedByAi === true,
-                        validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open'
+                        validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                        blankChoices: Array.isArray(row?.blankChoices) ? row.blankChoices : []
                     }))
                     .filter((row) => keepEmptyRows || String(row.question || '').trim() || row.expectedAnswer || row.expectedKeywords.length > 0);
                 if (usable.length > 0) clean[String(key)] = usable;
@@ -3001,7 +3348,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 expectedAnswer: String(pair?.expectedAnswer || pair?.answer || '').trim(),
                 expectedKeywords: normalizeExpectedKeywordDrafts(pair?.expectedKeywords),
                 generatedByAi: pair?.generatedByAi === true,
-                validationType: pair?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open'
+                validationType: pair?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                blankChoices: Array.isArray(pair?.blankChoices) ? pair.blankChoices : []
             }))
             .filter((row) => String(row.question || '').trim() || row.expectedAnswer || row.expectedKeywords.length > 0);
         if (pairRows.length > 0) return { 0: pairRows };
@@ -3034,6 +3382,27 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         () => (step?.type === 'question' ? getForcedQuestionSourceForIndex(activeStep) : null),
         [formData.steps, activeStep, step?.id, step?.type]
     );
+    const moduleDistractorPool = useMemo(() => {
+        const texts = [];
+        (Array.isArray(formData.steps) ? formData.steps : []).forEach((s) => {
+            if (s?.type === 'sheet' && !s?.isGeneralSheetMaster && !s?.informationalOnly) {
+                texts.push(sheetToFillBlankText(s));
+            }
+            if (s?.type === 'question') {
+                (Array.isArray(s?.questionAnswerPairs) ? s.questionAnswerPairs : []).forEach((p) => {
+                    if (p?.question) texts.push(p.question);
+                });
+                const qMap = s?.questionSectionQuestions && typeof s.questionSectionQuestions === 'object' ? s.questionSectionQuestions : {};
+                Object.values(qMap).forEach((rows) => {
+                    (Array.isArray(rows) ? rows : []).forEach((r) => {
+                        if (r?.question || r?.q) texts.push(r.question || r.q);
+                    });
+                });
+            }
+        });
+        return collectBlankDistractorPool(texts);
+    }, [formData.steps]);
+
     const questionSectionsFromDb = useMemo(() => {
         if (!step || step.type !== 'question') return [];
         let map = getQuestionSectionMapFromAnyStep(step);
@@ -4364,7 +4733,18 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const updateCurrentSectionQuestionsMap = (nextMap = {}) => {
         if (!step) return;
         if (step.type === 'question') {
-            updateStep(activeStep, { questionSectionQuestions: nextMap });
+            const firstRows = Array.isArray(nextMap['0']) ? nextMap['0'] : [];
+            const mirroredPairs = firstRows.length > 0
+                ? firstRows.map((row) => ({
+                    question: String(row?.question || row?.q || ''),
+                    answer: String(row?.expectedAnswer || row?.answer || ''),
+                    expectedKeywords: Array.isArray(row?.expectedKeywords) ? row.expectedKeywords : [],
+                    generatedByAi: row?.generatedByAi === true,
+                    validationType: row?.validationType === 'fill_blanks' ? 'fill_blanks' : 'open',
+                    blankChoices: Array.isArray(row?.blankChoices) ? row.blankChoices : []
+                }))
+                : step.questionAnswerPairs;
+            updateStep(activeStep, { questionSectionQuestions: nextMap, ...(mirroredPairs ? { questionAnswerPairs: mirroredPairs } : {}) });
             return;
         }
         if (step.type === 'video') {
@@ -4716,6 +5096,14 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 </div>
                 {q?.validationType === 'fill_blanks' && testingFillBlankKey === `zone-${sectionIdx}-${i}` && (
                     <FillBlankStudentTester key={`test_zone_${sectionIdx}_${i}_${questionValue}`} question={questionValue} onClose={() => setTestingFillBlankKey('')} />
+                )}
+                {q?.validationType === 'fill_blanks' && (
+                    <FillBlankMediumChoicesEditor
+                        question={questionValue}
+                        blankChoices={Array.isArray(q?.blankChoices) ? q.blankChoices : []}
+                        distractorPool={moduleDistractorPool}
+                        onChange={(nextBlankChoices) => updateZoneQuestion(sectionIdx, i, { blankChoices: nextBlankChoices })}
+                    />
                 )}
                 {q?.validationType !== 'fill_blanks' && <div className="mt-3">
                     <div className="text-[11px] font-black uppercase text-slate-400 mb-1">Réponses attendues</div>
@@ -5124,6 +5512,22 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     ...(inferredVideoName ? { videoSourceName: inferredVideoName } : {})
                 };
             }
+            if (type === 'quiz') {
+                const precedingSheet = [...(Array.isArray(formData.steps) ? formData.steps : [])]
+                    .reverse()
+                    .find((candidate) => candidate?.type === 'sheet'
+                        && candidate?.isGeneralSheetMaster !== true
+                        && candidate?.informationalOnly !== true
+                        && (!fallbackSection || String(candidate?.sectionId || '') === fallbackSection));
+                return {
+                    learningDifficulty: 'easy',
+                    hiddenFromLearning: false,
+                    gameQuestionBank: false,
+                    quizQuestions: precedingSheet
+                        ? buildAutoEasyQcmFromSheet(precedingSheet, moduleDistractorPool)
+                        : emptyStep('quiz').quizQuestions
+                };
+            }
             if (type === 'question') {
                 const precedingSheet = [...(Array.isArray(formData.steps) ? formData.steps : [])]
                     .reverse()
@@ -5132,6 +5536,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 const fillBlankText = sheetToFillBlankText(precedingSheet);
                 return {
                     questionCount: 1,
+                    questionMode: 'medium',
+                    learningDifficulty: 'medium',
                     sourceKind: 'sheet',
                     sourceSheetUrl: precedingSheet?.id ? `sheet:${precedingSheet.id}` : '',
                     questionAnswerPairs: [{
@@ -5139,7 +5545,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                         answer: '',
                         expectedKeywords: [],
                         generatedByAi: false,
-                        validationType: 'fill_blanks'
+                        validationType: 'fill_blanks',
+                        blankChoices: buildBlankChoicesForQuestion(fillBlankText, [], moduleDistractorPool, { autoFill: true })
                     }]
                 };
             }
@@ -5319,12 +5726,15 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             }
             return { id: uid(), name, order: index, visible: true };
         };
-        const addLinkedQuestion = (sheetStep, mode = 'full', title = '') => {
+        const addLinkedQuestion = (sheetStep, mode = 'full', title = '', mediumChoices = [], distractorPool = []) => {
             const revision = sheetToRevisionQuestion(sheetStep, mode);
+            const blankChoices = buildBlankChoicesForQuestion(revision.text, mediumChoices, distractorPool, { autoFill: true });
             steps.push({
                 ...emptyStep('question'),
                 sectionId: sheetStep.sectionId,
                 title: String(title || revision.title),
+                questionMode: 'medium',
+                learningDifficulty: 'medium',
                 autoLinkedSheetId: sheetStep.id,
                 autoLinkedSheetMode: mode,
                 autoRevisionKind: revision.kind,
@@ -5336,7 +5746,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     answer: '',
                     expectedKeywords: [],
                     generatedByAi: false,
-                    validationType: 'fill_blanks'
+                    validationType: 'fill_blanks',
+                    blankChoices
                 }]
             });
         };
@@ -5352,7 +5763,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             ? { ...previousFinalSection, name: 'Synthèse finale', order: parsed.parts.length + 1 }
             : { id: uid(), name: 'Synthèse finale', order: parsed.parts.length + 1, visible: true };
         const allGeneralBlocks = generalSheetHtmlToBlocks(importHtml, usesPlainNumberedIdeas);
-        const qcmBlockIndex = allGeneralBlocks.findIndex((block) => /^(?:❓\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block?.text || '').trim()));
+        const qcmBlockIndex = allGeneralBlocks.findIndex((block) => /^(?:❓\s*)?(?:NIVEAU\s+FACILE\s*[—\-–:]\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block?.text || '').trim()));
         const generalQuizBlocks = qcmBlockIndex >= 0 ? allGeneralBlocks.slice(qcmBlockIndex) : [];
         const previousMaster = (formData.steps || []).find((candidate) => candidate?.type === 'sheet' && candidate?.isGeneralSheetMaster === true);
         const selectedGeneralMedia = generalSheetMedia || (previousMaster?.sheetMediaUrl ? {
@@ -5392,6 +5803,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             informationalOnly: true
         });
 
+        const allPartDistractorPool = collectBlankDistractorPool(parsed.parts.map((p) => sheetToFillBlankText({ sheetText: p.text, sheetTextHtml: p.html })));
+
         parsed.parts.forEach((part, index) => {
             const romanPart = toRomanPartNumber(index + 1);
             const lessonNumber = index + 1;
@@ -5415,18 +5828,25 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 sheetMediaInheritedFromGeneral: Boolean(masterSheet.sheetMediaUrl)
             };
             steps.push(partSheet);
-            addLinkedQuestion(partSheet, 'full', `Apprentissage · Leçon ${lessonNumber} · ${part.title}`);
             const quizGroup = (parsed.quizGroups || []).find((group) => String(group?.key || '') === String(index + 1));
+            const easyQuestions = Array.isArray(quizGroup?.questions) && quizGroup.questions.length > 0
+                ? quizGroup.questions
+                : buildAutoEasyQcmFromSheet(partSheet, allPartDistractorPool);
             steps.push({
                 ...emptyStep('quiz'),
                 sectionId,
-                title: `Quiz · Partie ${romanPart}`,
+                title: `Facile · QCM · Leçon ${lessonNumber}`,
+                learningDifficulty: 'easy',
+                hiddenFromLearning: false,
+                gameQuestionBank: false,
                 quizSourceTitle: String(quizGroup?.title || part.title || '').trim(),
-                quizQuestions: Array.isArray(quizGroup?.questions) && quizGroup.questions.length > 0
-                    ? quizGroup.questions
-                    : emptyStep('quiz').quizQuestions,
+                quizQuestions: easyQuestions,
                 generalSheetGenerated: true
             });
+            const mediumChoices = Array.isArray(parsed.mediumChoiceGroups?.[String(index + 1)])
+                ? parsed.mediumChoiceGroups[String(index + 1)]
+                : [];
+            addLinkedQuestion(partSheet, 'full', `Moyen · Texte à trous · Leçon ${lessonNumber}`, mediumChoices, allPartDistractorPool);
         });
         sections.push(finalSection);
 
@@ -6855,7 +7275,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             }}
                                             onDragEnd={() => setDragStepIdx(null)}
                                         >
-                                            {s.type === 'sheet' ? '📄' : s.type === 'video' ? '🎬' : s.type === 'quiz' ? '🎮' : '🎤'} {s.title || `Étape ${idx + 1}`}
+                                            {s.type === 'sheet' ? '📄' : s.type === 'video' ? '🎬' : s.type === 'quiz' ? (s.learningDifficulty === 'easy' || s.hiddenFromLearning === false ? '🟢' : '🎮') : (s.trainingMode ? '🏋️' : '🔵')} {s.title || `Étape ${idx + 1}`}
                                             <div className="flex ml-auto gap-1">
                                                 <button className="v84-del-btn" onClick={(e) => { e.stopPropagation(); moveStepInSection(idx, -1, sec.id); }}>↑</button>
                                                 <button className="v84-del-btn" onClick={(e) => { e.stopPropagation(); moveStepInSection(idx, 1, sec.id); }}>↓</button>
@@ -7143,7 +7563,10 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                     placeholder="Question du QCM"
                                                 />
                                                 <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
-                                                    {(Array.isArray(quizQuestion.choices) ? quizQuestion.choices : ['', '', '', '']).map((choice, choiceIndex) => (
+                                                    {[0, 1, 2, 3].map((choiceIndex) => {
+                                                        const rawChoices = Array.isArray(quizQuestion.choices) ? quizQuestion.choices : [];
+                                                        const choice = rawChoices[choiceIndex] ?? '';
+                                                        return (
                                                         <label key={choiceIndex} className={`flex items-center gap-2 rounded-xl border p-2 ${Number(quizQuestion.correctIndex) === choiceIndex ? 'border-emerald-400 bg-emerald-50' : 'border-slate-200 bg-white'}`}>
                                                             <input
                                                                 type="radio"
@@ -7158,9 +7581,9 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                             />
                                                             <input
                                                                 className="min-w-0 flex-1 bg-transparent font-bold outline-none"
-                                                                value={choice || ''}
+                                                                value={choice}
                                                                 onChange={(event) => {
-                                                                    const choices = [...quizQuestion.choices];
+                                                                    const choices = [0, 1, 2, 3].map((ci) => rawChoices[ci] ?? '');
                                                                     choices[choiceIndex] = event.target.value;
                                                                     const quizQuestions = step.quizQuestions.map((row, index) => index === questionIndex
                                                                         ? { ...row, choices }
@@ -7170,7 +7593,8 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                 placeholder={`Réponse ${String.fromCharCode(65 + choiceIndex)}`}
                                                             />
                                                         </label>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </div>
                                             </div>
                                         ))}
@@ -7719,6 +8143,14 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                     </div>
                                                                     {pair?.validationType === 'fill_blanks' && testingFillBlankKey === `pair-${i}` && (
                                                                         <FillBlankStudentTester key={`test_pair_${i}_${questionValue}`} question={questionValue} onClose={() => setTestingFillBlankKey('')} />
+                                                                    )}
+                                                                    {pair?.validationType === 'fill_blanks' && (
+                                                                        <FillBlankMediumChoicesEditor
+                                                                            question={questionValue}
+                                                                            blankChoices={Array.isArray(pair?.blankChoices) ? pair.blankChoices : []}
+                                                                            distractorPool={moduleDistractorPool}
+                                                                            onChange={(nextBlankChoices) => updateQuestionPairRow(i, { blankChoices: nextBlankChoices })}
+                                                                        />
                                                                     )}
                                                                     {pair?.validationType !== 'fill_blanks' && <div className="mt-3">
                                                                         <div className="text-[11px] font-black uppercase text-slate-400 mb-1">Réponses attendues</div>
