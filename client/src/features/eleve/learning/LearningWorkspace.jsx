@@ -18,6 +18,34 @@ const normalize = (txt = '') =>
         .replace(/\s+/g, ' ')
         .trim();
 
+const normalizeDifficultAnswer = (txt = '') => normalize(txt)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const characterDistance = (left = '', right = '') => {
+    const a = String(left || '');
+    const b = String(right || '');
+    const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+    for (let i = 1; i <= a.length; i += 1) {
+        let previous = row[0];
+        row[0] = i;
+        for (let j = 1; j <= b.length; j += 1) {
+            const beforeUpdate = row[j];
+            row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
+            previous = beforeUpdate;
+        }
+    }
+    return row[b.length];
+};
+
+const difficultAnswerMatches = (answer = '', expected = '') => {
+    const actual = normalizeDifficultAnswer(answer);
+    const target = normalizeDifficultAnswer(expected);
+    if (!actual || !target) return false;
+    return actual === target || characterDistance(actual, target) <= 1;
+};
+
 const learningWords = (text = '') => normalize(text)
     .split(' ')
     .filter((word) => word.length >= 4 && !['cette', 'entre', 'comme', 'pour', 'dans', 'avec', 'plus', 'moins', 'ainsi', 'fait', 'sont', 'etre', 'avoir'].includes(word));
@@ -677,7 +705,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
         const raw = Array.isArray(module?.steps) ? module.steps : [];
         return [...raw]
             .filter((s) => {
-                if (String(s?.type || '') === 'quiz' || s?.hiddenFromLearning === true) return false;
+                if (s?.hiddenFromLearning === true || (String(s?.type || '') === 'quiz' && s?.gameQuestionBank === true)) return false;
                 if (isCoursePlanLearningStep(s)) return false;
                 const sid = String(s?.sectionId || '').trim();
                 if (!sid) return true;
@@ -2204,12 +2232,29 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         if (!masteryRun || masteryRun.kind === 'game') return;
         const failed = [];
         const nextErrors = { ...(masteryPath.errors || {}) };
+        const wordsToLearn = { ...(masteryPath.wordsToLearn || {}) };
         const validated = { ...(masteryPath.validated || {}) };
         const learned = { ...(masteryPath.learned || {}) };
+        const difficultMode = masteryRun.kind === 'final' || String(currentStep?.questionMode || '') === 'hard';
         masteryRun.queue.forEach((point) => {
             const fill = buildMasteryFill(point.content);
             const answers = masteryBlankAnswers[point.id] || [];
-            const correct = fill.blanks.every((blank, index) => normalize(answers[index] || '') === normalize(blank.answer));
+            const correct = fill.blanks.every((blank, index) => {
+                const studentAnswer = String(answers[index] || '').trim();
+                const matches = difficultMode
+                    ? difficultAnswerMatches(studentAnswer, blank.answer)
+                    : normalize(studentAnswer) === normalize(blank.answer);
+                if (!matches && studentAnswer) {
+                    const key = normalizeDifficultAnswer(blank.answer);
+                    wordsToLearn[key] = {
+                        expected: blank.answer,
+                        written: studentAnswer,
+                        count: Number(wordsToLearn[key]?.count || 0) + 1,
+                        updatedAt: new Date().toISOString()
+                    };
+                }
+                return matches;
+            });
             validated[point.id] = correct;
             learned[point.id] = false;
             if (!correct) {
@@ -2217,7 +2262,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 nextErrors[point.id] = Number(nextErrors[point.id] || 0) + 1;
             }
         });
-        let next = { ...masteryPath, learned, validated, errors: nextErrors, attempts: Number(masteryPath.attempts || 0) + 1 };
+        let next = { ...masteryPath, learned, validated, errors: nextErrors, wordsToLearn, attempts: Number(masteryPath.attempts || 0) + 1 };
         if (masteryRun.kind === 'final') {
             const passed = failed.length === 0;
             next = { ...next, finalPassed: { ...(typeof masteryPath.finalPassed === 'object' ? masteryPath.finalPassed : {}), [currentSheetKey]: passed } };

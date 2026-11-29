@@ -5709,7 +5709,7 @@ Avant de générer, vérifie que chaque phrase informative vient de la SOURCE 1 
         const courseDescription = String(selectedCourse?.description || formData.generalSheetCourseDescription || '').trim();
         const slidesUrl = String(formData.presentationUrl || '').trim();
         const slidesFocus = String(formData.presentationSlidesFocus || '').trim();
-        const prompt = `PROMPT CONDAWEB — FICHE GÉNÉRALE + QCM
+        const prompt = `PROMPT CONDAWEB — SUPERFICHE + 3 NIVEAUX D'APPRENTISSAGE
 
 CHAPITRE À FICHER
 - Titre exact : ${chapterTitle}
@@ -5741,11 +5741,21 @@ Place toute la fiche et son QCM dans un unique bloc clairement délimité par le
 et
 === FIN FICHE CONDAWEB ===
 
-FORMAT IMPÉRATIF — PARTIE 1 : FICHE DE COURS
+FORMAT IMPÉRATIF — PARTIE 1 : SUPERFICHE DE COURS
 
 Première ligne : titre général de la leçon.
 
 Construis une fiche courte, progressive, très claire et facile à mémoriser. Adapte réellement la quantité d'informations, la longueur des phrases et le vocabulaire au niveau ${targetLevel || 'indiqué'}.
+
+STRUCTURE D'APPRENTISSAGE OBLIGATOIRE
+- Chaque leçon comporte exactement 6 points numérotés.
+- Ces 6 points forment trois tiers mémorisables : tiers 1 = points 1 et 2 ; tiers 2 = points 3 et 4 ; tiers 3 = points 5 et 6.
+- Chaque tiers doit pouvoir être appris et évalué indépendamment, puis repris exactement au dernier tiers validé.
+- Dans chaque point, distingue deux profondeurs de connaissance :
+  1. NOTIONS FONDAMENTALES : réponses indispensables du niveau FACILE. Affiche chaque réponse en gras et en rouge avec son indice, sous la forme exacte <span style="color:#dc2626"><strong>Réponse_Indice</strong></span>.
+  2. APPROFONDISSEMENT : réponses supplémentaires du niveau MOYEN. Affiche-les en gras noir, sous la forme exacte **Réponse_Indice**.
+- Le niveau DIFFICILE reprend exactement les trous du niveau MOYEN, mais sans aucune proposition de réponse.
+- N'utilise le rouge pour rien d'autre que les notions fondamentales évaluées au niveau facile.
 
 ${isFifthOrSixthGrade ? `RÈGLE SPÉCIALE 5e/6e — PRÉSENTATION TRÈS LÉGÈRE
 - Les titres des leçons sont les grandes parties I., II., III. : ils seront affichés en vert et en gras.
@@ -5806,9 +5816,9 @@ RÈGLES STRICTES POUR LE TEXTE À TROUS ET LES INDICES PLACEHOLDERS :
 - Supprimer les informations inutiles au niveau collège.
 - Le contenu doit être exact, clair, synthétique et adapté à des élèves de collège.
 - N'ajouter aucune source, citation, commentaire ou remarque méthodologique.
-FORMAT IMPÉRATIF — PARTIE 2 : QCM DE RÉVISION
+FORMAT IMPÉRATIF — PARTIE 2 : NIVEAU FACILE — QCM
 Après la fiche, écrire exactement :
-QCM DE RÉVISION
+NIVEAU FACILE — QCM
 Créer un bloc pour chaque grande partie, dans le même ordre :
 LEÇON 1 : [titre de I]
 LEÇON 2 : [titre de II]
@@ -5831,9 +5841,20 @@ d)
 Une seule réponse est correcte.
 Mettre en gras uniquement la bonne réponse, et toute la bonne réponse (dans le QCM, la réponse en gras ne doit PAS comporter d'indice placeholder, uniquement la proposition brute).
 Les mauvaises réponses doivent être plausibles mais sans ambiguïté.
-Les questions doivent porter sur les éléments en gras de la fiche (dates, personnages, lieux, notions, mots-clés...).
+Les questions doivent porter uniquement sur les NOTIONS FONDAMENTALES affichées en rouge dans la fiche.
 Chaque proposition (a, b, c, d) doit être écrite sur sa propre ligne.
 Ne produire aucune correction séparée : la bonne réponse est uniquement identifiable grâce au gras.
+FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
+Après le dernier QCM, écrire exactement :
+NIVEAU MOYEN — TEXTE À TROUS
+Créer un bloc par leçon puis un bloc par tiers, dans l'ordre exact :
+LEÇON 1 — TIERS 1 (POINTS 1 ET 2)
+LEÇON 1 — TIERS 2 (POINTS 3 ET 4)
+LEÇON 1 — TIERS 3 (POINTS 5 ET 6)
+Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
+Un seul choix est correct. Les distracteurs doivent être plausibles, de même nature grammaticale et sans ambiguïté.
+Inclure les notions fondamentales et les approfondissements.
+Le niveau DIFFICILE sera généré automatiquement par CondaWeb à partir de ce niveau moyen en masquant les quatre choix : ne crée aucun bloc difficile séparé.
 À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire avant le titre de la fiche.
 À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire après la dernière réponse du dernier QCM.
 
@@ -5842,7 +5863,11 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Chaque slide « Leçon n » de la trace écrite correspond à une et une seule grande partie, dans le même ordre.
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
 - Chaque mot ou expression en gras dans la fiche de cours comporte obligatoirement son indice placeholder sous la forme **Réponse_Indice** (ex: **1789_Date**, **Athènes_Cité**).
-- Dans le QCM de révision, les 4 propositions sont rédigées proprement et seule la bonne réponse est en gras brut, sans indice placeholder.
+- Chaque leçon possède exactement 6 points divisés en trois tiers 1-2, 3-4 et 5-6.
+- Les notions fondamentales sont en gras rouge et alimentent le QCM facile ; les approfondissements sont en gras noir.
+- Dans le niveau facile, les 4 propositions sont rédigées proprement et seule la bonne réponse est en gras brut, sans indice placeholder.
+- Le niveau moyen fournit exactement quatre choix sous chaque trou et couvre les notions fondamentales ainsi que les approfondissements.
+- Aucun bloc difficile séparé n'est produit : CondaWeb retire automatiquement les choix du niveau moyen.
 - Chaque grande partie possède son bloc LEÇON correspondant dans le QCM.
 - Le bloc FICHE CONDAWEB est directement copiable dans CondaWeb, sans introduction de Gemini, sans sources et sans conclusion ajoutée.
 - La fiche et le QCM sont adaptés au niveau ${targetLevel || 'indiqué'} de l'élève.`;
@@ -6842,8 +6867,9 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                 <div className="grid grid-cols-2 gap-1 mt-2">
                                     <button className="v84-add-q-btn !py-1 !text-[11px]" onClick={() => addStep('sheet', sec.id)}>+ FICHE</button>
                                     <button className="v84-add-q-btn !py-1 !text-[11px]" onClick={() => addStep('video', sec.id)}>+ VIDÉO</button>
-                                    <button className="v84-add-q-btn !py-1 !text-[11px]" onClick={() => addStep('question', sec.id)}>+ QUESTIONS IA</button>
-                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-amber-300 !bg-amber-50 !text-amber-800" onClick={() => addStep('quiz', sec.id)}>+ QUIZ JEUX</button>
+                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-emerald-300 !bg-emerald-50 !text-emerald-800" onClick={() => addStep('quiz', sec.id, { title: 'Facile · QCM', hiddenFromLearning: false, gameQuestionBank: false, learningDifficulty: 'easy' })}>+ FACILE</button>
+                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-blue-300 !bg-blue-50 !text-blue-800" onClick={() => addStep('question', sec.id, { title: 'Moyen · texte à trous', questionMode: 'medium', learningDifficulty: 'medium' })}>+ MOYEN</button>
+                                    <button className="v84-add-q-btn col-span-2 !py-1 !text-[11px] !border-violet-300 !bg-violet-50 !text-violet-800" onClick={() => addStep('question', sec.id, { title: 'Entraînement', questionMode: 'medium', learningDifficulty: 'training', trainingMode: true })}>+ ENTRAÎNEMENT</button>
                                 </div>
                             </div>
                         ))}
@@ -7090,8 +7116,8 @@ VÉRIFICATION AVANT DE RÉPONDRE
 
                             {step.type === 'quiz' && (
                                 <div className="mt-5 rounded-2xl border-2 border-amber-200 bg-amber-50 p-4">
-                                    <div className="mb-1 text-lg font-black text-amber-900">🎮 Banque de questions pour les jeux</div>
-                                    <div className="mb-4 text-xs font-bold text-amber-700">Cette étape est enregistrée avec l’apprentissage, mais reste invisible dans sa lecture côté élève.</div>
+                                    <div className="mb-1 text-lg font-black text-amber-900">{step.learningDifficulty === 'easy' ? '🟢 Niveau facile · QCM à 4 réponses' : '🎮 Banque de questions pour les jeux'}</div>
+                                    <div className="mb-4 text-xs font-bold text-amber-700">{step.learningDifficulty === 'easy' ? 'Visible dans la leçon élève. Chaque question évalue une notion fondamentale de la superfiche.' : 'Cette banque reste réservée aux jeux.'}</div>
                                     <div className="space-y-4">
                                         {(Array.isArray(step.quizQuestions) ? step.quizQuestions : []).map((quizQuestion, questionIndex) => (
                                             <div key={quizQuestion.id || questionIndex} className="rounded-xl border border-amber-200 bg-white p-3 shadow-sm">
@@ -7527,24 +7553,16 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                         )}
                                     </div>
                                     <div className="mt-4 rounded-2xl border-2 border-indigo-100 bg-indigo-50/50 p-3">
-                                        <div className="mb-2 text-[11px] font-black uppercase text-indigo-700">Mode proposé à l’élève</div>
+                                        <div className="mb-2 text-[11px] font-black uppercase text-indigo-700">{step.trainingMode ? 'Entraînement intégré au parcours' : 'Niveaux générés pour l’élève'}</div>
                                         <div className="grid grid-cols-2 gap-2">
-                                            <button
-                                                type="button"
-                                                className={`rounded-xl border-2 px-3 py-3 text-left text-[12px] font-black ${String(step.questionMode || 'easy') !== 'hard' ? 'border-emerald-500 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-white text-slate-500'}`}
-                                                onClick={() => updateStep(activeStep, { questionMode: 'easy' })}
-                                            >
-                                                Facile · texte à trous
-                                                <span className="mt-1 block text-[10px] font-bold opacity-75">Correction locale, sans IA.</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className={`rounded-xl border-2 px-3 py-3 text-left text-[12px] font-black ${String(step.questionMode || '') === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-500'}`}
-                                                onClick={() => updateStep(activeStep, { questionMode: 'hard' })}
-                                            >
-                                                Difficile · récitation GPT
-                                                <span className="mt-1 block text-[10px] font-bold opacity-75">Le GPT relève les oublis puis renvoie la validation.</span>
-                                            </button>
+                                            <div className="rounded-xl border-2 border-blue-500 bg-blue-50 px-3 py-3 text-left text-[12px] font-black text-blue-800">
+                                                {step.trainingMode ? 'Entraînement' : 'Moyen · texte à trous'}
+                                                <span className="mt-1 block text-[10px] font-bold opacity-75">Quatre réponses sont proposées sous chaque trou.</span>
+                                            </div>
+                                            <div className="rounded-xl border-2 border-violet-300 bg-violet-50 px-3 py-3 text-left text-[12px] font-black text-violet-800">
+                                                Difficile · automatique
+                                                <span className="mt-1 block text-[10px] font-bold opacity-75">Même exercice, mais CondaWeb masque les quatre choix.</span>
+                                            </div>
                                         </div>
                                     </div>
                                     <div className="hw-section-title mt-4">Texte attendu et questions facultatives</div>
