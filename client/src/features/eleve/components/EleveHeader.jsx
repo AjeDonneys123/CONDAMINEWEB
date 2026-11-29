@@ -6,7 +6,6 @@ import InstallAppButton from '../../shared/InstallAppButton';
 export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, onTabChange, hidePunishmentAlert = false }) {
   const isJean = user.firstName === 'Jean' && user.lastName === 'Vuillet';
   const [nowMs, setNowMs] = useState(Date.now());
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const classKey = String(user.currentClass || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -139,8 +138,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
             <span><strong>CondaApp</strong><small>{user.firstName} {user.lastName} · {user.currentClass || 'Élève'}</small></span>
           </div>
           <div className="condaapp-mobile-actions">
-            <InstallAppButton compact />
-            <button type="button" className="condaapp-menu-trigger" onClick={() => setMobileMenuOpen((open) => !open)} aria-label="Ouvrir toutes les rubriques">☰</button>
+            <button type="button" className="condaapp-menu-trigger" onClick={onLogout} aria-label="Se déconnecter">×</button>
           </div>
         </div>
         <div className="condaapp-mobile-context">
@@ -149,24 +147,6 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
           <span>⭐ {Math.max(0, Math.floor(Number(user?.trainingStars) || 0))} points</span>
         </div>
       </header>
-
-      {mobileMenuOpen && (
-        <div className="condaapp-mobile-menu">
-          <div className="condaapp-mobile-menu-head"><strong>Toutes les rubriques</strong><button type="button" onClick={() => setMobileMenuOpen(false)}>×</button></div>
-          <div className="condaapp-mobile-menu-grid">
-            {[
-              ['status', '📋', 'Travail'], ['courses', '📚', 'Cours'], ['exams', '💡', 'J’ai appris'],
-              ['francais', '🇫🇷', 'Français'], ['training', '🧠', 'Entraînement'], ['jeux', '🎮', 'Jeux'],
-              ['chat', '🔎', 'Recherche'], ['chatia', '🤖', 'ChatIA']
-            ].map(([target, icon, label]) => (
-              <button key={target} type="button" className={activeTab === target ? 'active' : ''} onClick={() => { onTabChange(target); setMobileMenuOpen(false); }}>
-                <span>{icon}</span>{label}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="condaapp-mobile-logout" onClick={onLogout}>Se déconnecter</button>
-        </div>
-      )}
 
       {/* 1. TOP BAR (Identité) */}
       <div className="top-bar">
@@ -228,9 +208,8 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
       </div>
 
       <nav className="condaapp-mobile-bottom" aria-label="Navigation CondaApp">
-        <button type="button" className={['status', 'comment', 'homework', 'controles'].includes(activeTab) ? 'active' : ''} onClick={() => onTabChange('status')}><span>▣</span><strong>Travail</strong></button>
-        <button type="button" className={['exams', 'learning', 'training', 'jeux'].includes(activeTab) ? 'active' : ''} onClick={() => onTabChange('exams')}><span>🧠</span><strong>Révision</strong></button>
-        <button type="button" className={['courses', 'francais', 'chat', 'chatia', 'dil'].includes(activeTab) ? 'active' : ''} onClick={() => onTabChange('courses')}><span>◉</span><strong>Suivi</strong></button>
+        <button type="button" className={activeTab === 'learning' ? 'active' : ''} onClick={() => onTabChange('learning')}><span>🧠</span><strong>Leçons</strong></button>
+        <button type="button" className={activeTab === 'francais' ? 'active' : ''} onClick={() => onTabChange('francais')}><span>🇫🇷</span><strong>Français</strong></button>
       </nav>
     </div>
   );

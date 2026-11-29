@@ -64,7 +64,11 @@ function GptCorrections({ user }) {
 export default function ElevePage({ user, onLogout, onBackToProf }) {
   // Les élèves DIL arrivent directement sur leur espace de traduction.
   // Les autres profils conservent l'ouverture habituelle sur le statut.
-  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('control') ? 'exams' : (user?.isDil === true ? 'dil' : 'status'));
+  const [tab, setTab] = useState(() => {
+      if (new URLSearchParams(window.location.search).get('control')) return 'exams';
+      if (user?.isDil === true) return 'dil';
+      return window.matchMedia('(max-width: 520px)').matches ? 'learning' : 'status';
+  });
   const [pendingActivity, setPendingActivity] = useState(null);
   const [freshUser, setFreshUser] = useState(user);
   const [showPunishmentSplash, setShowPunishmentSplash] = useState(false);
