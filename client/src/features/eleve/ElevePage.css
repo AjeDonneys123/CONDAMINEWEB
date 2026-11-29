@@ -69,9 +69,12 @@
 }
 
 @media (max-width: 640px) {
+    .eleve-page-wrapper { background: #f5f8fc; }
     .eleve-page-container {
-        padding: 0.65rem;
+        padding: 0 0 92px;
     }
+
+    .eleve-main-content { margin-top: 14px; padding: 0 10px; }
 
     .punishment-splash {
         border-radius: 16px;

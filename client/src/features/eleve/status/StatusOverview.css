@@ -154,12 +154,15 @@
   }
 
   .status-card {
-    border-radius: 12px;
-    padding: 10px;
+    border: 1px solid #dbe4f0;
+    border-radius: 22px;
+    padding: 16px;
+    box-shadow: 0 8px 22px rgba(15,39,73,.06);
   }
 
   .status-title {
-    font-size: 12px;
+    color: #0f2749;
+    font-size: 14px;
   }
 
   .status-row .label,
