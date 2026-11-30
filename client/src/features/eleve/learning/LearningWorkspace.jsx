@@ -834,6 +834,9 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [fillCardCursor, setFillCardCursor] = useState({});
     const [fillCardFeedback, setFillCardFeedback] = useState({});
     const [fillCardCompleted, setFillCardCompleted] = useState({});
+    const [sheetReadingAloud, setSheetReadingAloud] = useState(false);
+    const [sheetAudioOpen, setSheetAudioOpen] = useState(false);
+    const [sheetVideoOpen, setSheetVideoOpen] = useState(false);
     const [questionFeedback, setQuestionFeedback] = useState(null);
     const [questionSuccessFlash, setQuestionSuccessFlash] = useState(false);
     const studentRewardKey = `condaweb-training-points-v1:${String(user?._id || user?.id || user?.name || 'student').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -2993,6 +2996,111 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
     })();
 
     useEffect(() => {
+        setSheetReadingAloud(false);
+        setSheetAudioOpen(false);
+        setSheetVideoOpen(false);
+        if (typeof window !== 'undefined' && window.speechSynthesis) {
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+        }
+    }, [stepIndex]);
+
+    const availableSheetSong = sheetMediaItems[0] || moduleSongItems[0] || null;
+    const sectionVideoStepIndex = currentStep?.type === 'sheet'
+        ? (() => {
+            const sameSec = steps.findIndex((s) => s?.type === 'video'
+                && String(s?.sectionId || '') === String(currentStep?.sectionId || '')
+                && String(s?.videoUrl || '').trim());
+            if (sameSec >= 0) return sameSec;
+            return steps.findIndex((s) => s?.type === 'video' && String(s?.videoUrl || '').trim());
+        })()
+        : -1;
+    const sectionVideoStep = sectionVideoStepIndex >= 0 ? steps[sectionVideoStepIndex] : null;
+    const linkedQuestionStepIndex = currentStep?.type === 'sheet' && !isInformationalOnly
+        ? (() => {
+            const byLink = steps.findIndex((s) => s?.type === 'question'
+                && String(s?.autoLinkedSheetId || '') === String(currentStep?.id || ''));
+            if (byLink >= 0) return byLink;
+            if (steps[stepIndex + 1]?.type === 'question') return stepIndex + 1;
+            const byTier = steps.findIndex((s) => s?.type === 'question'
+                && String(s?.sectionId || '') === String(currentStep?.sectionId || '')
+                && Number(s?.tierIndex || 0) === Number(currentStep?.tierIndex || 0));
+            return byTier;
+        })()
+        : -1;
+    const isTieredLessonSheet = currentStep?.type === 'sheet'
+        && !isInformationalOnly
+        && !showCollaborativeSheet
+        && (linkedQuestionStepIndex >= 0 || Number(currentStep?.tierIndex || 0) > 0);
+
+    const recordTierLevelPassed = (stepObj, level = 'easy') => {
+        const tierKey = String(stepObj?.autoLinkedSheetId || stepObj?.id || '');
+        if (!tierKey) return;
+        const prevAll = masteryPath.tierLevels && typeof masteryPath.tierLevels === 'object' ? masteryPath.tierLevels : {};
+        const prevTier = prevAll[tierKey] && typeof prevAll[tierKey] === 'object' ? prevAll[tierKey] : {};
+        if (prevTier[level] === true) return;
+        persistMasteryPath({
+            ...masteryPath,
+            tierLevels: {
+                ...prevAll,
+                [tierKey]: { ...prevTier, [level]: true }
+            }
+        });
+    };
+
+    const toggleReadSheetAloud = () => {
+        if (typeof window === 'undefined' || !window.speechSynthesis) {
+            setGateHint('La lecture vocale n’est pas disponible sur cet appareil.');
+            return;
+        }
+        if (sheetReadingAloud) {
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+            setSheetReadingAloud(false);
+            return;
+        }
+        const readableText = String(sheetText || '')
+            .replace(/_[^\s.,;:!?)"”»]+/g, '')
+            .replace(/["“”«»]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!readableText) return;
+        try {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(readableText);
+            utter.lang = 'fr-FR';
+            utter.rate = 0.96;
+            const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+            const frVoice = voices.find((v) => /^fr\b/i.test(String(v?.lang || '')) && v.localService)
+                || voices.find((v) => /^fr\b/i.test(String(v?.lang || '')));
+            if (frVoice) utter.voice = frVoice;
+            utter.onend = () => setSheetReadingAloud(false);
+            utter.onerror = () => setSheetReadingAloud(false);
+            setSheetReadingAloud(true);
+            window.speechSynthesis.speak(utter);
+        } catch (_) {
+            setSheetReadingAloud(false);
+        }
+    };
+
+    const launchTierLevelFromSheet = (level = 'easy') => {
+        if (typeof window !== 'undefined' && window.speechSynthesis) {
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+        }
+        setSheetReadingAloud(false);
+        awardLearningStars(`sheet:${currentStep?.id || stepIndex}`, 3);
+        const nextValidated = new Set([...validated, stepIndex]);
+        setValidated(nextValidated);
+        if (linkedQuestionStepIndex >= 0) {
+            const targetStep = steps[linkedQuestionStepIndex];
+            const targetKey = String(targetStep?.id || linkedQuestionStepIndex);
+            setFillDifficultyOverride((prev) => ({ ...prev, [targetKey]: level }));
+            setEasyQuizCursor((prev) => ({ ...prev, [targetKey]: 0 }));
+            setFillCardCursor((prev) => ({ ...prev, [targetKey]: 0 }));
+            setGateHint('');
+            setStepIndex(linkedQuestionStepIndex);
+        }
+    };
+
+    useEffect(() => {
         if (currentStep?.type !== 'video') return;
         const el = videoRef.current;
         if (!el || !directVideo) return;
@@ -3169,8 +3277,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
             <div className="learning-card">
                 <div className="learning-step-title">
-                    <span>{currentStep.type === 'sheet' ? '📄' : currentStep.type === 'video' ? '🎬' : currentStep.type === 'quiz' ? '🟢' : '🔵'} {currentStep.title || 'Étape'}</span>
-                    {currentStep.type === 'sheet' && learningPoints.length > 0 && !masteryRun && (
+                    <span>{currentStep.type === 'sheet' ? '📄' : currentStep.type === 'video' ? '🎬' : currentStep.type === 'quiz' ? '🟢' : '❓'} {currentStep.title || 'Étape'}</span>
+                    {currentStep.type === 'sheet' && !isTieredLessonSheet && learningPoints.length > 0 && !masteryRun && (
                         <button type="button" className="mastery-test-selected" disabled={selectedLearningPoints.length === 0} onClick={() => startMasteryRun('selection', null, selectedLearningPoints)}>
                             🧠 Tester{selectedLearningPoints.length > 0 ? ` (${selectedLearningPoints.length})` : ''}
                         </button>
@@ -3195,7 +3303,204 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 user={user}
                                 classroom={studentClassForGpt}
                             />
-                        ) : (
+                        ) : isTieredLessonSheet ? (() => {
+                            const tierKey = String(currentStep.id || '');
+                            const tierLevels = masteryPath.tierLevels?.[tierKey] || {};
+                            const sheetVideoUrl = sectionVideoStep ? resolveDriveVideoUrl(sectionVideoStep.videoUrl || '') : '';
+                            const isSheetDirectVideo = sheetVideoUrl ? isProbablyDirectVideo(sheetVideoUrl) : false;
+                            const sheetEmbedUrl = (() => {
+                                if (!sheetVideoUrl || isSheetDirectVideo) return '';
+                                const base = toEmbedUrl(sheetVideoUrl);
+                                const start = Math.max(0, Math.floor(Number(sectionVideoStep?.startSec || 0)));
+                                const end = Math.max(0, Math.floor(Number(sectionVideoStep?.endSec || 0)));
+                                if (!start && !end) return base;
+                                const sep = base.includes('?') ? '&' : '?';
+                                const params = [];
+                                if (start > 0) params.push(`start=${start}`);
+                                if (end > start) params.push(`end=${end}`);
+                                return params.length ? `${base}${sep}${params.join('&')}` : base;
+                            })();
+                            return (
+                                <div className="space-y-4">
+                                    {/* Barre supérieure : Lire, Chanson, Vidéo */}
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={toggleReadSheetAloud}
+                                            className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
+                                                sheetReadingAloud
+                                                    ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
+                                                    : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40'
+                                            }`}
+                                        >
+                                            <span>{sheetReadingAloud ? '⏹' : '🔊'}</span>
+                                            <span>{sheetReadingAloud ? 'Stop' : 'Lire'}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!availableSheetSong}
+                                            onClick={() => {
+                                                setSheetVideoOpen(false);
+                                                setSheetAudioOpen((prev) => !prev);
+                                            }}
+                                            title={availableSheetSong ? 'Écouter la chanson de la leçon' : 'Aucune chanson ajoutée'}
+                                            className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
+                                                sheetAudioOpen
+                                                    ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
+                                                    : 'border-slate-200 bg-white text-slate-800 hover:border-amber-300 hover:bg-amber-50/40 disabled:opacity-40'
+                                            }`}
+                                        >
+                                            <span>🎵</span>
+                                            <span>Chanson</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!sectionVideoStep}
+                                            onClick={() => {
+                                                setSheetAudioOpen(false);
+                                                setSheetVideoOpen((prev) => !prev);
+                                            }}
+                                            title={sectionVideoStep ? 'Regarder la vidéo de cette leçon' : 'Aucune vidéo ajoutée'}
+                                            className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
+                                                sheetVideoOpen
+                                                    ? 'border-rose-500 bg-rose-600 text-white shadow-sm'
+                                                    : 'border-slate-200 bg-white text-slate-800 hover:border-rose-300 hover:bg-rose-50/40 disabled:opacity-40'
+                                            }`}
+                                        >
+                                            <span>🎬</span>
+                                            <span>Vidéo</span>
+                                        </button>
+                                    </div>
+
+                                    {sheetAudioOpen && availableSheetSong && (
+                                        <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/70 p-3">
+                                            <div className="mb-1.5 flex items-center justify-between text-xs font-black text-amber-900">
+                                                <span>🎵 {availableSheetSong.name || 'Chanson de la leçon'}</span>
+                                                <button type="button" onClick={() => setSheetAudioOpen(false)} className="text-amber-700 hover:text-amber-950">✕</button>
+                                            </div>
+                                            <audio
+                                                src={availableSheetSong.url}
+                                                controls
+                                                autoPlay
+                                                className="w-full"
+                                                onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${availableSheetSong.id}`, 2, 'video')}
+                                                onLoadedMetadata={(e) => { if (availableSheetSong.startSec > 0) e.currentTarget.currentTime = availableSheetSong.startSec; }}
+                                                onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, availableSheetSong)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {sheetVideoOpen && sectionVideoStep && (
+                                        <div className="rounded-2xl border-2 border-rose-200 bg-slate-950 overflow-hidden">
+                                            <div className="flex items-center justify-between bg-slate-900 px-3 py-2 text-xs font-black text-white">
+                                                <span>🎬 {sectionVideoStep.title || 'Vidéo de la leçon'}</span>
+                                                <button type="button" onClick={() => setSheetVideoOpen(false)} className="rounded-lg bg-white/10 px-2 py-0.5 text-white hover:bg-white/20">✕ Fermer</button>
+                                            </div>
+                                            {isSheetDirectVideo ? (
+                                                <video
+                                                    src={sheetVideoUrl}
+                                                    controls
+                                                    playsInline
+                                                    className="w-full max-h-[280px] bg-black"
+                                                    onLoadedMetadata={(e) => {
+                                                        const start = Number(sectionVideoStep.startSec || 0);
+                                                        if (start > 0) e.currentTarget.currentTime = start;
+                                                    }}
+                                                />
+                                            ) : (
+                                                <iframe
+                                                    title="video-lecon"
+                                                    src={sheetEmbedUrl}
+                                                    className="w-full aspect-video bg-black"
+                                                    allow="autoplay; encrypted-media; picture-in-picture"
+                                                    allowFullScreen
+                                                />
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* Contenu épuré du tiers de fiche */}
+                                    <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-xs sm:p-6" ref={sheetRef}>
+                                        {learningPoints.length > 0 ? (
+                                            <div className="space-y-3">
+                                                {!!sheetIntro && (
+                                                    <h3 className="text-base font-black leading-snug text-emerald-700 sm:text-lg">
+                                                        {sheetIntro}
+                                                    </h3>
+                                                )}
+                                                {learningPoints.map((point, pointIndex) => (
+                                                    <div key={point.id} className="rounded-2xl border border-slate-100 bg-slate-50/70 px-4 py-3 text-[15px] font-semibold leading-relaxed text-slate-900 sm:text-base">
+                                                        <span className="mr-1.5 font-black text-slate-700">{point.number || (pointIndex + 1)}-</span>
+                                                        <span>{cleanLearningPoint(point.content)}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ) : (
+                                            <div className="learning-sheet-text">
+                                                {sheetSegments.map((seg, idx) => (
+                                                    <React.Fragment key={`seg_${seg.index}`}>
+                                                        <span
+                                                            ref={(node) => {
+                                                                if (node) sequenceNodeRefs.current[seg.index] = node;
+                                                            }}
+                                                            className="learning-segment"
+                                                        >
+                                                            {renderSegmentWithPink(seg)}
+                                                        </span>
+                                                        {idx < sheetSegments.length - 1 && <span className="learning-zone-marker" aria-hidden="true" />}
+                                                    </React.Fragment>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Barre inférieure : Facile, Moyen, Difficile pour valider ce tiers */}
+                                    <div className="rounded-3xl border-2 border-slate-200 bg-slate-50/80 p-3.5">
+                                        <div className="mb-2.5 text-center text-xs font-black uppercase tracking-wide text-slate-500">
+                                            Valider ce tiers · Choisis ton niveau
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => launchTierLevelFromSheet('easy')}
+                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
+                                                    tierLevels.easy
+                                                        ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm'
+                                                        : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                                                }`}
+                                            >
+                                                <span>🟢 Facile{tierLevels.easy ? ' ✓' : ''}</span>
+                                                <span className="text-[10px] font-bold opacity-80">QCM</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => launchTierLevelFromSheet('medium')}
+                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
+                                                    tierLevels.medium
+                                                        ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
+                                                        : 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100'
+                                                }`}
+                                            >
+                                                <span>🔵 Moyen{tierLevels.medium ? ' ✓' : ''}</span>
+                                                <span className="text-[10px] font-bold opacity-80">4 choix</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => launchTierLevelFromSheet('hard')}
+                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
+                                                    tierLevels.hard
+                                                        ? 'border-violet-500 bg-violet-600 text-white shadow-sm'
+                                                        : 'border-violet-300 bg-violet-50 text-violet-900 hover:bg-violet-100'
+                                                }`}
+                                            >
+                                                <span>🟣 Difficile{tierLevels.hard ? ' ✓' : ''}</span>
+                                                <span className="text-[10px] font-bold opacity-80">Sans choix</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })() : (
                             <>
                                 <div className="learning-hint">
                                     {isInformationalOnly
@@ -3720,10 +4025,197 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         )}
                         {!isHardRecitation && (() => {
                             const hasOnlyFillBlanks = questionItems.length > 0 && questionItems.every((item) => item.validationType === 'fill_blanks');
-                            if (hasOnlyFillBlanks) {
+                            const stepEasyQuestions = (Array.isArray(currentStep?.easyQuizQuestions) ? currentStep.easyQuizQuestions : [])
+                                .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2);
+                            if (hasOnlyFillBlanks || stepEasyQuestions.length > 0) {
                                 const stepKey = String(currentStep.id || stepIndex);
-                                const effectiveMode = fillDifficultyOverride[stepKey]
-                                    || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                                const defaultMode = stepEasyQuestions.length > 0 ? 'easy' : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                                const effectiveMode = fillDifficultyOverride[stepKey] || defaultMode;
+
+                                if (effectiveMode === 'easy' && stepEasyQuestions.length > 0) {
+                                    const selectedMap = easyQuizSelections[stepKey] || {};
+                                    const wrongMap = easyQuizWrongChoices[stepKey] || {};
+                                    const cursor = Math.max(0, Math.min(stepEasyQuestions.length - 1, Number(easyQuizCursor[stepKey] || 0)));
+                                    const quizQuestion = stepEasyQuestions[cursor];
+                                    const qKey = String(quizQuestion.id || cursor);
+                                    const chosen = selectedMap[qKey];
+                                    const correctIndex = Number(quizQuestion.correctIndex || 0);
+                                    const isAnsweredRight = Number.isInteger(chosen) && chosen === correctIndex;
+                                    const wrongList = Array.isArray(wrongMap[qKey]) ? wrongMap[qKey] : [];
+                                    const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
+                                    const answeredCount = stepEasyQuestions.filter((q, idx) => {
+                                        const k = String(q.id || idx);
+                                        return Number.isInteger(selectedMap[k]) && selectedMap[k] === Number(q.correctIndex || 0);
+                                    }).length;
+                                    const allEasyDone = answeredCount === stepEasyQuestions.length;
+                                    const pct = Math.round((answeredCount / stepEasyQuestions.length) * 100);
+
+                                    const handleSelectEasy = (cIdx) => {
+                                        if (isAnsweredRight) return;
+                                        setGateHint('');
+                                        if (cIdx === correctIndex) {
+                                            setEasyQuizSelections((prev) => ({
+                                                ...prev,
+                                                [stepKey]: { ...(prev[stepKey] || {}), [qKey]: cIdx }
+                                            }));
+                                            awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
+                                            if (cursor < stepEasyQuestions.length - 1) {
+                                                window.setTimeout(() => {
+                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(stepEasyQuestions.length - 1, cursor + 1) }));
+                                                }, 550);
+                                            }
+                                        } else {
+                                            setEasyQuizWrongChoices((prev) => ({
+                                                ...prev,
+                                                [stepKey]: { ...(prev[stepKey] || {}), [qKey]: [...new Set([...wrongList, cIdx])] }
+                                            }));
+                                        }
+                                    };
+
+                                    return (
+                                        <div className="mx-auto max-w-2xl">
+                                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'easy' }))}
+                                                        className="rounded-full border-2 border-emerald-500 bg-emerald-50 px-3 py-1 text-xs font-black text-emerald-800"
+                                                    >
+                                                        🟢 Facile
+                                                    </button>
+                                                    {hasOnlyFillBlanks && (
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
+                                                                className="rounded-full border-2 border-slate-200 bg-white px-3 py-1 text-xs font-black text-slate-500 hover:border-blue-300"
+                                                            >
+                                                                🔵 Moyen
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
+                                                                className="rounded-full border-2 border-slate-200 bg-white px-3 py-1 text-xs font-black text-slate-500 hover:border-violet-300"
+                                                            >
+                                                                🟣 Difficile
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                </div>
+                                                <span className="text-xs font-black text-slate-500">
+                                                    {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {cursor + 1} / {stepEasyQuestions.length}
+                                                </span>
+                                            </div>
+                                            <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                                <div className="h-full rounded-full bg-emerald-500 transition-all duration-300" style={{ width: `${Math.max(8, pct)}%` }} />
+                                            </div>
+                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                                                <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
+                                                    {quizQuestion.question}
+                                                </div>
+                                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                                    {choices.map((choiceText, cIdx) => {
+                                                        if (!String(choiceText || '').trim()) return null;
+                                                        const isCorrectPicked = isAnsweredRight && cIdx === correctIndex;
+                                                        const isWrongPicked = wrongList.includes(cIdx);
+                                                        return (
+                                                            <button
+                                                                key={`${qKey}_c_${cIdx}`}
+                                                                type="button"
+                                                                disabled={isAnsweredRight || isWrongPicked}
+                                                                onClick={() => handleSelectEasy(cIdx)}
+                                                                className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition sm:text-base ${
+                                                                    isCorrectPicked
+                                                                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
+                                                                        : isWrongPicked
+                                                                            ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
+                                                                            : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
+                                                                }`}
+                                                            >
+                                                                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
+                                                                    isCorrectPicked
+                                                                        ? 'bg-emerald-500 text-white'
+                                                                        : isWrongPicked
+                                                                            ? 'bg-rose-400 text-white'
+                                                                            : 'bg-white text-slate-600 border border-slate-200'
+                                                                }`}>
+                                                                    {isCorrectPicked ? '✓' : isWrongPicked ? '✕' : String.fromCharCode(65 + cIdx)}
+                                                                </span>
+                                                                <span className="flex-1">{choiceText}</span>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                                {isAnsweredRight && (
+                                                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
+                                                        <span>{allEasyDone ? '✓ Niveau facile réussi !' : '✓ Bonne réponse !'}</span>
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            {cursor < stepEasyQuestions.length - 1 ? (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: cursor + 1 }))}
+                                                                    className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                                                >
+                                                                    Question suivante →
+                                                                </button>
+                                                            ) : (
+                                                                <>
+                                                                    {hasOnlyFillBlanks && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
+                                                                            className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-black text-white hover:bg-blue-700"
+                                                                        >
+                                                                            Passer au niveau Moyen 🔵
+                                                                        </button>
+                                                                    )}
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            recordTierLevelPassed(currentStep, 'easy');
+                                                                            awardLearningStars(`easy-done:${stepKey}`, 20);
+                                                                            void finishQuestionPage();
+                                                                        }}
+                                                                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                                                    >
+                                                                        Valider ce tiers ✓
+                                                                    </button>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                                {!isAnsweredRight && wrongList.length > 0 && (
+                                                    <div className="mt-4 rounded-2xl bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700">
+                                                        Pas tout à fait — choisis une autre réponse.
+                                                    </div>
+                                                )}
+                                            </article>
+                                            {stepEasyQuestions.length > 1 && (
+                                                <div className="mt-4 flex items-center justify-between text-xs font-bold text-slate-500">
+                                                    <button
+                                                        type="button"
+                                                        disabled={cursor <= 0}
+                                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.max(0, cursor - 1) }))}
+                                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                                                    >
+                                                        ← Précédente
+                                                    </button>
+                                                    <span>{answeredCount} / {stepEasyQuestions.length} réussie{answeredCount > 1 ? 's' : ''}</span>
+                                                    <button
+                                                        type="button"
+                                                        disabled={cursor >= stepEasyQuestions.length - 1}
+                                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(stepEasyQuestions.length - 1, cursor + 1) }))}
+                                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                                                    >
+                                                        Suivante →
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                }
+
                                 const cards = [];
                                 questionItems.forEach((item) => {
                                     const parsed = parseFillBlankText(item.question);
@@ -3759,6 +4251,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     const advanceOrFinishCard = (nextCompletedMap) => {
                                         const allDone = cards.every((c) => nextCompletedMap[c.cardId] === true);
                                         if (allDone) {
+                                            recordTierLevelPassed(currentStep, effectiveMode === 'hard' ? 'hard' : 'medium');
                                             awardLearningStars(`success:${currentQuizKey}`, 40);
                                             window.setTimeout(() => { void finishQuestionPage(); }, 500);
                                         } else {
@@ -3820,24 +4313,33 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     return (
                                         <div className="mx-auto max-w-2xl">
                                             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex items-center gap-1.5">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {stepEasyQuestions.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'easy' }))}
+                                                            className="rounded-full border-2 border-slate-200 bg-white px-3 py-1 text-xs font-black text-slate-500 hover:border-emerald-300"
+                                                        >
+                                                            🟢 Facile
+                                                        </button>
+                                                    )}
                                                     <button
                                                         type="button"
                                                         onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
                                                         className={`rounded-full border-2 px-3 py-1 text-xs font-black transition ${effectiveMode === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-500'}`}
                                                     >
-                                                        🔵 Moyen · 4 choix
+                                                        🔵 Moyen
                                                     </button>
                                                     <button
                                                         type="button"
                                                         onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
                                                         className={`rounded-full border-2 px-3 py-1 text-xs font-black transition ${effectiveMode === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-500'}`}
                                                     >
-                                                        🟣 Difficile · sans choix
+                                                        🟣 Difficile
                                                     </button>
                                                 </div>
                                                 <span className="text-xs font-black text-slate-500">
-                                                    Question {cursor + 1} / {cards.length}
+                                                    {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {cursor + 1} / {cards.length}
                                                 </span>
                                             </div>
                                             <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
@@ -3954,6 +4456,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                             <button
                                                                 type="button"
                                                                 onClick={() => {
+                                                                    recordTierLevelPassed(currentStep, effectiveMode === 'hard' ? 'hard' : 'medium');
                                                                     awardLearningStars(`success:${currentQuizKey}`, 40);
                                                                     void finishQuestionPage();
                                                                 }}

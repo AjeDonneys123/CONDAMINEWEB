@@ -714,18 +714,36 @@ const sanitizeBlankChoices = (raw = []) => {
             .map((choice) => String(choice || '').trim().slice(0, 300)));
 };
 
+const sanitizeQuizQuestionsList = (raw = [], prefix = 'quiz') => (Array.isArray(raw) ? raw : [])
+    .map((question, questionIndex) => {
+        const rawChoices = Array.isArray(question?.choices) ? question.choices : [];
+        const choices = [0, 1, 2, 3].map((choiceIdx) => String(rawChoices[choiceIdx] || '').trim().slice(0, 500));
+        const correctIndex = Math.max(0, Math.min(3, Number(question?.correctIndex || 0)));
+        return {
+            id: String(question?.id || `${prefix}_${questionIndex + 1}`).slice(0, 120),
+            question: String(question?.question || '').trim().slice(0, 1000),
+            choices,
+            correctIndex
+        };
+    })
+    .filter((question) => question.question || question.choices.some(Boolean))
+    .slice(0, 100);
+
 const sanitizeSteps = (steps = []) => {
     if (!Array.isArray(steps)) return [];
     const sanitized = steps
         .map((step, idx) => {
             const type = String(step?.type || '').toLowerCase();
             if (!['sheet', 'video', 'question', 'quiz'].includes(type)) return null;
+            const tierIndex = Math.max(0, Math.min(10, Number(step?.tierIndex || 0)));
+            const tierTotal = Math.max(0, Math.min(10, Number(step?.tierTotal || 0)));
             const base = {
                 id: String(step?.id || `step_${idx + 1}`),
                 title: String(step?.title || '').trim().slice(0, 120),
                 type,
                 sectionId: String(step?.sectionId || '').trim().slice(0, 120),
-                generalSheetGenerated: step?.generalSheetGenerated === true
+                generalSheetGenerated: step?.generalSheetGenerated === true,
+                ...(tierIndex > 0 ? { tierIndex, tierTotal: tierTotal || 3 } : {})
             };
             if (type === 'quiz') {
                 const learningDifficulty = String(step?.learningDifficulty || '').toLowerCase() === 'easy' ? 'easy' : '';
@@ -736,20 +754,7 @@ const sanitizeSteps = (steps = []) => {
                     hiddenFromLearning: isEasyLearningQuiz ? false : step?.hiddenFromLearning !== false,
                     gameQuestionBank: isEasyLearningQuiz ? false : step?.gameQuestionBank !== false,
                     quizSourceTitle: String(step?.quizSourceTitle || '').trim().slice(0, 160),
-                    quizQuestions: (Array.isArray(step?.quizQuestions) ? step.quizQuestions : [])
-                        .map((question, questionIndex) => {
-                            const rawChoices = Array.isArray(question?.choices) ? question.choices : [];
-                            const choices = [0, 1, 2, 3].map((choiceIdx) => String(rawChoices[choiceIdx] || '').trim().slice(0, 500));
-                            const correctIndex = Math.max(0, Math.min(3, Number(question?.correctIndex || 0)));
-                            return {
-                                id: String(question?.id || `quiz_${idx + 1}_${questionIndex + 1}`).slice(0, 120),
-                                question: String(question?.question || '').trim().slice(0, 1000),
-                                choices,
-                                correctIndex
-                            };
-                        })
-                        .filter((question) => question.question || question.choices.some(Boolean))
-                        .slice(0, 100)
+                    quizQuestions: sanitizeQuizQuestionsList(step?.quizQuestions, `quiz_${idx + 1}`)
                 };
             }
             if (type === 'sheet') {
@@ -886,6 +891,7 @@ const sanitizeSteps = (steps = []) => {
                     ? String(step.learningDifficulty).toLowerCase()
                     : (step?.trainingMode === true ? 'training' : 'medium'),
                 trainingMode: step?.trainingMode === true || String(step?.learningDifficulty || '').toLowerCase() === 'training',
+                easyQuizQuestions: sanitizeQuizQuestionsList(step?.easyQuizQuestions, `easy_${idx + 1}`),
                 autoLinkedSheetId: String(step?.autoLinkedSheetId || '').trim().slice(0, 160),
                 autoLinkedSheetMode: String(step?.autoLinkedSheetMode || '').toLowerCase() === 'plan' ? 'plan' : 'full',
                 autoRevisionKind: String(step?.autoRevisionKind || '').toLowerCase() === 'plan' ? 'plan' : 'full',
@@ -1988,8 +1994,12 @@ router.get('/game-question-bank', async (req, res) => {
             const sectionNames = new Map((Array.isArray(module.sections) ? module.sections : [])
                 .map((section) => [String(section?.id || ''), String(section?.name || '')]));
             (Array.isArray(module.steps) ? module.steps : []).forEach((step) => {
-                if (String(step?.type || '') !== 'quiz' || step?.gameQuestionBank === false) return;
-                (Array.isArray(step?.quizQuestions) ? step.quizQuestions : []).forEach((question) => {
+                const bankList = String(step?.type || '') === 'quiz'
+                    ? (Array.isArray(step?.quizQuestions) ? step.quizQuestions : [])
+                    : (String(step?.type || '') === 'question' && Array.isArray(step?.easyQuizQuestions)
+                        ? step.easyQuizQuestions
+                        : []);
+                bankList.forEach((question) => {
                     if (!String(question?.question || '').trim()) return;
                     questions.push({
                         id: String(question?.id || ''),
@@ -2140,21 +2150,15 @@ router.patch('/:id/step-data', async (req, res) => {
             target.learningDifficulty = ['easy', 'medium', 'hard', 'training'].includes(ld) ? ld : '';
         }
         if (patch.trainingMode !== undefined) target.trainingMode = patch.trainingMode === true;
+        if (patch.tierIndex !== undefined) target.tierIndex = Math.max(0, Math.min(10, Number(patch.tierIndex || 0)));
+        if (patch.tierTotal !== undefined) target.tierTotal = Math.max(0, Math.min(10, Number(patch.tierTotal || 0)));
         if (patch.hiddenFromLearning !== undefined) target.hiddenFromLearning = patch.hiddenFromLearning === true;
         if (patch.gameQuestionBank !== undefined) target.gameQuestionBank = patch.gameQuestionBank === true;
         if (Array.isArray(patch.quizQuestions)) {
-            target.quizQuestions = patch.quizQuestions
-                .slice(0, 100)
-                .map((question, questionIndex) => {
-                    const rawChoices = Array.isArray(question?.choices) ? question.choices : [];
-                    return {
-                        id: String(question?.id || `quiz_${idx + 1}_${questionIndex + 1}`).slice(0, 120),
-                        question: String(question?.question || '').trim().slice(0, 1000),
-                        choices: [0, 1, 2, 3].map((choiceIdx) => String(rawChoices[choiceIdx] || '').trim().slice(0, 500)),
-                        correctIndex: Math.max(0, Math.min(3, Number(question?.correctIndex || 0)))
-                    };
-                })
-                .filter((question) => question.question || question.choices.some(Boolean));
+            target.quizQuestions = sanitizeQuizQuestionsList(patch.quizQuestions, `quiz_${idx + 1}`);
+        }
+        if (Array.isArray(patch.easyQuizQuestions)) {
+            target.easyQuizQuestions = sanitizeQuizQuestionsList(patch.easyQuizQuestions, `easy_${idx + 1}`);
         }
         if (patch.startSec !== undefined) {
             target.startSec = Math.max(0, Number(patch.startSec || 0));

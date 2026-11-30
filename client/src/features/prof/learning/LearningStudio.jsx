@@ -1157,7 +1157,10 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
         return total;
     };
     const quizGroups = [];
+    const quizByTier = new Map();
     let quizGroup = null;
+    let currentQuizLessonKey = '1';
+    let currentQuizTierKey = '';
     let quizQuestion = null;
     const ensureQuizGroup = (key = '') => {
         if (quizGroup) return quizGroup;
@@ -1171,19 +1174,36 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
         const groupMatch = text.match(/^(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\s*(?:[:\-–—]\s*)?(.*)$/i);
         if (groupMatch) {
             const rawKey = String(groupMatch[1] || '1');
-            quizGroup = {
-                key: /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey)),
-                title: String(groupMatch[2] || '').trim(),
-                questions: []
-            };
-            quizGroups.push(quizGroup);
+            const lessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
+            currentQuizLessonKey = lessonKey;
+            const rest = String(groupMatch[2] || '').trim();
+            const tierMatch = rest.match(/TIERS\s*([1-3])\b/i);
+            currentQuizTierKey = tierMatch ? `${lessonKey}:${Number(tierMatch[1])}` : '';
+            const existingGroup = quizGroups.find((g) => g.key === lessonKey);
+            if (existingGroup) {
+                quizGroup = existingGroup;
+            } else {
+                quizGroup = { key: lessonKey, title: rest, questions: [] };
+                quizGroups.push(quizGroup);
+            }
+            quizQuestion = null;
+            return;
+        }
+        const standaloneTier = text.match(/^(?:={2,}\s*)?TIERS\s*([1-3])\b/i);
+        if (standaloneTier) {
+            currentQuizTierKey = `${currentQuizLessonKey}:${Number(standaloneTier[1])}`;
             quizQuestion = null;
             return;
         }
         const questionMatch = text.match(/^\d+\s*[.)\-]\s*(.+)$/);
         if (questionMatch) {
             quizQuestion = { id: uid(), question: String(questionMatch[1] || '').trim(), choices: [], correctIndex: -1 };
-            ensureQuizGroup().questions.push(quizQuestion);
+            ensureQuizGroup(currentQuizLessonKey).questions.push(quizQuestion);
+            if (currentQuizTierKey) {
+                const list = quizByTier.get(currentQuizTierKey) || [];
+                list.push(quizQuestion);
+                quizByTier.set(currentQuizTierKey, list);
+            }
             return;
         }
         const choiceMatch = text.match(/^(?:[-•]\s*)?([A-D])\s*[.)\-]\s*(.+)$/i);
@@ -1194,24 +1214,33 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
             if (/<(?:strong|b)\b/i.test(String(block.html || ''))) quizQuestion.correctIndex = choiceIndex;
         }
     });
+    const cleanQuizList = (list = []) => list
+        .filter((question) => question.question && question.choices.length >= 2)
+        .map((question) => ({
+            ...question,
+            choices: [...question.choices, '', '', '', ''].slice(0, 4),
+            correctIndex: question.correctIndex >= 0 ? question.correctIndex : 0
+        }));
     quizGroups.forEach((group) => {
-        group.questions = group.questions
-            .filter((question) => question.question && question.choices.length >= 2)
-            .map((question) => ({
-                ...question,
-                choices: [...question.choices, '', '', '', ''].slice(0, 4),
-                correctIndex: question.correctIndex >= 0 ? question.correctIndex : 0
-            }));
+        group.questions = cleanQuizList(group.questions);
+    });
+    const cleanedQuizByTier = {};
+    quizByTier.forEach((list, key) => {
+        cleanedQuizByTier[key] = cleanQuizList(list);
     });
     const mediumChoiceGroups = new Map();
+    const mediumChoicesByTier = new Map();
     let currentMediumLessonKey = '1';
+    let currentMediumTierKey = '';
     mediumBlocks.forEach((block) => {
         const text = String(block.text || '').trim();
         if (!text) return;
-        const lessonMatch = text.match(/^(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\b/i);
+        const lessonMatch = text.match(/^(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\b(.*)$/i);
         if (lessonMatch) {
             const rawKey = String(lessonMatch[1] || '1');
             currentMediumLessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
+            const tierMatch = String(lessonMatch[2] || '').match(/TIERS\s*(\d+)/i);
+            currentMediumTierKey = tierMatch ? `${currentMediumLessonKey}:${Number(tierMatch[1])}` : '';
             return;
         }
         const choicesMatch = text.match(/^CHOIX\s*:\s*(.+)$/i);
@@ -1222,16 +1251,24 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
                 .filter(Boolean)
                 .slice(0, 4);
             if (opts.length >= 2) {
+                const padded = [...opts, '', '', '', ''].slice(0, 4);
                 const list = mediumChoiceGroups.get(currentMediumLessonKey) || [];
-                list.push([...opts, '', '', '', ''].slice(0, 4));
+                list.push(padded);
                 mediumChoiceGroups.set(currentMediumLessonKey, list);
+                if (currentMediumTierKey) {
+                    const tierList = mediumChoicesByTier.get(currentMediumTierKey) || [];
+                    tierList.push(padded);
+                    mediumChoicesByTier.set(currentMediumTierKey, tierList);
+                }
             }
         }
     });
     return {
         documentTitle: firstContent,
         quizGroups,
+        quizByTier: cleanedQuizByTier,
         mediumChoiceGroups: Object.fromEntries(mediumChoiceGroups.entries()),
+        mediumChoicesByTier: Object.fromEntries(mediumChoicesByTier.entries()),
         parts: parts.map((part) => ({
             ...part,
             text: part.blocks.map((row) => row.text).join('\n').trim(),
@@ -1247,10 +1284,24 @@ const rebuildGeneralSheetMaster = (master = {}, steps = []) => {
     const children = (Array.isArray(steps) ? steps : [])
         .filter((step) => step?.type === 'sheet'
             && String(step?.generalSheetParentId || '') === String(master?.id || ''))
-        .sort((a, b) => Number(a?.generalSheetPartIndex || 0) - Number(b?.generalSheetPartIndex || 0));
+        .sort((a, b) => (Number(a?.generalSheetPartIndex || 0) - Number(b?.generalSheetPartIndex || 0))
+            || (Number(a?.tierIndex || 0) - Number(b?.tierIndex || 0)));
     if (!children.length) return master;
     const documentTitle = String(master?.generalSheetDocumentTitle || master?.title || 'Fiche générale').trim();
-    const lessonText = children.map((step) => String(step?.sheetText || '').trim()).filter(Boolean).join('\n');
+    const seenHeadings = new Set();
+    const stripDuplicateHeadingLines = (rawText = '', isText = true) => {
+        if (!isText) return rawText;
+        return String(rawText || '').split('\n').filter((line) => {
+            const clean = line.trim();
+            if (/^(?:partie\s+)?(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+).+/i.test(clean)) {
+                const key = clean.toLowerCase();
+                if (seenHeadings.has(key)) return false;
+                seenHeadings.add(key);
+            }
+            return true;
+        }).join('\n').trim();
+    };
+    const lessonText = children.map((step) => stripDuplicateHeadingLines(step?.sheetText || '', true)).filter(Boolean).join('\n');
     const lessonHtml = children.map((step) => String(step?.sheetTextHtml || '').trim()
         || `<div>${escapeGeneralSheetHtml(step?.sheetText || '')}</div>`).join('');
     const quizText = String(master?.generalSheetQuizText || '').trim();
@@ -1469,6 +1520,171 @@ const buildAutoEasyQcmFromSheet = (sheetStep = null, distractorPool = []) => {
     return generated;
 };
 
+const splitArrayIntoThirds = (items = [], tierCount = 3) => {
+    const list = Array.isArray(items) ? items : [];
+    const count = Math.max(1, Number(tierCount || 1));
+    if (count === 1) return [list];
+    const buckets = [];
+    let cursor = 0;
+    for (let t = 0; t < count; t += 1) {
+        const remainingItems = list.length - cursor;
+        const remainingBuckets = count - t;
+        const take = Math.ceil(remainingItems / remainingBuckets);
+        buckets.push(list.slice(cursor, cursor + take));
+        cursor += take;
+    }
+    return buckets;
+};
+
+const splitGroupsBalancedByLength = (pointGroups = [], tierCount = 3) => {
+    const n = pointGroups.length;
+    if (tierCount <= 1 || n <= 1) return [pointGroups];
+    if (n <= tierCount) return pointGroups.map((g) => [g]);
+    const weights = pointGroups.map((blocks) => blocks.reduce((sum, b) => sum + Math.max(20, String(b?.text || '').trim().length), 0));
+    const prefix = [0];
+    weights.forEach((w) => prefix.push(prefix[prefix.length - 1] + w));
+    const rangeWeight = (start, end) => prefix[end] - prefix[start];
+
+    if (tierCount === 3) {
+        let best = [1, 2];
+        let bestCost = Number.POSITIVE_INFINITY;
+        for (let i = 1; i <= n - 2; i += 1) {
+            for (let j = i + 1; j <= n - 1; j += 1) {
+                const w1 = rangeWeight(0, i);
+                const w2 = rangeWeight(i, j);
+                const w3 = rangeWeight(j, n);
+                const cost = Math.max(w1, w2, w3) - Math.min(w1, w2, w3) + Math.max(w1, w2, w3) * 0.25;
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    best = [i, j];
+                }
+            }
+        }
+        return [
+            pointGroups.slice(0, best[0]),
+            pointGroups.slice(best[0], best[1]),
+            pointGroups.slice(best[1])
+        ];
+    }
+    return splitArrayIntoThirds(pointGroups, tierCount);
+};
+
+const isExplicitTierMarkerLine = (txt = '') => /^(?:={2,}\s*)?TIERS\s*([1-3])(?:\s*(?:[:\-–—(].*)?)?(?:\s*={2,})?$/i.test(String(txt || '').trim());
+
+const splitSheetIntoThirds = (sheetStep = null) => {
+    const rawHtml = String(sheetStep?.sheetTextHtml || '').trim();
+    const rawText = String(sheetStep?.sheetText || '').replace(/\r/g, '\n').trim();
+    let blocks = [];
+    if (rawHtml && typeof DOMParser !== 'undefined') {
+        try {
+            blocks = generalSheetHtmlToBlocks(rawHtml, false).filter((b) => String(b?.text || '').trim());
+        } catch (_) {}
+    }
+    if (!blocks.length && rawText) {
+        blocks = rawText
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => ({ text: line, html: `<div>${escapeGeneralSheetHtml(line)}</div>` }));
+    }
+    const isRomanHeadingLine = (txt = '') => /^(?:partie\s+)?(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+).+/i.test(String(txt || '').trim());
+    const headingBlocks = [];
+    const bodyBlocks = [];
+    blocks.forEach((block) => {
+        if (!bodyBlocks.length && isRomanHeadingLine(block.text)) {
+            headingBlocks.push(block);
+        } else {
+            bodyBlocks.push(block);
+        }
+    });
+
+    // Priorité 1 : respecter le découpage explicite décidé par l'IA (=== TIERS 1 ===, === TIERS 2 ===, === TIERS 3 ===)
+    const hasAiTierMarkers = bodyBlocks.some((b) => isExplicitTierMarkerLine(b.text));
+    if (hasAiTierMarkers) {
+        const aiBuckets = [];
+        let currentBucket = null;
+        bodyBlocks.forEach((block) => {
+            const marker = String(block.text || '').trim().match(/^(?:={2,}\s*)?TIERS\s*([1-3])\b/i);
+            if (marker) {
+                currentBucket = { tierIndex: Number(marker[1]), blocks: [] };
+                aiBuckets.push(currentBucket);
+                return;
+            }
+            if (!currentBucket) {
+                currentBucket = { tierIndex: 1, blocks: [] };
+                aiBuckets.push(currentBucket);
+            }
+            currentBucket.blocks.push(block);
+        });
+        const nonEmpty = aiBuckets.filter((b) => b.blocks.length > 0);
+        if (nonEmpty.length > 0) {
+            const total = nonEmpty.length;
+            let pointCursor = 1;
+            return nonEmpty.map((bucket, idx) => {
+                const numbered = bucket.blocks
+                    .map((b) => String(b.text || '').trim().match(/^(\d{1,2})\s*[-.)]\s+/))
+                    .filter(Boolean)
+                    .map((m) => Number(m[1]));
+                const startPt = numbered.length > 0 ? numbered[0] : pointCursor;
+                const endPt = numbered.length > 0 ? numbered[numbered.length - 1] : (pointCursor + bucket.blocks.length - 1);
+                pointCursor = endPt + 1;
+                const tierBlocks = [...headingBlocks, ...bucket.blocks];
+                return {
+                    tierIndex: idx + 1,
+                    tierTotal: total,
+                    rangeLabel: startPt === endPt ? `pt ${startPt}` : `pts ${startPt}-${endPt}`,
+                    text: tierBlocks.map((b) => b.text).join('\n').trim(),
+                    html: tierBlocks.map((b) => b.html).join('')
+                };
+            });
+        }
+    }
+
+    // Priorité 2 (anciennes fiches sans marqueur IA) : découpage équilibré selon la longueur réelle des points
+    const hasNumberedPoints = bodyBlocks.some((b) => /^\d{1,2}\s*[-.)]\s+/.test(String(b.text || '').trim()));
+    const pointGroups = [];
+    if (hasNumberedPoints) {
+        bodyBlocks.forEach((block) => {
+            const isStart = /^\d{1,2}\s*[-.)]\s+/.test(String(block.text || '').trim());
+            if (isStart || pointGroups.length === 0) {
+                pointGroups.push([block]);
+            } else {
+                pointGroups[pointGroups.length - 1].push(block);
+            }
+        });
+    } else {
+        bodyBlocks.forEach((block) => pointGroups.push([block]));
+    }
+    const tierCount = pointGroups.length >= 3 ? 3 : 1;
+    const groupedThirds = splitGroupsBalancedByLength(pointGroups, tierCount);
+    let pointOffset = 1;
+    return groupedThirds.map((groupList, idx) => {
+        const countInTier = Math.max(1, groupList.length);
+        const startPt = pointOffset;
+        const endPt = pointOffset + countInTier - 1;
+        pointOffset += countInTier;
+        const tierBlocks = [...headingBlocks, ...groupList.flat()];
+        return {
+            tierIndex: idx + 1,
+            tierTotal: tierCount,
+            rangeLabel: startPt === endPt ? `pt ${startPt}` : `pts ${startPt}-${endPt}`,
+            text: tierBlocks.map((b) => b.text).join('\n').trim(),
+            html: tierBlocks.map((b) => b.html).join('')
+        };
+    });
+};
+
+const padQuizQuestions = (list = []) => (Array.isArray(list) ? list : []).map((q) => {
+    const rawChoices = Array.isArray(q?.choices) ? q.choices : [];
+    return {
+        ...q,
+        id: q?.id || uid(),
+        question: String(q?.question || ''),
+        choices: [0, 1, 2, 3].map((ci) => String(rawChoices[ci] ?? '')),
+        correctIndex: Math.max(0, Math.min(3, Number(q?.correctIndex || 0)))
+    };
+});
+
 const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
     const steps = (Array.isArray(rawSteps) ? rawSteps : []).map((s) => ({ ...s }));
     const poolTexts = [];
@@ -1490,89 +1706,146 @@ const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
     });
     const distractorPool = collectBlankDistractorPool(poolTexts);
 
-    const normalized = steps.map((s) => {
-        if (s?.type === 'quiz') {
-            const quizQuestions = (Array.isArray(s.quizQuestions) && s.quizQuestions.length > 0
-                ? s.quizQuestions
-                : [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }]
-            ).map((q) => {
-                const rawChoices = Array.isArray(q?.choices) ? q.choices : [];
-                return {
-                    ...q,
-                    id: q?.id || uid(),
-                    choices: [0, 1, 2, 3].map((ci) => String(rawChoices[ci] ?? '')),
-                    correctIndex: Math.max(0, Math.min(3, Number(q?.correctIndex || 0)))
-                };
-            });
+    const normalizeQuestionStep = (s, linkedSheet = null) => {
+        const nextPairs = (Array.isArray(s.questionAnswerPairs) ? s.questionAnswerPairs : []).map((pair) => {
+            if (pair?.validationType !== 'fill_blanks') return pair;
             return {
-                ...s,
-                learningDifficulty: 'easy',
-                hiddenFromLearning: false,
-                gameQuestionBank: false,
-                quizQuestions
+                ...pair,
+                blankChoices: buildBlankChoicesForQuestion(pair.question || '', pair.blankChoices, distractorPool, { autoFill: true })
             };
-        }
-        if (s?.type === 'question') {
-            const nextPairs = (Array.isArray(s.questionAnswerPairs) ? s.questionAnswerPairs : []).map((pair) => {
-                if (pair?.validationType !== 'fill_blanks') return pair;
-                return {
-                    ...pair,
-                    blankChoices: buildBlankChoicesForQuestion(pair.question || '', pair.blankChoices, distractorPool, { autoFill: true })
-                };
-            });
-            let nextSectionMap = s.questionSectionQuestions;
-            if (nextSectionMap && typeof nextSectionMap === 'object') {
-                const copyMap = {};
-                Object.keys(nextSectionMap).forEach((k) => {
-                    const rows = Array.isArray(nextSectionMap[k]) ? nextSectionMap[k] : [];
-                    copyMap[k] = rows.map((row) => {
-                        if (row?.validationType !== 'fill_blanks') return row;
-                        return {
-                            ...row,
-                            blankChoices: buildBlankChoicesForQuestion(row.question || row.q || '', row.blankChoices, distractorPool, { autoFill: true })
-                        };
-                    });
+        });
+        let nextSectionMap = s.questionSectionQuestions;
+        if (nextSectionMap && typeof nextSectionMap === 'object') {
+            const copyMap = {};
+            Object.keys(nextSectionMap).forEach((k) => {
+                const rows = Array.isArray(nextSectionMap[k]) ? nextSectionMap[k] : [];
+                copyMap[k] = rows.map((row) => {
+                    if (row?.validationType !== 'fill_blanks') return row;
+                    return {
+                        ...row,
+                        blankChoices: buildBlankChoicesForQuestion(row.question || row.q || '', row.blankChoices, distractorPool, { autoFill: true })
+                    };
                 });
-                nextSectionMap = copyMap;
-            }
-            return {
-                ...s,
-                questionMode: String(s.questionMode || '').toLowerCase() === 'hard' ? 'hard' : 'medium',
-                learningDifficulty: s.trainingMode ? 'training' : (s.learningDifficulty || 'medium'),
-                questionAnswerPairs: nextPairs,
-                ...(nextSectionMap ? { questionSectionQuestions: nextSectionMap } : {})
-            };
+            });
+            nextSectionMap = copyMap;
         }
-        return s;
+        const existingEasy = padQuizQuestions(s.easyQuizQuestions || []);
+        const easyQuizQuestions = existingEasy.length > 0
+            ? existingEasy
+            : (linkedSheet ? buildAutoEasyQcmFromSheet(linkedSheet, distractorPool) : [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }]);
+        return {
+            ...s,
+            questionMode: String(s.questionMode || '').toLowerCase() === 'hard' ? 'hard' : 'medium',
+            learningDifficulty: s.trainingMode ? 'training' : (s.learningDifficulty || 'medium'),
+            easyQuizQuestions,
+            questionAnswerPairs: nextPairs,
+            ...(nextSectionMap ? { questionSectionQuestions: nextSectionMap } : {})
+        };
+    };
+
+    // Traiter section par section :
+    // - Si la section est déjà découpée en tiers (tierIndex >= 1), on normalise simplement.
+    // - Si la section est encore en ancien format (1 grande fiche + éventuel quiz + question),
+    //   on découpe la fiche en 3 tiers (Fiche 1/2/3) chacun suivi de son bloc unifié Questions 1/2/3.
+    const sectionsOrder = (Array.isArray(sections) ? sections : []).map((sec) => String(sec?.id || '')).filter(Boolean);
+    const knownSectionSet = new Set(sectionsOrder);
+    const extraSectionIds = [...new Set(steps.map((s) => String(s?.sectionId || '')).filter((id) => id && !knownSectionSet.has(id)))];
+    const allSectionIds = [...sectionsOrder, ...extraSectionIds];
+    const stepsWithoutSection = steps.filter((s) => !String(s?.sectionId || ''));
+
+    const rebuilt = [];
+    allSectionIds.forEach((secId) => {
+        const secSteps = steps.filter((s) => String(s?.sectionId || '') === secId);
+        if (!secSteps.length) return;
+        const alreadyTiered = secSteps.some((s) => Number(s?.tierIndex || 0) >= 1);
+        const lessonSheets = secSteps.filter((s) => s?.type === 'sheet' && s?.isGeneralSheetMaster !== true && s?.informationalOnly !== true);
+
+        if (alreadyTiered || lessonSheets.length !== 1) {
+            const sheetsById = new Map(secSteps.filter((s) => s?.type === 'sheet').map((s) => [String(s.id), s]));
+            secSteps.forEach((s) => {
+                if (s?.type === 'question') {
+                    const linked = sheetsById.get(String(s.autoLinkedSheetId || '')) || lessonSheets[0] || null;
+                    rebuilt.push(normalizeQuestionStep(s, linked));
+                } else if (s?.type === 'quiz') {
+                    rebuilt.push({ ...s, quizQuestions: padQuizQuestions(s.quizQuestions || []) });
+                } else {
+                    rebuilt.push(s);
+                }
+            });
+            return;
+        }
+
+        // Ancien format d'une leçon (1 fiche de 6 points + éventuel quiz + éventuelle question)
+        const mainSheet = lessonSheets[0];
+        const thirds = splitSheetIntoThirds(mainSheet);
+        const oldQuizStep = secSteps.find((s) => s?.type === 'quiz');
+        const oldQuestionStep = secSteps.find((s) => s?.type === 'question' && s?.trainingMode !== true);
+        const preservedBefore = secSteps.filter((s) => s?.type === 'video' || s?.isGeneralSheetMaster === true || s?.informationalOnly === true);
+        const preservedAfter = secSteps.filter((s) => s?.type === 'question' && s?.trainingMode === true);
+        const oldQuizList = padQuizQuestions(oldQuizStep?.quizQuestions || []).filter((q) => q.question.trim() || q.choices.some((c) => c.trim()));
+        const quizBuckets = splitArrayIntoThirds(oldQuizList, thirds.length);
+        const oldBlankChoices = Array.isArray(oldQuestionStep?.questionAnswerPairs?.[0]?.blankChoices)
+            ? oldQuestionStep.questionAnswerPairs[0].blankChoices
+            : [];
+        let blankCursor = 0;
+
+        preservedBefore.forEach((s) => rebuilt.push(s));
+        thirds.forEach((tier, tIdx) => {
+            const tierSheetId = tIdx === 0 ? (mainSheet.id || uid()) : uid();
+            const tierSheet = {
+                ...mainSheet,
+                id: tierSheetId,
+                sectionId: secId,
+                tierIndex: tier.tierIndex,
+                tierTotal: tier.tierTotal,
+                title: thirds.length > 1
+                    ? `Fiche ${tier.tierIndex} · Tiers ${tier.tierIndex} (${tier.rangeLabel})`
+                    : mainSheet.title,
+                sheetText: tier.text,
+                sheetTextHtml: tier.html
+            };
+            const revision = sheetToRevisionQuestion(tierSheet, 'full');
+            const blankCount = parseFillBlankForTest(revision.text).blanks.length;
+            const slicedChoices = oldBlankChoices.slice(blankCursor, blankCursor + blankCount);
+            blankCursor += blankCount;
+            const tierBlankChoices = buildBlankChoicesForQuestion(revision.text, slicedChoices, distractorPool, { autoFill: true });
+            const tierEasyQcm = (quizBuckets[tIdx] && quizBuckets[tIdx].length > 0)
+                ? quizBuckets[tIdx]
+                : buildAutoEasyQcmFromSheet(tierSheet, distractorPool);
+
+            const tierQuestion = {
+                ...(tIdx === 0 && oldQuestionStep ? oldQuestionStep : emptyStep('question')),
+                id: tIdx === 0 && oldQuestionStep?.id ? oldQuestionStep.id : uid(),
+                sectionId: secId,
+                tierIndex: tier.tierIndex,
+                tierTotal: tier.tierTotal,
+                title: thirds.length > 1 ? `Questions ${tier.tierIndex}` : 'Questions',
+                questionMode: 'medium',
+                learningDifficulty: 'medium',
+                trainingMode: false,
+                autoLinkedSheetId: tierSheetId,
+                autoLinkedSheetMode: 'full',
+                autoRevisionKind: 'full',
+                sourceKind: 'sheet',
+                sourceSheetUrl: `sheet:${tierSheetId}`,
+                questionCount: 1,
+                easyQuizQuestions: tierEasyQcm,
+                questionAnswerPairs: [{
+                    question: revision.text,
+                    answer: '',
+                    expectedKeywords: [],
+                    generatedByAi: false,
+                    validationType: 'fill_blanks',
+                    blankChoices: tierBlankChoices
+                }],
+                questionSectionQuestions: undefined
+            };
+            rebuilt.push(tierSheet, tierQuestion);
+        });
+        preservedAfter.forEach((s) => rebuilt.push(normalizeQuestionStep(s, mainSheet)));
     });
 
-    // Pour chaque section contenant une fiche de lecon (hors superfiche maitre / plan)
-    // sans etape Facile (QCM), on cree automatiquement son QCM facile editable.
-    const result = [];
-    const sectionsWithQuiz = new Set(
-        normalized.filter((s) => s?.type === 'quiz').map((s) => String(s?.sectionId || ''))
-    );
-    const createdForSection = new Set();
-    normalized.forEach((s) => {
-        result.push(s);
-        const secId = String(s?.sectionId || '');
-        const isLessonSheet = s?.type === 'sheet' && s?.isGeneralSheetMaster !== true && s?.informationalOnly !== true;
-        if (isLessonSheet && secId && !sectionsWithQuiz.has(secId) && !createdForSection.has(secId)) {
-            createdForSection.add(secId);
-            const sectionObj = (Array.isArray(sections) ? sections : []).find((sec) => String(sec?.id || '') === secId);
-            const lessonSuffix = String(sectionObj?.name || '').trim();
-            result.push({
-                ...emptyStep('quiz'),
-                sectionId: secId,
-                title: lessonSuffix ? `Facile · QCM · ${lessonSuffix}` : 'Facile · QCM',
-                learningDifficulty: 'easy',
-                hiddenFromLearning: false,
-                gameQuestionBank: false,
-                quizQuestions: buildAutoEasyQcmFromSheet(s, distractorPool)
-            });
-        }
-    });
-    return result;
+    return [...rebuilt, ...stepsWithoutSection];
 };
 
 export default function LearningStudio({ initialData, chapters, user, targetSection, targetLevel, globalClassId = '', onClose, allStudents: propStudents, allClasses: propClasses }) {
@@ -1624,6 +1897,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         generalSheetCourseDescription: initialData?.generalSheetCourseDescription || ''
     }));
     const [activeStep, setActiveStep] = useState(0);
+    const [questionLevelTab, setQuestionLevelTab] = useState('easy');
     const [allStudents, setAllStudents] = useState(propStudents || []);
     const [allClasses, setAllClasses] = useState(propClasses || []);
     const [distribution, setDistribution] = useState({});
@@ -5656,12 +5930,20 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     .find((candidate) => candidate?.type === 'sheet'
                         && (!fallbackSection || String(candidate?.sectionId || '') === fallbackSection));
                 const fillBlankText = sheetToFillBlankText(precedingSheet);
+                const existingQCount = (Array.isArray(formData.steps) ? formData.steps : [])
+                    .filter((s) => s?.type === 'question' && s?.trainingMode !== true && String(s?.sectionId || '') === fallbackSection).length;
                 return {
+                    title: `Questions ${existingQCount + 1}`,
+                    tierIndex: existingQCount + 1,
+                    tierTotal: 3,
                     questionCount: 1,
                     questionMode: 'medium',
                     learningDifficulty: 'medium',
                     sourceKind: 'sheet',
                     sourceSheetUrl: precedingSheet?.id ? `sheet:${precedingSheet.id}` : '',
+                    easyQuizQuestions: precedingSheet
+                        ? buildAutoEasyQcmFromSheet(precedingSheet, moduleDistractorPool)
+                        : [{ id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }],
                     questionAnswerPairs: [{
                         question: fillBlankText,
                         answer: '',
@@ -5848,13 +6130,17 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             }
             return { id: uid(), name, order: index, visible: true };
         };
-        const addLinkedQuestion = (sheetStep, mode = 'full', title = '', mediumChoices = [], distractorPool = []) => {
+        const addLinkedQuestion = (sheetStep, mode = 'full', title = '', mediumChoices = [], distractorPool = [], easyQuestions = [], tierMeta = {}) => {
             const revision = sheetToRevisionQuestion(sheetStep, mode);
             const blankChoices = buildBlankChoicesForQuestion(revision.text, mediumChoices, distractorPool, { autoFill: true });
+            const resolvedEasy = Array.isArray(easyQuestions) && easyQuestions.length > 0
+                ? padQuizQuestions(easyQuestions)
+                : buildAutoEasyQcmFromSheet(sheetStep, distractorPool);
             steps.push({
                 ...emptyStep('question'),
                 sectionId: sheetStep.sectionId,
                 title: String(title || revision.title),
+                ...(tierMeta?.tierIndex ? { tierIndex: tierMeta.tierIndex, tierTotal: tierMeta.tierTotal || 3 } : {}),
                 questionMode: 'medium',
                 learningDifficulty: 'medium',
                 autoLinkedSheetId: sheetStep.id,
@@ -5863,6 +6149,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 sourceKind: 'sheet',
                 sourceSheetUrl: `sheet:${sheetStep.id}`,
                 questionCount: 1,
+                easyQuizQuestions: resolvedEasy,
                 questionAnswerPairs: [{
                     question: revision.text,
                     answer: '',
@@ -5933,42 +6220,58 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             const section = createSection(lessonNumber, `Section ${romanPart}`);
             const sectionId = section.id;
             sections.push(section);
-            const partSheet = {
-                ...emptyStep('sheet'),
-                sectionId,
-                title: `Fiche · Leçon ${lessonNumber} · ${part.title}`,
-                sheetText: part.text,
-                sheetTextHtml: part.html,
-                generalSheetGenerated: true,
-                generalSheetParentId: masterSheet.id,
-                generalSheetPartIndex: index,
-                sheetMediaUrl: masterSheet.sheetMediaUrl,
-                sheetMediaName: masterSheet.sheetMediaName,
-                sheetMediaType: masterSheet.sheetMediaType,
-                sheetMediaStartSec: masterSheet.sheetMediaStartSec,
-                sheetMediaEndSec: masterSheet.sheetMediaEndSec,
-                sheetMediaInheritedFromGeneral: Boolean(masterSheet.sheetMediaUrl)
-            };
-            steps.push(partSheet);
-            const quizGroup = (parsed.quizGroups || []).find((group) => String(group?.key || '') === String(index + 1));
-            const easyQuestions = Array.isArray(quizGroup?.questions) && quizGroup.questions.length > 0
-                ? quizGroup.questions
-                : buildAutoEasyQcmFromSheet(partSheet, allPartDistractorPool);
-            steps.push({
-                ...emptyStep('quiz'),
-                sectionId,
-                title: `Facile · QCM · Leçon ${lessonNumber}`,
-                learningDifficulty: 'easy',
-                hiddenFromLearning: false,
-                gameQuestionBank: false,
-                quizSourceTitle: String(quizGroup?.title || part.title || '').trim(),
-                quizQuestions: easyQuestions,
-                generalSheetGenerated: true
-            });
-            const mediumChoices = Array.isArray(parsed.mediumChoiceGroups?.[String(index + 1)])
-                ? parsed.mediumChoiceGroups[String(index + 1)]
+            const thirds = splitSheetIntoThirds({ sheetText: part.text, sheetTextHtml: part.html });
+            const quizGroup = (parsed.quizGroups || []).find((group) => String(group?.key || '') === String(lessonNumber));
+            const allLessonEasy = Array.isArray(quizGroup?.questions) ? quizGroup.questions : [];
+            const easyBuckets = splitArrayIntoThirds(allLessonEasy, thirds.length);
+            const allLessonMediumChoices = Array.isArray(parsed.mediumChoiceGroups?.[String(lessonNumber)])
+                ? parsed.mediumChoiceGroups[String(lessonNumber)]
                 : [];
-            addLinkedQuestion(partSheet, 'full', `Moyen · Texte à trous · Leçon ${lessonNumber}`, mediumChoices, allPartDistractorPool);
+            let mediumCursor = 0;
+
+            thirds.forEach((tier, tIdx) => {
+                const partSheet = {
+                    ...emptyStep('sheet'),
+                    sectionId,
+                    tierIndex: tier.tierIndex,
+                    tierTotal: tier.tierTotal,
+                    title: thirds.length > 1
+                        ? `Fiche ${tier.tierIndex} · Tiers ${tier.tierIndex} (${tier.rangeLabel})`
+                        : `Fiche · Leçon ${lessonNumber} · ${part.title}`,
+                    sheetText: tier.text,
+                    sheetTextHtml: tier.html,
+                    generalSheetGenerated: true,
+                    generalSheetParentId: masterSheet.id,
+                    generalSheetPartIndex: index,
+                    sheetMediaUrl: masterSheet.sheetMediaUrl,
+                    sheetMediaName: masterSheet.sheetMediaName,
+                    sheetMediaType: masterSheet.sheetMediaType,
+                    sheetMediaStartSec: masterSheet.sheetMediaStartSec,
+                    sheetMediaEndSec: masterSheet.sheetMediaEndSec,
+                    sheetMediaInheritedFromGeneral: Boolean(masterSheet.sheetMediaUrl)
+                };
+                steps.push(partSheet);
+                const tierChoiceKey = `${lessonNumber}:${tier.tierIndex}`;
+                const explicitTierChoices = Array.isArray(parsed.mediumChoicesByTier?.[tierChoiceKey])
+                    ? parsed.mediumChoicesByTier[tierChoiceKey]
+                    : null;
+                const explicitTierEasy = Array.isArray(parsed.quizByTier?.[tierChoiceKey]) && parsed.quizByTier[tierChoiceKey].length > 0
+                    ? parsed.quizByTier[tierChoiceKey]
+                    : null;
+                const blankCount = parseFillBlankForTest(sheetToFillBlankText(partSheet)).blanks.length;
+                const mediumChoices = explicitTierChoices
+                    || allLessonMediumChoices.slice(mediumCursor, mediumCursor + blankCount);
+                mediumCursor += blankCount;
+                addLinkedQuestion(
+                    partSheet,
+                    'full',
+                    thirds.length > 1 ? `Questions ${tier.tierIndex}` : `Questions · Leçon ${lessonNumber}`,
+                    mediumChoices,
+                    allPartDistractorPool,
+                    explicitTierEasy || easyBuckets[tIdx] || [],
+                    { tierIndex: tier.tierIndex, tierTotal: tier.tierTotal }
+                );
+            });
         });
         sections.push(finalSection);
 
@@ -6289,9 +6592,17 @@ Première ligne : titre général de la leçon.
 
 Construis une fiche courte, progressive, très claire et facile à mémoriser. Adapte réellement la quantité d'informations, la longueur des phrases et le vocabulaire au niveau ${targetLevel || 'indiqué'}.
 
-STRUCTURE D'APPRENTISSAGE OBLIGATOIRE
-- Chaque leçon comporte exactement 6 points numérotés.
-- Ces 6 points forment trois tiers mémorisables : tiers 1 = points 1 et 2 ; tiers 2 = points 3 et 4 ; tiers 3 = points 5 et 6.
+STRUCTURE D'APPRENTISSAGE OBLIGATOIRE — DÉCOUPAGE INTELLIGENT EN 3 TIERS PAR L'IA
+- C'est TOI qui décides du découpage interne de chaque leçon en 3 tiers cohérents et équilibrés (« === TIERS 1 === », « === TIERS 2 === », « === TIERS 3 === »), placés directement sous le titre de la leçon (I., II., III.).
+- Tiens impérativement compte de la LONGUEUR et de la DENSITÉ réelle de chaque point : si un ou deux points sont longs ou denses, isole-les dans un tiers pour ne pas surcharger l'élève, et regroupe davantage de points courts dans un autre tiers, afin que chaque tiers représente environ 1/3 de l'effort de mémorisation de la leçon et forme un tout cohérent.
+- Place exactement les marqueurs de découpage sur leur propre ligne :
+  === TIERS 1 ===
+  (points du tiers 1)
+  === TIERS 2 ===
+  (points du tiers 2)
+  === TIERS 3 ===
+  (points du tiers 3)
+- CondaWeb lira directement tes marqueurs === TIERS 1 ===, === TIERS 2 === et === TIERS 3 === pour découper les fiches et les évaluations de chaque leçon.
 - Chaque tiers doit pouvoir être appris et évalué indépendamment, puis repris exactement au dernier tiers validé.
 - HIÉRARCHISATION OBLIGATOIRE (ESSENTIEL vs SECONDAIRE) : tu dois absolument distinguer ce qui est vital de ce qui est un détail d'approfondissement :
   1. L'ESSENTIEL — NOTIONS FONDAMENTALES (niveau FACILE) : uniquement les 3 à 5 repères centraux que tout élève doit maîtriser au minimum pour comprendre le cœur de la leçon (idée principale, définition clé, acteur ou événement majeur). JAMAIS un détail mineur, une date secondaire ou un exemple anecdotique. Affiche-les en gras rouge avec indice : <span style="color:#dc2626"><strong>Réponse_Indice</strong></span>.
@@ -6361,14 +6672,15 @@ RÈGLES STRICTES POUR LE TEXTE À TROUS ET LES INDICES PLACEHOLDERS :
 FORMAT IMPÉRATIF — PARTIE 2 : NIVEAU FACILE — QCM
 Après la fiche, écrire exactement :
 NIVEAU FACILE — QCM
-Créer un bloc pour chaque grande partie, dans le même ordre :
-LEÇON 1 : [titre de I]
-LEÇON 2 : [titre de II]
-LEÇON 3 : [titre de III]
+Créer un bloc par leçon ET par tiers, en suivant exactement TON découpage de la partie 1 :
+LEÇON 1 — TIERS 1
+LEÇON 1 — TIERS 2
+LEÇON 1 — TIERS 3
+LEÇON 2 — TIERS 1
 ...
 RÈGLES STRICTES DU NIVEAU FACILE
-- Chaque leçon comporte entre 4 et 6 questions BASIQUES, CLAIRES et COMPLÈTES (vraies phrases interrogatives, jamais de fragments tronqués).
-- Ces questions portent UNIQUEMENT sur L'ESSENTIEL de la leçon (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
+- Chaque tiers comporte 2 questions BASIQUES, CLAIRES et COMPLÈTES (vraies phrases interrogatives, jamais de fragments tronqués) correspondant exactement aux points de CE tiers.
+- Ces questions portent UNIQUEMENT sur L'ESSENTIEL du tiers (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
 - Côté élève, une seule question est affichée à la fois : chaque question doit donc être 100 % autonome et compréhensible seule.
 - Numéroter les questions :
 1-
@@ -6395,10 +6707,10 @@ d)
 FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
 Après le dernier QCM, écrire exactement :
 NIVEAU MOYEN — TEXTE À TROUS
-Créer un bloc par leçon puis un bloc par tiers, dans l'ordre exact :
-LEÇON 1 — TIERS 1 (POINTS 1 ET 2)
-LEÇON 1 — TIERS 2 (POINTS 3 ET 4)
-LEÇON 1 — TIERS 3 (POINTS 5 ET 6)
+Créer un bloc par leçon puis un bloc par tiers, en suivant exactement TON découpage de la partie 1 :
+LEÇON 1 — TIERS 1
+LEÇON 1 — TIERS 2
+LEÇON 1 — TIERS 3
 - Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
 - Côté élève, un seul trou est demandé à la fois : les 4 choix doivent TOUS s'insérer grammaticalement et logiquement dans la phrase à la place du trou (4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu, 4 noms communs de même genre/nombre pour un nom commun — JAMAIS de mot hors catégorie !).
 - Un seul choix est correct ; les 3 distracteurs doivent être plausibles et sans ambiguïté.
@@ -6412,7 +6724,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Chaque slide « Leçon n » de la trace écrite correspond à une et une seule grande partie, dans le même ordre.
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
 - Chaque mot ou expression en gras dans la fiche de cours comporte obligatoirement son indice placeholder sous la forme **Réponse_Indice** (ex: **1789_Date**, **Athènes_Cité**).
-- Chaque leçon possède exactement 6 points divisés en trois tiers 1-2, 3-4 et 5-6.
+- Chaque leçon est découpée par tes soins en 3 tiers équilibrés en longueur/densité grâce aux marqueurs explicites === TIERS 1 ===, === TIERS 2 === et === TIERS 3 ===.
 - L'essentiel (notions fondamentales en gras rouge) est clairement distingué du secondaire (approfondissements en gras noir).
 - Dans le niveau facile, chaque question est simple, autonome, porte uniquement sur l'essentiel, et ses 4 choix sont strictement de la même catégorie (ex: 4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu) ; seule la bonne réponse est en gras brut, sans indice placeholder.
 - Dans le niveau moyen, chaque trou dispose exactement de 4 choix cohérents et grammaticalement compatibles sous la forme « CHOIX : ... | ... | ... | ... ».
@@ -7404,7 +7716,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             }}
                                             onDragEnd={() => setDragStepIdx(null)}
                                         >
-                                            {s.type === 'sheet' ? '📄' : s.type === 'video' ? '🎬' : s.type === 'quiz' ? (s.learningDifficulty === 'easy' || s.hiddenFromLearning === false ? '🟢' : '🎮') : (s.trainingMode ? '🏋️' : '🔵')} {s.title || `Étape ${idx + 1}`}
+                                            {s.type === 'sheet' ? '📄' : s.type === 'video' ? '🎬' : s.type === 'quiz' ? '🎮' : (s.trainingMode ? '🏋️' : '❓')} {s.title || `Étape ${idx + 1}`}
                                             <div className="flex ml-auto gap-1">
                                                 <button className="v84-del-btn" onClick={(e) => { e.stopPropagation(); moveStepInSection(idx, -1, sec.id); }}>↑</button>
                                                 <button className="v84-del-btn" onClick={(e) => { e.stopPropagation(); moveStepInSection(idx, 1, sec.id); }}>↓</button>
@@ -7416,9 +7728,8 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                 <div className="grid grid-cols-2 gap-1 mt-2">
                                     <button className="v84-add-q-btn !py-1 !text-[11px]" onClick={() => addStep('sheet', sec.id)}>+ FICHE</button>
                                     <button className="v84-add-q-btn !py-1 !text-[11px]" onClick={() => addStep('video', sec.id)}>+ VIDÉO</button>
-                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-emerald-300 !bg-emerald-50 !text-emerald-800" onClick={() => addStep('quiz', sec.id, { title: 'Facile · QCM', hiddenFromLearning: false, gameQuestionBank: false, learningDifficulty: 'easy' })}>+ FACILE</button>
-                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-blue-300 !bg-blue-50 !text-blue-800" onClick={() => addStep('question', sec.id, { title: 'Moyen · texte à trous', questionMode: 'medium', learningDifficulty: 'medium' })}>+ MOYEN</button>
-                                    <button className="v84-add-q-btn col-span-2 !py-1 !text-[11px] !border-violet-300 !bg-violet-50 !text-violet-800" onClick={() => addStep('question', sec.id, { title: 'Entraînement', questionMode: 'medium', learningDifficulty: 'training', trainingMode: true })}>+ ENTRAÎNEMENT</button>
+                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-blue-300 !bg-blue-50 !text-blue-800" onClick={() => addStep('question', sec.id)}>+ QUESTIONS</button>
+                                    <button className="v84-add-q-btn !py-1 !text-[11px] !border-violet-300 !bg-violet-50 !text-violet-800" onClick={() => addStep('question', sec.id, { title: 'Entraînement', questionMode: 'medium', learningDifficulty: 'training', trainingMode: true })}>+ ENTRAÎNEMENT</button>
                                 </div>
                             </div>
                         ))}
@@ -8047,43 +8358,41 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             readOnly
                                         />
                                     </div>
-                                    <div className="mt-3">
-                                        <div className="text-[11px] font-black uppercase text-slate-500 mb-2">Source affichée</div>
-                                        <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden h-[200px]">
-                                            {!selectedQuestionSource?.url ? (
-                                                <div className="h-full flex items-center justify-center text-slate-400 font-bold text-sm">
-                                                    Aucune source sélectionnée.
-                                                </div>
-                                            ) : selectedQuestionSource.type === 'video' ? (
-                                                isProbablyDirectVideo(resolveDriveAssetUrl(selectedQuestionSource.url || '')) ? (
-                                                    <video
+                                    {selectedQuestionSource?.url && (
+                                        <div className="mt-3">
+                                            <div className="text-[11px] font-black uppercase text-slate-500 mb-2">Source affichée</div>
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden h-[200px]">
+                                                {selectedQuestionSource.type === 'video' ? (
+                                                    isProbablyDirectVideo(resolveDriveAssetUrl(selectedQuestionSource.url || '')) ? (
+                                                        <video
+                                                            src={resolveDriveAssetUrl(selectedQuestionSource.url || '')}
+                                                            controls
+                                                            className="w-full h-full object-contain bg-black"
+                                                        />
+                                                    ) : (
+                                                        <iframe
+                                                            title={`question-source-preview-${step.id}`}
+                                                            src={toEmbedUrl(resolveDriveAssetUrl(selectedQuestionSource.url || ''))}
+                                                            className="w-full h-full bg-black"
+                                                            allow="autoplay; encrypted-media; picture-in-picture"
+                                                        />
+                                                    )
+                                                ) : isImageLike(resolveDriveAssetUrl(selectedQuestionSource.url || '')) ? (
+                                                    <img
                                                         src={resolveDriveAssetUrl(selectedQuestionSource.url || '')}
-                                                        controls
-                                                        className="w-full h-full object-contain bg-black"
+                                                        alt="aperçu source question"
+                                                        className="w-full h-full object-contain bg-white"
                                                     />
                                                 ) : (
                                                     <iframe
                                                         title={`question-source-preview-${step.id}`}
-                                                        src={toEmbedUrl(resolveDriveAssetUrl(selectedQuestionSource.url || ''))}
-                                                        className="w-full h-full bg-black"
-                                                        allow="autoplay; encrypted-media; picture-in-picture"
+                                                        src={resolveDriveAssetUrl(selectedQuestionSource.url || '')}
+                                                        className="w-full h-full bg-white"
                                                     />
-                                                )
-                                            ) : isImageLike(resolveDriveAssetUrl(selectedQuestionSource.url || '')) ? (
-                                                <img
-                                                    src={resolveDriveAssetUrl(selectedQuestionSource.url || '')}
-                                                    alt="aperçu source question"
-                                                    className="w-full h-full object-contain bg-white"
-                                                />
-                                            ) : (
-                                                <iframe
-                                                    title={`question-source-preview-${step.id}`}
-                                                    src={resolveDriveAssetUrl(selectedQuestionSource.url || '')}
-                                                    className="w-full h-full bg-white"
-                                                />
-                                            )}
+                                                )}
+                                            </div>
                                         </div>
-                                    </div>
+                                    )}
                                     <div className="mt-2">
                                         <button
                                             type="button"
@@ -8105,20 +8414,137 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             </div>
                                         )}
                                     </div>
-                                    <div className="mt-4 rounded-2xl border-2 border-indigo-100 bg-indigo-50/50 p-3">
-                                        <div className="mb-2 text-[11px] font-black uppercase text-indigo-700">{step.trainingMode ? 'Entraînement intégré au parcours' : 'Niveaux générés pour l’élève'}</div>
-                                        <div className="grid grid-cols-2 gap-2">
-                                            <div className="rounded-xl border-2 border-blue-500 bg-blue-50 px-3 py-3 text-left text-[12px] font-black text-blue-800">
-                                                {step.trainingMode ? 'Entraînement' : 'Moyen · texte à trous'}
-                                                <span className="mt-1 block text-[10px] font-bold opacity-75">Quatre réponses sont proposées sous chaque trou.</span>
+                                    <div className="mt-4 rounded-2xl border-2 border-slate-200 bg-slate-50/80 p-3">
+                                        <div className="mb-2 flex items-center justify-between gap-2">
+                                            <div className="text-[11px] font-black uppercase text-slate-600">
+                                                {step.trainingMode
+                                                    ? '🏋️ Entraînement intégré · choisir le niveau à éditer'
+                                                    : `🎯 ${step.tierIndex ? `Tiers ${step.tierIndex}/${step.tierTotal || 3} · ` : ''}Choisir le niveau à éditer`}
                                             </div>
-                                            <div className="rounded-xl border-2 border-violet-300 bg-violet-50 px-3 py-3 text-left text-[12px] font-black text-violet-800">
-                                                Difficile · automatique
-                                                <span className="mt-1 block text-[10px] font-bold opacity-75">Même exercice, mais CondaWeb masque les quatre choix.</span>
-                                            </div>
+                                            {step.tierIndex > 0 && (
+                                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-black text-emerald-800">
+                                                    1/{step.tierTotal || 3} de la barre leçon
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => setQuestionLevelTab('easy')}
+                                                className={`rounded-xl border-2 px-3 py-2.5 text-left transition ${questionLevelTab === 'easy' ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-emerald-300'}`}
+                                            >
+                                                <div className="text-[12px] font-black">🟢 Facile</div>
+                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">
+                                                    QCM ({(Array.isArray(step.easyQuizQuestions) ? step.easyQuizQuestions : []).length})
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setQuestionLevelTab('medium')}
+                                                className={`rounded-xl border-2 px-3 py-2.5 text-left transition ${questionLevelTab === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-900 shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300'}`}
+                                            >
+                                                <div className="text-[12px] font-black">🔵 Moyen</div>
+                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">Texte à trous + 4 choix</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setQuestionLevelTab('hard')}
+                                                className={`rounded-xl border-2 px-3 py-2.5 text-left transition ${questionLevelTab === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-900 shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-violet-300'}`}
+                                            >
+                                                <div className="text-[12px] font-black">🟣 Difficile</div>
+                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">Sans choix (auto)</span>
+                                            </button>
                                         </div>
                                     </div>
-                                    <div className="hw-section-title mt-4">Texte attendu et questions facultatives</div>
+
+                                    {questionLevelTab === 'easy' && (() => {
+                                        const easyList = padQuizQuestions(step.easyQuizQuestions || []);
+                                        const updateEasyList = (nextList) => updateStep(activeStep, { easyQuizQuestions: nextList });
+                                        return (
+                                            <div className="mt-4 rounded-2xl border-2 border-emerald-200 bg-emerald-50/50 p-4">
+                                                <div className="mb-1 text-base font-black text-emerald-900">🟢 Niveau facile · QCM à 4 réponses (l’essentiel)</div>
+                                                <div className="mb-4 text-xs font-bold text-emerald-700">
+                                                    Côté élève : une seule question à la fois. Les 4 propositions doivent appartenir à la même catégorie.
+                                                </div>
+                                                <div className="space-y-4">
+                                                    {easyList.map((quizQuestion, questionIndex) => (
+                                                        <div key={quizQuestion.id || questionIndex} className="rounded-xl border border-emerald-200 bg-white p-3 shadow-sm">
+                                                            <div className="mb-2 flex items-center gap-2">
+                                                                <span className="font-black text-emerald-800">Question {questionIndex + 1}</span>
+                                                                <button
+                                                                    type="button"
+                                                                    className="v84-del-btn ml-auto"
+                                                                    onClick={() => updateEasyList(easyList.filter((_, index) => index !== questionIndex))}
+                                                                >✕</button>
+                                                            </div>
+                                                            <textarea
+                                                                className="v84-ans-input min-h-[72px]"
+                                                                value={quizQuestion.question || ''}
+                                                                onChange={(event) => updateEasyList(easyList.map((row, index) => index === questionIndex ? { ...row, question: event.target.value } : row))}
+                                                                placeholder="Question basique sur l'essentiel de ce tiers de leçon"
+                                                            />
+                                                            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+                                                                {[0, 1, 2, 3].map((choiceIndex) => {
+                                                                    const choice = quizQuestion.choices[choiceIndex] ?? '';
+                                                                    return (
+                                                                        <label key={choiceIndex} className={`flex items-center gap-2 rounded-xl border p-2 ${Number(quizQuestion.correctIndex) === choiceIndex ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white'}`}>
+                                                                            <input
+                                                                                type="radio"
+                                                                                name={`easy-correct-${step.id}-${questionIndex}`}
+                                                                                checked={Number(quizQuestion.correctIndex) === choiceIndex}
+                                                                                onChange={() => updateEasyList(easyList.map((row, index) => index === questionIndex ? { ...row, correctIndex: choiceIndex } : row))}
+                                                                            />
+                                                                            <input
+                                                                                className="min-w-0 flex-1 bg-transparent font-bold outline-none"
+                                                                                value={choice}
+                                                                                onChange={(event) => {
+                                                                                    const choices = [...quizQuestion.choices];
+                                                                                    choices[choiceIndex] = event.target.value;
+                                                                                    updateEasyList(easyList.map((row, index) => index === questionIndex ? { ...row, choices } : row));
+                                                                                }}
+                                                                                placeholder={`Réponse ${String.fromCharCode(65 + choiceIndex)}`}
+                                                                            />
+                                                                        </label>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="v84-add-q-btn mt-4 w-full !border-emerald-300 !bg-white !text-emerald-800"
+                                                    onClick={() => updateEasyList([...easyList, { id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }])}
+                                                >+ Ajouter une question facile</button>
+                                            </div>
+                                        );
+                                    })()}
+
+                                    {questionLevelTab === 'hard' && (() => {
+                                        const firstFill = String(
+                                            (step.questionAnswerPairs || []).find((p) => p?.validationType === 'fill_blanks')?.question
+                                            || questionSectionsFromDb?.[0]?.rows?.find((r) => r?.validationType === 'fill_blanks')?.question
+                                            || ''
+                                        );
+                                        return (
+                                            <div className="mt-4 rounded-2xl border-2 border-violet-200 bg-violet-50/50 p-4">
+                                                <div className="mb-1 text-base font-black text-violet-900">🟣 Niveau difficile · généré automatiquement</div>
+                                                <div className="mb-3 text-xs font-bold text-violet-800">
+                                                    Reprend exactement les trous du niveau Moyen, mais sans les 4 propositions. La correction tolère les accents, la ponctuation et 1 caractère d’écart, et enregistre les mots mal orthographiés dans les mots à apprendre de l’élève.
+                                                </div>
+                                                {firstFill ? (
+                                                    <FillBlankStudentTester key={`hard_preview_${step.id}_${firstFill}`} question={firstFill} onClose={() => setQuestionLevelTab('medium')} />
+                                                ) : (
+                                                    <div className="rounded-xl border border-violet-200 bg-white p-3 text-xs font-bold text-slate-500">
+                                                        Configure d’abord le texte à trous dans l’onglet « 🔵 Moyen ».
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
+
+                                    {questionLevelTab === 'medium' && <>
+                                    <div className="hw-section-title mt-4">🔵 Niveau moyen · Texte à trous et 4 choix par trou</div>
                                     {questionSectionsFromDb.length > 0 ? (
                                         <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-3 max-h-[440px] overflow-auto">
                                             {questionSectionsFromDb.map((section) => (
@@ -8384,6 +8810,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             </div>
                                         </>
                                     )}
+                                    </>}
                                 </>
                             )}
                         </div>
