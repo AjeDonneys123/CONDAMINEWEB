@@ -74,7 +74,7 @@
 .pepito-phone-control span { min-width: 78px; text-align: center; white-space: nowrap; }
 .pepito-phone-marker { display: none; }
 @media (max-width: 900px) {
-    .plan-finder-count-wrap { flex-wrap: wrap; min-width: 0; }
+    .plan-finder-count-wrap { flex-wrap: nowrap; min-width: 0; }
     .pepito-phone-control {
         order: 20;
         display: grid;
@@ -632,12 +632,14 @@
     .phone-plan-switch button { border: 0; border-radius: 7px; padding: 7px 8px; color: #475569; background: transparent; font-size: .62rem; font-weight: 900; white-space: nowrap; }
     .phone-plan-switch button.active { color: #fff; background: #4f46e5; box-shadow: 0 2px 5px rgba(79,70,229,.25); }
     .cm-projector-btn, .cm-header-scan-btn, .cm-header-images-btn { display: none !important; }
-    .plan-finder-row {
+    .plan-finder-row,
+    .list-finder-row {
         gap: 4px;
         padding: 6px;
         margin-bottom: 0;
         background: #fff;
         border-bottom: 1px solid #e2e8f0;
+        flex-wrap: nowrap;
     }
     .plan-finder-input {
         min-width: 0;
