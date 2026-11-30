@@ -1682,7 +1682,10 @@ const splitSheetIntoThirds = (sheetStep = null) => {
     } else {
         bodyBlocks.forEach((block) => pointGroups.push([block]));
     }
-    const tierCount = pointGroups.length >= 3 ? 3 : 1;
+    // Repli uniquement si l'IA n'a fourni aucun marqueur explicite : une leçon
+    // courte reste entière, une leçon moyenne est coupée en deux et une leçon
+    // dense en trois fractions maximum.
+    const tierCount = pointGroups.length <= 2 ? 1 : pointGroups.length <= 5 ? 2 : 3;
     const groupedThirds = splitGroupsBalancedByLength(pointGroups, tierCount);
     let pointOffset = 1;
     return groupedThirds.map((groupList, idx) => {
@@ -1797,7 +1800,14 @@ const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
                 } else if (s?.type === 'quiz') {
                     rebuilt.push({ ...s, quizQuestions: padQuizQuestions(s.quizQuestions || []) });
                 } else if (s?.type === 'sheet' && Number(s?.tierIndex || 0) >= 1) {
-                    const startAt = ((Number(s.tierIndex) - 1) * 2) + 1;
+          const previousTierPointCount = secSteps
+            .filter((candidate) => candidate.type === 'sheet' && Number(candidate.tierIndex) < Number(s.tierIndex))
+            .sort((a, b) => Number(a.tierIndex) - Number(b.tierIndex))
+            .reduce((total, candidate) => {
+              const numberedPoints = splitSheetIntoPointGroups(stripHtml(candidate.sheetText || '')).length;
+              return total + Math.max(1, numberedPoints);
+            }, 0);
+          const startAt = previousTierPointCount + 1;
                     const blocks = String(s.sheetTextHtml || '').trim()
                         ? generalSheetHtmlToBlocks(String(s.sheetTextHtml || ''), false)
                         : String(s.sheetText || '').split(/\n+/).filter(Boolean).map((text) => ({ text, html: `<div>${escapeGeneralSheetHtml(text)}</div>` }));
@@ -6635,18 +6645,19 @@ Première ligne : titre général de la leçon.
 
 Construis une fiche courte, progressive, très claire et facile à mémoriser. Adapte réellement la quantité d'informations, la longueur des phrases et le vocabulaire au niveau ${targetLevel || 'indiqué'}.
 
-STRUCTURE D'APPRENTISSAGE OBLIGATOIRE — DÉCOUPAGE INTELLIGENT EN 3 TIERS PAR L'IA
-- C'est TOI qui décides du découpage interne de chaque leçon en 3 tiers cohérents et équilibrés (« === TIERS 1 === », « === TIERS 2 === », « === TIERS 3 === »), placés directement sous le titre de la leçon (I., II., III.).
-- Tiens impérativement compte de la LONGUEUR et de la DENSITÉ réelle de chaque point : si un ou deux points sont longs ou denses, isole-les dans un tiers pour ne pas surcharger l'élève, et regroupe davantage de points courts dans un autre tiers, afin que chaque tiers représente environ 1/3 de l'effort de mémorisation de la leçon et forme un tout cohérent.
-- Place exactement les marqueurs de découpage sur leur propre ligne :
+STRUCTURE D'APPRENTISSAGE OBLIGATOIRE — FRACTIONS PÉDAGOGIQUES DYNAMIQUES
+- C'est TOI qui décides si chaque leçon nécessite 1, 2 ou 3 fractions cohérentes, placées directement sous son titre (I., II., III.).
+- Décide selon la LONGUEUR, la DENSITÉ, la difficulté et les ruptures thématiques. Une leçon courte et cohérente reste en 1 fraction ; une vraie rupture justifie généralement 2 fractions ; seules les leçons longues ou très denses en nécessitent 3.
+- Il n'existe aucun nombre minimum ou fixe de points par fraction. Ne crée jamais une fraction artificielle ou trop pauvre et conserve la numérotation continue des points dans toute la leçon.
+- Place uniquement les marqueurs nécessaires sur leur propre ligne, dans l'ordre et sans dépasser TIERS 3 :
   === TIERS 1 ===
-  (points du tiers 1)
-  === TIERS 2 ===
-  (points du tiers 2)
-  === TIERS 3 ===
-  (points du tiers 3)
-- CondaWeb lira directement tes marqueurs === TIERS 1 ===, === TIERS 2 === et === TIERS 3 === pour découper les fiches et les évaluations de chaque leçon.
-- Chaque tiers doit pouvoir être appris et évalué indépendamment, puis repris exactement au dernier tiers validé.
+  (points de la fraction 1)
+  [si nécessaire] === TIERS 2 ===
+  (points de la fraction 2)
+  [si nécessaire] === TIERS 3 ===
+  (points de la fraction 3)
+- CondaWeb lira les marqueurs présents pour créer les écrans successifs de lecture.
+- Les niveaux FACILE, MOYEN et DIFFICILE évaluent toujours l'ensemble de la leçon : les fractions organisent la progression et permettent de reprendre au dernier écran validé, mais ne réduisent pas le périmètre du niveau.
 - HIÉRARCHISATION OBLIGATOIRE (ESSENTIEL vs SECONDAIRE) : tu dois absolument distinguer ce qui est vital de ce qui est un détail d'approfondissement :
   1. L'ESSENTIEL — NOTIONS FONDAMENTALES (niveau FACILE) : uniquement les 3 à 5 repères centraux que tout élève doit maîtriser au minimum pour comprendre le cœur de la leçon (idée principale, définition clé, acteur ou événement majeur). JAMAIS un détail mineur, une date secondaire ou un exemple anecdotique. Affiche-les en gras rouge avec indice : <span style="color:#dc2626"><strong>Réponse_Indice</strong></span>.
   2. LE SECONDAIRE — APPROFONDISSEMENT (niveaux MOYEN et DIFFICILE) : précisions, dates complémentaires, lieux, exemples, vocabulaire d'approfondissement. Affiche-les en gras noir avec indice : **Réponse_Indice**.
@@ -6715,14 +6726,14 @@ RÈGLES STRICTES POUR LE TEXTE À TROUS ET LES INDICES PLACEHOLDERS :
 FORMAT IMPÉRATIF — PARTIE 2 : NIVEAU FACILE — QCM
 Après la fiche, écrire exactement :
 NIVEAU FACILE — QCM
-Créer un bloc par leçon ET par tiers, en suivant exactement TON découpage de la partie 1 :
+Créer un bloc par leçon et par fraction RÉELLEMENT PRÉSENTE, en suivant exactement TON découpage de la partie 1 :
 LEÇON 1 — TIERS 1
-LEÇON 1 — TIERS 2
-LEÇON 1 — TIERS 3
+[si présent] LEÇON 1 — TIERS 2
+[si présent] LEÇON 1 — TIERS 3
 LEÇON 2 — TIERS 1
 ...
 RÈGLES STRICTES DU NIVEAU FACILE
-- Chaque tiers comporte 2 questions BASIQUES, CLAIRES et COMPLÈTES (vraies phrases interrogatives, jamais de fragments tronqués) correspondant exactement aux points de CE tiers.
+- Adapte le nombre de questions aux notions fondamentales de chaque fraction, sans quota mécanique, afin que l'ensemble des blocs couvre toute la leçon.
 - Ces questions portent UNIQUEMENT sur L'ESSENTIEL du tiers (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
 - Côté élève, une seule question est affichée à la fois : chaque question doit donc être 100 % autonome et compréhensible seule.
 - Numéroter les questions :
@@ -6750,14 +6761,15 @@ d)
 FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
 Après le dernier QCM, écrire exactement :
 NIVEAU MOYEN — TEXTE À TROUS
-Créer un bloc par leçon puis un bloc par tiers, en suivant exactement TON découpage de la partie 1 :
+Créer un bloc par leçon puis par fraction RÉELLEMENT PRÉSENTE, en suivant exactement TON découpage de la partie 1 :
 LEÇON 1 — TIERS 1
-LEÇON 1 — TIERS 2
-LEÇON 1 — TIERS 3
+[si présent] LEÇON 1 — TIERS 2
+[si présent] LEÇON 1 — TIERS 3
 - Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
 - Côté élève, un seul trou est demandé à la fois : les 4 choix doivent TOUS s'insérer grammaticalement et logiquement dans la phrase à la place du trou (4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu, 4 noms communs de même genre/nombre pour un nom commun — JAMAIS de mot hors catégorie !).
 - Un seul choix est correct ; les 3 distracteurs doivent être plausibles et sans ambiguïté.
 - Inclure les notions fondamentales et les approfondissements.
+- L'ensemble des fractions doit couvrir toute la leçon dans chacun des niveaux.
 - Le niveau DIFFICILE sera généré automatiquement par CondaWeb à partir de ce niveau moyen en masquant les quatre choix : ne crée aucun bloc difficile séparé.
 À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire avant le titre de la fiche.
 À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire après la dernière ligne CHOIX du niveau moyen.
