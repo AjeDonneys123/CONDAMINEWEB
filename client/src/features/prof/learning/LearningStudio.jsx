@@ -1177,7 +1177,7 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
             const lessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
             currentQuizLessonKey = lessonKey;
             const rest = String(groupMatch[2] || '').trim();
-            const tierMatch = rest.match(/TIERS\s*([1-3])\b/i);
+            const tierMatch = rest.match(/(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
             currentQuizTierKey = tierMatch ? `${lessonKey}:${Number(tierMatch[1])}` : '';
             const existingGroup = quizGroups.find((g) => g.key === lessonKey);
             if (existingGroup) {
@@ -1189,7 +1189,7 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
             quizQuestion = null;
             return;
         }
-        const standaloneTier = text.match(/^(?:={2,}\s*)?TIERS\s*([1-3])\b/i);
+        const standaloneTier = text.match(/^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
         if (standaloneTier) {
             currentQuizTierKey = `${currentQuizLessonKey}:${Number(standaloneTier[1])}`;
             quizQuestion = null;
@@ -1239,7 +1239,7 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
         if (lessonMatch) {
             const rawKey = String(lessonMatch[1] || '1');
             currentMediumLessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
-            const tierMatch = String(lessonMatch[2] || '').match(/TIERS\s*(\d+)/i);
+            const tierMatch = String(lessonMatch[2] || '').match(/(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*(\d+)/i);
             currentMediumTierKey = tierMatch ? `${currentMediumLessonKey}:${Number(tierMatch[1])}` : '';
             return;
         }
@@ -1569,7 +1569,7 @@ const splitGroupsBalancedByLength = (pointGroups = [], tierCount = 3) => {
     return splitArrayIntoThirds(pointGroups, tierCount);
 };
 
-const isExplicitTierMarkerLine = (txt = '') => /^(?:={2,}\s*)?TIERS\s*([1-3])(?:\s*(?:[:\-–—(].*)?)?(?:\s*={2,})?$/i.test(String(txt || '').trim());
+const isExplicitTierMarkerLine = (txt = '') => /^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])(?:\s*(?:[:\-–—(].*)?)?(?:\s*={2,})?$/i.test(String(txt || '').trim());
 
 const renumberTierPointBlocks = (blocks = [], startAt = 1) => {
     let nextNumber = Math.max(1, Number(startAt || 1));
@@ -1628,13 +1628,13 @@ const splitSheetIntoThirds = (sheetStep = null) => {
         }
     });
 
-    // Priorité 1 : respecter le découpage explicite décidé par l'IA (=== TIERS 1 ===, === TIERS 2 ===, === TIERS 3 ===)
+    // Priorité 1 : respecter les blocs d'apprentissage explicites décidés par l'IA.
     const hasAiTierMarkers = bodyBlocks.some((b) => isExplicitTierMarkerLine(b.text));
     if (hasAiTierMarkers) {
         const aiBuckets = [];
         let currentBucket = null;
         bodyBlocks.forEach((block) => {
-            const marker = String(block.text || '').trim().match(/^(?:={2,}\s*)?TIERS\s*([1-3])\b/i);
+            const marker = String(block.text || '').trim().match(/^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
             if (marker) {
                 currentBucket = { tierIndex: Number(marker[1]), blocks: [] };
                 aiBuckets.push(currentBucket);
@@ -1775,9 +1775,9 @@ const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
     };
 
     // Traiter section par section :
-    // - Si la section est déjà découpée en tiers (tierIndex >= 1), on normalise simplement.
+    // - Si la section est déjà découpée en blocs (tierIndex >= 1), on normalise simplement.
     // - Si la section est encore en ancien format (1 grande fiche + éventuel quiz + question),
-    //   on découpe la fiche en 3 tiers (Fiche 1/2/3) chacun suivi de son bloc unifié Questions 1/2/3.
+    //   on découpe la fiche en blocs, chacun suivi de son bloc unifié de questions.
     const sectionsOrder = (Array.isArray(sections) ? sections : []).map((sec) => String(sec?.id || '')).filter(Boolean);
     const knownSectionSet = new Set(sectionsOrder);
     const extraSectionIds = [...new Set(steps.map((s) => String(s?.sectionId || '')).filter((id) => id && !knownSectionSet.has(id)))];
@@ -1851,7 +1851,7 @@ const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
                 tierIndex: tier.tierIndex,
                 tierTotal: tier.tierTotal,
                 title: thirds.length > 1
-                    ? `Fiche ${tier.tierIndex} · Tiers ${tier.tierIndex} (${tier.rangeLabel})`
+                    ? `Fiche ${tier.tierIndex} · Bloc ${tier.tierIndex} (${tier.rangeLabel})`
                     : mainSheet.title,
                 sheetText: tier.text,
                 sheetTextHtml: tier.html
@@ -6289,7 +6289,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     tierIndex: tier.tierIndex,
                     tierTotal: tier.tierTotal,
                     title: thirds.length > 1
-                        ? `Fiche ${tier.tierIndex} · Tiers ${tier.tierIndex} (${tier.rangeLabel})`
+                        ? `Fiche ${tier.tierIndex} · Bloc ${tier.tierIndex} (${tier.rangeLabel})`
                         : `Fiche · Leçon ${lessonNumber} · ${part.title}`,
                     sheetText: tier.text,
                     sheetTextHtml: tier.html,
@@ -6645,18 +6645,23 @@ Première ligne : titre général de la leçon.
 
 Construis une fiche courte, progressive, très claire et facile à mémoriser. Adapte réellement la quantité d'informations, la longueur des phrases et le vocabulaire au niveau ${targetLevel || 'indiqué'}.
 
-RÈGLE DE FRACTIONNEMENT OBLIGATOIRE — MICRO-APPRENTISSAGE
-- Découpe SYSTÉMATIQUEMENT chaque leçon en 2 ou 3 fractions cohérentes, placées directement sous son titre (I., II., III.), afin de produire plusieurs écrans courts et digestes.
-- Même si une leçon de collège ne comporte que 3 ou 4 points, répartis-les en 1 à 2 points maximum par fraction selon la logique chronologique ou thématique.
-- Utilise 3 fractions dès que la leçon contient au moins 3 idées, étapes ou ensembles thématiques distincts ; utilise 2 fractions dans les autres cas.
-- N'utilise un unique === TIERS 1 === que si la leçon entière ne contient réellement qu'une seule phrase ou une seule idée indivisible.
+POSTURE PROFESSIONNELLE ET CONNAISSANCES EXIGIBLES
+- Tu es professeur d'histoire-géographie pour une classe de niveau ${targetLevel || 'indiqué'}.
+- Avant de rédiger, détermine les connaissances que les élèves doivent réellement savoir restituer conformément au programme : repères, dates, lieux, personnages, définitions, étapes, causes, conséquences et listes importantes.
+- Transforme ces connaissances en INFORMATIONS ATOMIQUES : chacune correspond à une réponse précise que l'élève peut mémoriser et restituer.
+- Toute liste canonique, série d'étapes ou définition composée doit être décomposée. Chacun de ses éléments devient une information attendue et une cible d'exercice. Exemple impératif : les cinq piliers de l'islam doivent être nommés et chacun doit être évalué ; demander seulement leur nombre ou leur nom collectif est interdit.
+
+RÈGLE DE FRACTIONNEMENT OBLIGATOIRE — BLOCS D'APPRENTISSAGE
+- Regroupe les informations atomiques en BLOCS D'APPRENTISSAGE courts et cohérents, placés directement sous le titre de la leçon.
+- Chaque bloc contient normalement 3 à 5 informations atomiques à retenir. Si la leçon en contient davantage, crée le bloc suivant ; ne tasse jamais une liste importante dans une seule information.
+- N'utilise un bloc unique que si la leçon entière contient moins de 4 informations atomiques. Utilise au maximum 3 blocs par leçon.
 - Conserve la numérotation continue des points dans toute la leçon et place les marqueurs sur leur propre ligne :
-  === TIERS 1 ===
-  (points de la fraction 1)
-  === TIERS 2 ===
-  (points de la fraction 2)
-  [si nécessaire] === TIERS 3 ===
-  (points de la fraction 3)
+  === BLOC D'APPRENTISSAGE 1 ===
+  (3 à 5 informations atomiques)
+  [si nécessaire] === BLOC D'APPRENTISSAGE 2 ===
+  (3 à 5 informations atomiques)
+  [si nécessaire] === BLOC D'APPRENTISSAGE 3 ===
+  (3 à 5 informations atomiques)
 - CondaWeb lira les marqueurs présents pour créer les écrans successifs de lecture.
 - Les niveaux FACILE, MOYEN et DIFFICILE évaluent toujours l'ensemble de la leçon : les fractions organisent la progression et permettent de reprendre au dernier écran validé, mais ne réduisent pas le périmètre du niveau.
 - HIÉRARCHISATION OBLIGATOIRE (ESSENTIEL vs SECONDAIRE) : tu dois absolument distinguer ce qui est vital de ce qui est un détail d'approfondissement :
@@ -6728,14 +6733,14 @@ FORMAT IMPÉRATIF — PARTIE 2 : NIVEAU FACILE — QCM
 Après la fiche, écrire exactement :
 NIVEAU FACILE — QCM
 Créer un bloc par leçon et par fraction RÉELLEMENT PRÉSENTE, miroir exact du découpage de la partie 1 :
-LEÇON 1 — TIERS 1
-[si présent] LEÇON 1 — TIERS 2
-[si présent] LEÇON 1 — TIERS 3
-LEÇON 2 — TIERS 1
+LEÇON 1 — BLOC D'APPRENTISSAGE 1
+[si présent] LEÇON 1 — BLOC D'APPRENTISSAGE 2
+[si présent] LEÇON 1 — BLOC D'APPRENTISSAGE 3
+LEÇON 2 — BLOC D'APPRENTISSAGE 1
 ...
 RÈGLES STRICTES DU NIVEAU FACILE
 - Chaque fraction comporte 1 à 2 questions ciblées sur ses notions fondamentales, afin que l'ensemble des blocs couvre toute la leçon.
-- Ces questions portent UNIQUEMENT sur L'ESSENTIEL du tiers (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
+- Ces questions portent UNIQUEMENT sur L'ESSENTIEL du bloc (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
 - Côté élève, une seule question est affichée à la fois : chaque question doit donc être 100 % autonome et compréhensible seule.
 - Numéroter les questions :
 1-
@@ -6763,9 +6768,9 @@ FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
 Après le dernier QCM, écrire exactement :
 NIVEAU MOYEN — TEXTE À TROUS
 Créer un bloc par leçon puis par fraction RÉELLEMENT PRÉSENTE, miroir exact du découpage de la partie 1 :
-LEÇON 1 — TIERS 1
-[si présent] LEÇON 1 — TIERS 2
-[si présent] LEÇON 1 — TIERS 3
+LEÇON 1 — BLOC D'APPRENTISSAGE 1
+[si présent] LEÇON 1 — BLOC D'APPRENTISSAGE 2
+[si présent] LEÇON 1 — BLOC D'APPRENTISSAGE 3
 - Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
 - Côté élève, un seul trou est demandé à la fois : les 4 choix doivent TOUS s'insérer grammaticalement et logiquement dans la phrase à la place du trou (4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu, 4 noms communs de même genre/nombre pour un nom commun — JAMAIS de mot hors catégorie !).
 - Un seul choix est correct ; les 3 distracteurs doivent être plausibles et sans ambiguïté.
@@ -6780,7 +6785,9 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Chaque slide « Leçon n » de la trace écrite correspond à une et une seule grande partie, dans le même ordre.
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
 - Chaque mot ou expression en gras dans la fiche de cours comporte obligatoirement son indice placeholder sous la forme **Réponse_Indice** (ex: **1789_Date**, **Athènes_Cité**).
-- Chaque leçon d'au moins 2 points est fractionnée en 2 ou 3 blocs grâce aux marqueurs explicites === TIERS 1 ===, === TIERS 2 === et, si nécessaire, === TIERS 3 === ; TIERS 1 seul est réservé à une unique phrase ou idée indivisible.
+- Chaque leçon est organisée en blocs de 3 à 5 informations atomiques grâce aux marqueurs explicites === BLOC D'APPRENTISSAGE 1 ===, === BLOC D'APPRENTISSAGE 2 === et, si nécessaire, === BLOC D'APPRENTISSAGE 3 ===.
+- Toute liste importante est décomposée et chacun de ses éléments apparaît comme réponse attendue dans les exercices.
+- Chaque information mise en gras dans la fiche est interrogée au moins une fois dans le niveau FACILE ou MOYEN ; aucune connaissance exigible ne reste seulement décorative dans le texte.
 - Chaque fraction de la fiche possède son correspondant exact dans le NIVEAU FACILE et le NIVEAU MOYEN, et aucun bloc correspondant ne manque.
 - L'essentiel (notions fondamentales en gras rouge) est clairement distingué du secondaire (approfondissements en gras noir).
 - Dans le niveau facile, chaque question est simple, autonome, porte uniquement sur l'essentiel, et ses 4 choix sont strictement de la même catégorie (ex: 4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu) ; seule la bonne réponse est en gras brut, sans indice placeholder.
@@ -8476,7 +8483,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             <div className="text-[11px] font-black uppercase text-slate-600">
                                                 {step.trainingMode
                                                     ? '🏋️ Entraînement intégré · choisir le niveau à éditer'
-                                                    : `🎯 ${step.tierIndex ? `Tiers ${step.tierIndex}/${step.tierTotal || 3} · ` : ''}Choisir le niveau à éditer`}
+                                                    : `🎯 ${step.tierIndex ? `Bloc ${step.tierIndex}/${step.tierTotal || 3} · ` : ''}Choisir le niveau à éditer`}
                                             </div>
                                             {step.tierIndex > 0 && (
                                                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-black text-emerald-800">
@@ -8538,7 +8545,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                 className="v84-ans-input min-h-[72px]"
                                                                 value={quizQuestion.question || ''}
                                                                 onChange={(event) => updateEasyList(easyList.map((row, index) => index === questionIndex ? { ...row, question: event.target.value } : row))}
-                                                                placeholder="Question basique sur l'essentiel de ce tiers de leçon"
+                                                                placeholder="Question basique sur l'essentiel de ce bloc d'apprentissage"
                                                             />
                                                             <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
                                                                 {[0, 1, 2, 3].map((choiceIndex) => {
