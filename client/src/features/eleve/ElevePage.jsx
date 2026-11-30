@@ -16,6 +16,7 @@ const EleveCoursesList = lazy(() => import('./courses/EleveCoursesList'));
 const ExamTrainingHub = lazy(() => import('./training/ExamTrainingHub'));
 const DilWorkspace = lazy(() => import('./dil/DilWorkspace'));
 const LearnedWorkspace = lazy(() => import('./learned/LearnedWorkspace'));
+const CorrectionSubmit = lazy(() => import('./corrections/CorrectionSubmit'));
 
 const TabLoading = () => (
   <div className="flex items-center justify-center p-12 text-slate-400 font-bold text-sm animate-pulse">
@@ -231,6 +232,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
                 />
               )}
               {tab === 'francais' && <DilWorkspace user={freshUser} frenchMode />}
+              {tab === 'correction' && <CorrectionSubmit user={freshUser} />}
               {tab === 'comment' && (
                 <CommentsList
                   user={freshUser}

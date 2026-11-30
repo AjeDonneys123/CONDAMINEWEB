@@ -77,6 +77,55 @@ router.post('/upload-photo', upload.single('file'), async (req, res) => {
     }
 });
 
+router.post('/submit-correction', uploadBatch.array('files', 6), async (req, res) => {
+    try {
+        const studentId = String(req.body?.studentId || '').trim();
+        const student = await Student.findById(studentId).lean();
+        if (!student) return res.status(404).json({ error: 'Élève introuvable' });
+        const files = Array.isArray(req.files) ? req.files : [];
+        if (files.length === 0) return res.status(400).json({ error: 'Aucune photo envoyée' });
+        const urls = files.map(finalizeUpload);
+        const doc = await ControlRecovery.create({
+            studentId,
+            title: String(req.body?.title || 'Correction de devoir').trim().slice(0, 160),
+            subject: 'CORRECTION CONDAAPP',
+            submissionMode: 'photo',
+            uploadedPhotoUrl: urls[0] || '',
+            uploadedPhotoUrls: urls,
+            nextCourseNote: 'CONDAAPP_CORRECTION',
+            phase: 1,
+            status: 'done',
+            completedAt: new Date()
+        });
+        res.json({ ok: true, id: String(doc._id) });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+router.get('/submitted-corrections', async (req, res) => {
+    try {
+        const classId = String(req.query?.classId || '').trim();
+        const className = String(req.query?.className || '').trim();
+        const students = await Student.find(classId ? { classId } : className ? { currentClass: className } : {}, 'firstName lastName currentClass classId').lean();
+        const studentById = new Map(students.map((student) => [String(student._id), student]));
+        const rows = await ControlRecovery.find({ studentId: { $in: students.map((student) => student._id) }, subject: 'CORRECTION CONDAAPP' }).sort({ createdAt: -1 }).lean();
+        res.json({ entries: rows.map((row) => {
+            const student = studentById.get(String(row.studentId));
+            return {
+                id: String(row._id),
+                studentId: String(row.studentId),
+                studentName: `${student?.firstName || ''} ${student?.lastName || ''}`.trim() || 'Élève',
+                title: row.title || 'Correction de devoir',
+                photoUrls: Array.isArray(row.uploadedPhotoUrls) ? row.uploadedPhotoUrls : [row.uploadedPhotoUrl].filter(Boolean),
+                submittedAt: row.createdAt || row.updatedAt
+            };
+        }) });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 router.post('/mobile-access/:id', async (req, res) => {
     try {
         const doc = await ControlRecovery.findById(req.params.id);

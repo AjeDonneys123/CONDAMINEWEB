@@ -210,6 +210,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
       <nav className="condaapp-mobile-bottom" aria-label="Navigation CondaApp">
         <button type="button" className={activeTab === 'learning' ? 'active' : ''} onClick={() => onTabChange('learning')}><span>🧠</span><strong>Leçons</strong></button>
         <button type="button" className={activeTab === 'francais' ? 'active' : ''} onClick={() => onTabChange('francais')}><span>🇫🇷</span><strong>Français</strong></button>
+        <button type="button" className={activeTab === 'correction' ? 'active' : ''} onClick={() => onTabChange('correction')}><span>📸</span><strong>Correction</strong></button>
       </nav>
     </div>
   );

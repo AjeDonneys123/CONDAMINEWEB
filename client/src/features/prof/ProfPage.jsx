@@ -43,6 +43,8 @@ export default function ProfPage({ user, onLogout }) {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState(null);
   const [uiStateHydrated, setUiStateHydrated] = useState(false);
+  const [correctionInbox, setCorrectionInbox] = useState([]);
+  const [showCorrectionInbox, setShowCorrectionInbox] = useState(false);
   const pendingExtensionClassRef = useRef(null);
   const classSyncRequestedRef = useRef(false);
 
@@ -173,6 +175,20 @@ export default function ProfPage({ user, onLogout }) {
   const currentClassObj = classes.find(c => String(c._id) === String(selectedClassId));
   const currentClassName = currentClassObj?.name || "";
   const currentLevel = currentClassObj?.level || "";
+
+  useEffect(() => {
+    if (!selectedClassId) {
+      setCorrectionInbox([]);
+      return undefined;
+    }
+    const loadCorrections = () => fetch(`/api/eleve/control-recovery/submitted-corrections?classId=${encodeURIComponent(selectedClassId)}&className=${encodeURIComponent(currentClassName)}`, { cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : { entries: [] })
+      .then((data) => setCorrectionInbox(Array.isArray(data.entries) ? data.entries : []))
+      .catch(() => setCorrectionInbox([]));
+    loadCorrections();
+    const timer = setInterval(loadCorrections, 30000);
+    return () => clearInterval(timer);
+  }, [selectedClassId, currentClassName]);
   const scanLaunchIntent = requestedScanAuto ? {
     autoCreate: true,
     title: requestedScanTitle || `Sprites ${currentClassName || 'Classe'}`,
@@ -265,6 +281,17 @@ export default function ProfPage({ user, onLogout }) {
         </div>
       </div>
       {liveUser.isDeveloper && <ConsoleReporter user={liveUser} />}
+      {correctionInbox.length > 0 && <button type="button" onClick={() => setShowCorrectionInbox(true)} className="fixed bottom-24 right-5 z-[1100] rounded-full border-4 border-white bg-blue-600 px-4 py-3 font-black text-white shadow-2xl" title="Corrections rendues">📸 {correctionInbox.length}</button>}
+      {showCorrectionInbox && <div className="fixed inset-0 z-[1200] flex items-end justify-center bg-slate-950/50 p-3 md:items-center" onClick={() => setShowCorrectionInbox(false)}>
+        <section className="max-h-[82vh] w-full max-w-xl overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+          <div className="flex items-center justify-between"><h2 className="text-xl font-black text-slate-900">📸 Corrections rendues</h2><button type="button" onClick={() => setShowCorrectionInbox(false)} className="h-10 w-10 rounded-full bg-slate-100 font-black text-slate-500">×</button></div>
+          <p className="mt-1 text-sm font-bold text-slate-500">{currentClassName} · {correctionInbox.length} envoi{correctionInbox.length > 1 ? 's' : ''}</p>
+          <div className="mt-4 space-y-3">{correctionInbox.map((entry) => <article key={entry.id} className="rounded-2xl border-2 border-slate-100 p-4">
+            <strong className="block text-slate-900">{entry.studentName}</strong><span className="text-sm font-bold text-slate-500">{entry.title}</span>
+            <div className="mt-3 flex gap-2 overflow-x-auto">{entry.photoUrls.map((url, index) => <a key={`${entry.id}-${index}`} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Page ${index + 1}`} className="h-24 w-20 rounded-xl border object-cover" /></a>)}</div>
+          </article>)}</div>
+        </section>
+      </div>}
       <BugReportWidget
         user={liveUser}
         isDeveloperMode={liveUser.isDeveloper}

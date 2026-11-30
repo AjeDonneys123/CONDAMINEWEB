@@ -274,7 +274,7 @@
     .condaapp-mobile-menu-grid button span { font-size: 1.25rem; }
     .condaapp-mobile-menu-grid button.active { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
     .condaapp-mobile-logout { width: 100%; margin-top: 14px; padding: 11px; border: 0; border-radius: 14px; background: #fef2f2; color: #b91c1c; font-weight: 900; }
-    .condaapp-mobile-bottom { position: fixed; z-index: 1000; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(2,1fr); padding: 8px 12px max(9px,env(safe-area-inset-bottom)); border-top: 1px solid #dbe4f0; background: rgba(255,255,255,.97); box-shadow: 0 -10px 30px #0f274918; backdrop-filter: blur(12px); }
+    .condaapp-mobile-bottom { position: fixed; z-index: 1000; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(3,1fr); padding: 8px 12px max(9px,env(safe-area-inset-bottom)); border-top: 1px solid #dbe4f0; background: rgba(255,255,255,.97); box-shadow: 0 -10px 30px #0f274918; backdrop-filter: blur(12px); }
     .condaapp-mobile-bottom button { display: grid; place-items: center; gap: 2px; border: 0; border-radius: 15px; padding: 7px 3px; background: transparent; color: #94a3b8; font-size: .63rem; }
     .condaapp-mobile-bottom button span { font-size: 1.05rem; }
     .condaapp-mobile-bottom button.active { background: #eff6ff; color: #2563eb; }
