@@ -13,7 +13,7 @@ const LearningReferenceBadges = ({ student }) => (Array.isArray(student?.learnin
     >{learning.number}</span>
 ));
 
-export default function ClassroomManager({ globalClassId, user }) {
+export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }) {
     const [students, setStudents] = useState([]);
     const [gridSize, setGridSize] = useState({ cols: 6, rows: 6 });
     const [separators, setSeparators] = useState([]);
@@ -22,10 +22,6 @@ export default function ClassroomManager({ globalClassId, user }) {
     const [iaLoading, setIaLoading] = useState(false);
     const [importPanelOpen, setImportPanelOpen] = useState(false);
     const [sheetUrl, setSheetUrl] = useState('');
-    const [activeTerm, setActiveTerm] = useState(() => {
-        const saved = Number(window.localStorage.getItem('condaweb-prof-term') || 1);
-        return [1, 2, 3].includes(saved) ? saved : 1;
-    });
 
     // UI STATES
     const [viewMode, setViewMode] = useState('PLAN');
@@ -1619,20 +1615,6 @@ export default function ClassroomManager({ globalClassId, user }) {
             <div className="cm-header">
                 <h2 className="cm-title md:block hidden">{viewMode === 'PLAN' ? 'MODE PLAN' : 'MODE LISTE'}</h2>
                 <div className="cm-header-center">
-                    <div className="view-switcher" role="group" aria-label="Trimestre actif">
-                        {[1, 2, 3].map((term) => (
-                            <button
-                                key={term}
-                                type="button"
-                                className={`view-btn ${activeTerm === term ? 'active' : ''}`}
-                                onClick={() => {
-                                    setActiveTerm(term);
-                                    window.localStorage.setItem('condaweb-prof-term', String(term));
-                                    setSelectedStudent(null);
-                                }}
-                            >T{term}</button>
-                        ))}
-                    </div>
                     <div className="view-switcher">
                         <button className={`view-btn ${viewMode === 'PLAN' ? 'active' : ''}`} onClick={() => setViewMode('PLAN')}>📍 PLAN</button>
                         <button className={`view-btn ${viewMode === 'LIST' ? 'active' : ''}`} onClick={() => setViewMode('LIST')}>A–Z</button>

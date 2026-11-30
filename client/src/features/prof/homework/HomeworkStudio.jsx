@@ -954,6 +954,9 @@ export default function HomeworkStudio({ initialData, chapters, user, targetSect
                     payload.isAllClass = false;
                     payload.assignedStudents = [];
                 }
+                payload.term = [1, 2, 3].includes(Number(window.localStorage.getItem('condaweb-prof-term')))
+                    ? Number(window.localStorage.getItem('condaweb-prof-term'))
+                    : 2;
                 if (formData._id && key === Object.keys(groups)[0]) { /* update */ } else { delete payload._id; }
                 await api.post('/homework', payload); 
             }

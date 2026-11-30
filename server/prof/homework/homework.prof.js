@@ -119,7 +119,11 @@ async function generateCompactDnbCorrection(lvl = {}) {
  */
 
 router.get('/all', async (req, res) => {
-    try { res.json(await Homework.find({}).sort({ date: -1 }).lean()); } 
+    try {
+        const term = Number(req.query?.term);
+        const query = [1, 2, 3].includes(term) ? { term } : {};
+        res.json(await Homework.find(query).sort({ date: -1 }).lean());
+    }
     catch (e) { res.status(500).json({ error: "DB FAIL" }); }
 });
 

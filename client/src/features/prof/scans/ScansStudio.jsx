@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './ScansStudio.css';
 
-export default function ScansStudio({ user, globalClass, globalClassId, classes = [], launchIntent = null, correctionWorkspace = false }) {
+export default function ScansStudio({ user, globalClass, globalClassId, classes = [], launchIntent = null, correctionWorkspace = false, activeTerm = 1 }) {
     const [sessions, setSessions] = useState([]);
     const [activeSession, setActiveSession] = useState(null);
     const [view, setView] = useState('list'); 
@@ -117,6 +117,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const loadSessions = async () => {
         const params = new URLSearchParams();
         if (teacherId) params.set('teacherId', teacherId);
+        params.set('term', String(activeTerm));
         params.set('includeUnassigned', '1');
         const res = await fetch(`/api/scans/sessions?${params.toString()}`);
         const data = await res.json();
@@ -136,7 +137,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         }
     };
 
-    useEffect(() => { loadSessions(); }, [teacherId, normalizedGlobalClassId, isDesktopMode]);
+    useEffect(() => { loadSessions(); }, [teacherId, normalizedGlobalClassId, isDesktopMode, activeTerm]);
     useEffect(() => { localQueueRef.current = localQueue; }, [localQueue]);
     useEffect(() => {
         const syncViewport = () => {
@@ -256,7 +257,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         title: String(launchIntent?.title || `Sprites ${globalClass}`).trim(),
                         teacherId,
                         classId: normalizedGlobalClassId,
-                        className: globalClass || ''
+                        className: globalClass || '',
+                        term: activeTerm
                     })
                 });
                 const data = await res.json().catch(() => ({}));

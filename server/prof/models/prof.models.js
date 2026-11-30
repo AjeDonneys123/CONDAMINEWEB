@@ -242,6 +242,7 @@ const Models = {
 
     Homework: getModel('Homework', {
         title: String, subject: String, isPunishment: { type: Boolean, default: false },
+        term: { type: Number, enum: [1, 2, 3], default: 1, index: true },
         assessmentKind: { type: String, enum: ['', 'dnb', 'rqp', 'commentaire', 'training_ia'], default: '' },
         targetClassrooms: [String], chapterId: { type: mongoose.Schema.Types.ObjectId, ref: 'Chapter' },
         teacherId: mongoose.Schema.Types.ObjectId, levels: Array,
@@ -726,6 +727,7 @@ const Models = {
 
     ScanSession: getModel('ScanSession', {
         title: String, teacherId: String, chapterId: { type: mongoose.Schema.Types.ObjectId, ref: 'Chapter' },
+        term: { type: Number, enum: [1, 2, 3], default: 1, index: true },
         subjectUrls: [String], copyUrls: [String], corrections: Array,
         aiInstructions: { type: String, default: "Corrige sévèrement la syntaxe." },
         date: { type: Date, default: Date.now },
@@ -745,6 +747,7 @@ const Models = {
         classId: { type: mongoose.Schema.Types.ObjectId, ref: 'Classroom', default: null, index: true },
         className: { type: String, default: '' },
         teacherId: { type: String, default: '' },
+        term: { type: Number, enum: [1, 2, 3], default: 1, index: true },
         imageUrl: { type: String, required: true },
         driveFileId: { type: String, default: '' },
         title: { type: String, default: '' },

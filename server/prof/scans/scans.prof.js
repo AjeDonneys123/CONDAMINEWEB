@@ -23,6 +23,14 @@ router.get('/sessions', async (req, res) => {
     const classId = String(req.query?.classId || '').trim();
     const includeUnassigned = String(req.query?.includeUnassigned || '').trim() === '1';
     const query = {};
+    const term = [1, 2, 3].includes(Number(req.query?.term)) ? Number(req.query.term) : 1;
+    query.term = term;
+    if (term === 2) {
+        const start = new Date(); start.setHours(0, 0, 0, 0);
+        const end = new Date(start); end.setDate(end.getDate() + 1);
+        await ScanSession.updateMany({ date: { $gte: start, $lt: end }, $or: [{ term: { $exists: false } }, { term: 1 }] }, { $set: { term: 2 } });
+        await ClassroomScan.updateMany({ createdAt: { $gte: start, $lt: end }, $or: [{ term: { $exists: false } }, { term: 1 }] }, { $set: { term: 2 } });
+    }
     if (teacherId) query.teacherId = teacherId;
     if (classId) {
         query.$or = [{ classId }];
@@ -36,8 +44,10 @@ router.get('/sessions', async (req, res) => {
 router.post('/sessions', async (req, res) => {
     try {
         const { title, teacherId, classId, className, isManualOnly } = req.body || {};
+        const term = [1, 2, 3].includes(Number(req.body?.term)) ? Number(req.body.term) : 1;
         const created = await ScanSession.create({
             title,
+            term,
             teacherId,
             classId: classId || null,
             className: String(className || '').trim(),

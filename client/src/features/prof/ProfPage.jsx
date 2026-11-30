@@ -43,6 +43,10 @@ export default function ProfPage({ user, onLogout }) {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState(null);
   const [uiStateHydrated, setUiStateHydrated] = useState(false);
+  const [activeTerm, setActiveTerm] = useState(() => {
+    const saved = Number(window.localStorage.getItem('condaweb-prof-term') || 2);
+    return [1, 2, 3].includes(saved) ? saved : 2;
+  });
   const [correctionInbox, setCorrectionInbox] = useState([]);
   const [showCorrectionInbox, setShowCorrectionInbox] = useState(false);
   const pendingExtensionClassRef = useRef(null);
@@ -219,6 +223,13 @@ export default function ProfPage({ user, onLogout }) {
     setTab(nextTab);
   };
 
+  const handleTermChange = (term) => {
+    const next = [1, 2, 3].includes(Number(term)) ? Number(term) : 2;
+    window.localStorage.setItem('condaweb-prof-term', String(next));
+    setActiveTerm(next);
+    window.dispatchEvent(new CustomEvent('condaweb:term-change', { detail: { term: next } }));
+  };
+
   useEffect(() => {
     if (requestedTab && allowedTabs.includes(requestedTab) && (!isPhone || ['exposes', 'classroom', 'scans', 'students', 'training'].includes(requestedTab))) {
       const blockedForRole = (!liveUser.isDeveloper && (requestedTab === 'studio' || requestedTab === 'admin'));
@@ -230,7 +241,7 @@ export default function ProfPage({ user, onLogout }) {
     <div className="prof-page-container">
       <LiveControlCheatAlert />
       <div className="prof-card shadow-2xl">
-        <ProfHeader user={liveUser} onLogout={onLogout} />
+        <ProfHeader user={liveUser} onLogout={onLogout} activeTerm={activeTerm} onTermChange={handleTermChange} />
         
         <div className="px-8 py-4 flex gap-2 border-b bg-slate-50/50 overflow-x-auto no-scrollbar items-center min-h-[70px]">
             <span className="text-[10px] font-black text-slate-400 mr-2 uppercase tracking-widest whitespace-nowrap">
@@ -268,11 +279,11 @@ export default function ProfPage({ user, onLogout }) {
              <Suspense fallback={<div className="flex min-h-[400px] items-center justify-center font-black text-slate-400">CHARGEMENT DE L’ESPACE…</div>}>
                 {tab === 'activities' && <ActivityStudio globalClass={currentClassName} globalClassId={selectedClassId} globalLevel={currentLevel} user={liveUser} onRefreshRequest={loadProfileAndClasses} />}
                 {tab === 'exposes' && <CoursesManager globalClass={currentClassName} globalClassId={selectedClassId} globalLevel={currentLevel} user={liveUser} onRemoteClassChange={selectClassFromPhone} />}
-                {tab === 'classroom' && <ClassroomManager globalClassId={selectedClassId} user={liveUser} />}
-                {tab === 'scans' && <ScansStudio user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} launchIntent={scanLaunchIntent} />}
-                {tab === 'corriger' && <ScansStudio user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} correctionWorkspace />}
+                {tab === 'classroom' && <ClassroomManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} activeTerm={activeTerm} />}
+                {tab === 'scans' && <ScansStudio key={`scan-${selectedClassId}-t${activeTerm}`} user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} launchIntent={scanLaunchIntent} activeTerm={activeTerm} />}
+                {tab === 'corriger' && <ScansStudio key={`correct-${selectedClassId}-t${activeTerm}`} user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} correctionWorkspace activeTerm={activeTerm} />}
                 {tab === 'studio' && liveUser.isDeveloper && <StudioDashboard user={liveUser} />}
-                {tab === 'students' && <StudentsManager globalClassId={selectedClassId} user={liveUser} />}
+                {tab === 'students' && <StudentsManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} />}
                 {tab === 'training' && <TrainingManager globalClassId={selectedClassId} globalClass={currentClassName} user={liveUser} />}
                 {tab === 'bots' && !isPhone && <ClassBotsStudio classId={selectedClassId} className={currentClassName} />}
                 {tab === 'admin' && liveUser.isDeveloper && <AdminDashboard user={liveUser} globalClass={currentClassName} onRefresh={loadProfileAndClasses} />}

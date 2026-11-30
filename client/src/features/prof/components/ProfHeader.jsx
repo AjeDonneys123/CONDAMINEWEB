@@ -3,7 +3,7 @@ import DatabaseViewer from './DatabaseViewer';
 import DriveViewer from './DriveViewer';
 import DidakbotKeyModal from './DidakbotKeyModal';
 
-export default function ProfHeader({ user, onLogout }) {
+export default function ProfHeader({ user, onLogout, activeTerm = 1, onTermChange }) {
   const [showDB, setShowDB] = useState(false);
   const [showDrive, setShowDrive] = useState(false);
   const [showDidakbotModal, setShowDidakbotModal] = useState(false);
@@ -135,7 +135,12 @@ export default function ProfHeader({ user, onLogout }) {
         {/* --- VERSION BUREAU (Classe 'desktop-only-header' gérée par CSS strict) --- */}
         <div className="desktop-only-header p-8 pb-4 justify-between items-center bg-white border-b hidden md:flex">
           <div className="text-left">
-            <h2 className="text-2xl font-black text-red-600 uppercase">{user.firstName} {user.lastName}</h2>
+            <div className="flex items-center gap-4">
+              <h2 className="text-2xl font-black text-red-600 uppercase">{user.firstName} {user.lastName}</h2>
+              <div className="flex rounded-xl bg-slate-100 p-1" role="group" aria-label="Trimestre global">
+                {[1, 2, 3].map((term) => <button key={term} type="button" onClick={() => onTermChange?.(term)} className={`rounded-lg px-3 py-1.5 text-[11px] font-black transition ${Number(activeTerm) === term ? 'bg-indigo-600 text-white shadow' : 'text-slate-500 hover:bg-white'}`}>T{term}</button>)}
+              </div>
+            </div>
             <div className="flex items-center gap-2 mt-1">
               <div className={`w-3 h-3 rounded-full ${drive.ok ? 'bg-emerald-500' : 'bg-red-500'}`}></div>
               <span className="text-[10px] font-black uppercase text-slate-400">
@@ -184,6 +189,7 @@ export default function ProfHeader({ user, onLogout }) {
                 <span className="font-black text-red-600 text-xs uppercase truncate">
                     {user.firstName} {user.lastName}
                 </span>
+                <div className="flex rounded-lg bg-slate-100 p-0.5">{[1, 2, 3].map((term) => <button key={term} type="button" onClick={() => onTermChange?.(term)} className={`rounded-md px-1.5 py-1 text-[8px] font-black ${Number(activeTerm) === term ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>T{term}</button>)}</div>
             </div>
 
             {/* DROITE : ACTIONS COMPACTES */}
