@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const router = express.Router();
-const { Student, ControlRecovery } = require('../models/eleve.models');
+const { Student, ControlRecovery, Homework, ClassroomScan } = require('../models/eleve.models');
 
 const uploadDir = path.join(process.cwd(), 'public', 'uploads', 'recoveries');
 fs.mkdirSync(uploadDir, { recursive: true });
@@ -35,11 +35,84 @@ function cleanQuestionRow(row = {}) {
     };
 }
 
+const normalizeClass = (value) => String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/gi, '')
+    .toUpperCase();
+
+async function correctionOptionsFor(student, requestedTerm = 2) {
+    const term = [1, 2, 3].includes(Number(requestedTerm)) ? Number(requestedTerm) : 2;
+    const studentId = String(student?._id || '');
+    const studentClass = normalizeClass(student?.currentClass);
+
+    // Le T2 vient de commencer : les scans réalisés aujourd'hui en sont les premiers devoirs.
+    if (term === 2) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const tomorrow = new Date(today);
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        await ClassroomScan.updateMany(
+            { createdAt: { $gte: today, $lt: tomorrow }, term: { $ne: 2 } },
+            { $set: { term: 2 } }
+        );
+    }
+
+    const [homeworks, scans] = await Promise.all([
+        Homework.find({ term, isEnabled: { $ne: false }, isPunishment: { $ne: true } }).sort({ createdAt: 1 }).lean(),
+        ClassroomScan.find({
+            term,
+            $or: [
+                { studentId: student._id },
+                { classId: student.classId },
+                { className: student.currentClass }
+            ]
+        }).sort({ createdAt: 1 }).lean()
+    ]);
+
+    const homeworkOptions = homeworks.filter((homework) => {
+        const assigned = (homework.assignedStudents || []).some((id) => String(id) === studentId);
+        if (assigned) return true;
+        if (!homework.isAllClass) return false;
+        const targets = Array.isArray(homework.targetClassrooms) ? homework.targetClassrooms : [];
+        return targets.length === 0 || targets.some((target) => normalizeClass(target) === studentClass);
+    }).map((homework) => ({
+        key: `homework:${homework._id}`,
+        type: 'homework',
+        title: String(homework.title || homework.name || 'Devoir').trim(),
+        createdAt: homework.createdAt
+    }));
+
+    const scanGroups = new Map();
+    scans.forEach((scan) => {
+        const rawKey = String(scan.assignmentInstanceId || scan.assignmentId || scan.assignmentName || scan.homeworkNumber || scan._id);
+        if (!scanGroups.has(rawKey)) scanGroups.set(rawKey, scan);
+    });
+    const scanOptions = Array.from(scanGroups.entries()).map(([groupKey, scan], index) => ({
+        key: `scan:${groupKey}`,
+        type: 'scan',
+        title: `Scan ${index + 1} · ${String(scan.assignmentName || scan.title || 'Devoir').trim()}`,
+        createdAt: scan.createdAt
+    }));
+
+    return { term, options: [...homeworkOptions, ...scanOptions] };
+}
+
 router.get('/list/:studentId', async (req, res) => {
     try {
         const studentId = String(req.params.studentId || '').trim();
         const rows = await ControlRecovery.find({ studentId }).sort({ updatedAt: -1 }).lean();
         res.json(rows);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+router.get('/correction-options/:studentId', async (req, res) => {
+    try {
+        const student = await Student.findById(String(req.params.studentId || '').trim()).lean();
+        if (!student) return res.status(404).json({ error: 'Élève introuvable' });
+        res.json(await correctionOptionsFor(student, req.query?.term));
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -82,17 +155,21 @@ router.post('/submit-correction', uploadBatch.array('files', 6), async (req, res
         const studentId = String(req.body?.studentId || '').trim();
         const student = await Student.findById(studentId).lean();
         if (!student) return res.status(404).json({ error: 'Élève introuvable' });
+        const assignmentKey = String(req.body?.assignmentKey || '').trim();
+        const { term, options } = await correctionOptionsFor(student, req.body?.term);
+        const assignment = options.find((option) => option.key === assignmentKey);
+        if (!assignment) return res.status(400).json({ error: 'Choisis un devoir attribué pour ce trimestre.' });
         const files = Array.isArray(req.files) ? req.files : [];
         if (files.length === 0) return res.status(400).json({ error: 'Aucune photo envoyée' });
         const urls = files.map(finalizeUpload);
         const doc = await ControlRecovery.create({
             studentId,
-            title: String(req.body?.title || 'Correction de devoir').trim().slice(0, 160),
+            title: assignment.title.slice(0, 160),
             subject: 'CORRECTION CONDAAPP',
             submissionMode: 'photo',
             uploadedPhotoUrl: urls[0] || '',
             uploadedPhotoUrls: urls,
-            nextCourseNote: 'CONDAAPP_CORRECTION',
+            nextCourseNote: `CONDAAPP_CORRECTION|T${term}|${assignment.key}`,
             phase: 1,
             status: 'done',
             completedAt: new Date()
