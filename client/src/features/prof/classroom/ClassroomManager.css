@@ -15,6 +15,7 @@
 .cm-swap-btn { border: none; border-radius: 12px; background: #e2e8f0; color: #334155; font-size: 0.7rem; font-weight: 900; text-transform: uppercase; padding: 8px 12px; cursor: pointer; white-space: nowrap; }
 .cm-swap-btn.active { background: #1d4ed8; color: #fff; box-shadow: 0 6px 16px rgba(29, 78, 216, 0.35); }
 .cm-header-center { display: flex; align-items: center; gap: 10px; }
+.list-finder-row .plan-finder-input { flex: 1 1 44%; width: 44%; max-width: 44%; min-width: 0; }
 
 /* VIEW SWITCHER */
 .view-switcher { display: flex; gap: 5px; background: #e2e8f0; padding: 4px; border-radius: 12px; margin-bottom: 10px; }
@@ -644,6 +645,7 @@
         border-radius: 10px;
         font-size: 13px;
     }
+    .list-finder-row .plan-finder-input { flex: 1 1 44%; width: 44%; max-width: 44%; min-width: 0; }
     .plan-finder-count {
         font-size: 0.62rem;
         padding: 6px 8px;

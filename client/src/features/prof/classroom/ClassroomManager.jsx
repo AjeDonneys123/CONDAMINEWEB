@@ -1437,7 +1437,6 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                                 <button type="button" onClick={() => void movePepito(1)} disabled={pepitoBusy} title="Faire avancer Pépito d’une case">→</button>
                             </div>
                         )}
-                        <button className={`french-mode-btn ${frenchMode ? 'active' : ''}`} onClick={toggleFrenchMode} title="Mode français : choisis un élève puis ajoute un mot ou une expression">FR</button>
                         {frenchMode && <button className={`french-error-mode-btn ${frenchErrorMode ? 'active' : ''}`} onClick={() => { setFrenchErrorMode((value) => !value); setFrenchKeywords([]); setFrenchIncorrectWords([]); setFrenchCorrectExpression(''); }}>ERREUR</button>}
                         {(frenchMode ? frenchExpression : searchTerm).trim() && (
                             <button
