@@ -795,7 +795,15 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
             return 0;
         });
     }, [module?.steps, visibleSectionIds]);
-    const initialStep = Math.max(0, Math.min(Number(module?.completion?.currentStep || 0), Math.max(0, steps.length - 1)));
+    const requestedDifficulty = String(module?.requestedDifficulty || '').trim();
+    const requestedStepIndex = requestedDifficulty === 'easy'
+        ? steps.findIndex((candidate) => candidate?.type === 'quiz' || candidate?.learningDifficulty === 'easy')
+        : requestedDifficulty === 'medium' || requestedDifficulty === 'hard'
+            ? steps.findIndex((candidate) => candidate?.type === 'question' && candidate?.trainingMode !== true)
+            : -1;
+    const initialStep = requestedStepIndex >= 0
+        ? requestedStepIndex
+        : Math.max(0, Math.min(Number(module?.completion?.currentStep || 0), Math.max(0, steps.length - 1)));
     const [stepIndex, setStepIndex] = useState(initialStep);
     const [validated, setValidated] = useState(() => new Set(
         Array.isArray(module?.completion?.validatedStepIndexes)
@@ -3454,50 +3462,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         )}
                                     </div>
 
-                                    {/* Barre inférieure : Facile, Moyen, Difficile pour valider ce tiers */}
-                                    <div className="rounded-3xl border-2 border-slate-200 bg-slate-50/80 p-3.5">
-                                        <div className="mb-2.5 text-center text-xs font-black uppercase tracking-wide text-slate-500">
-                                            Valider ce tiers · Choisis ton niveau
-                                        </div>
-                                        <div className="grid grid-cols-3 gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => launchTierLevelFromSheet('easy')}
-                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
-                                                    tierLevels.easy
-                                                        ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm'
-                                                        : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                                                }`}
-                                            >
-                                                <span>🟢 Facile{tierLevels.easy ? ' ✓' : ''}</span>
-                                                <span className="text-[10px] font-bold opacity-80">QCM</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => launchTierLevelFromSheet('medium')}
-                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
-                                                    tierLevels.medium
-                                                        ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
-                                                        : 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100'
-                                                }`}
-                                            >
-                                                <span>🔵 Moyen{tierLevels.medium ? ' ✓' : ''}</span>
-                                                <span className="text-[10px] font-bold opacity-80">4 choix</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => launchTierLevelFromSheet('hard')}
-                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
-                                                    tierLevels.hard
-                                                        ? 'border-violet-500 bg-violet-600 text-white shadow-sm'
-                                                        : 'border-violet-300 bg-violet-50 text-violet-900 hover:bg-violet-100'
-                                                }`}
-                                            >
-                                                <span>🟣 Difficile{tierLevels.hard ? ' ✓' : ''}</span>
-                                                <span className="text-[10px] font-bold opacity-80">Sans choix</span>
-                                            </button>
-                                        </div>
-                                    </div>
                                 </div>
                             );
                         })() : (
@@ -4029,7 +3993,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2);
                             if (hasOnlyFillBlanks || stepEasyQuestions.length > 0) {
                                 const stepKey = String(currentStep.id || stepIndex);
-                                const defaultMode = stepEasyQuestions.length > 0 ? 'easy' : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+                            const defaultMode = requestedDifficulty === 'hard'
+                                ? 'hard'
+                                : requestedDifficulty === 'medium'
+                                    ? 'medium'
+                                    : stepEasyQuestions.length > 0 ? 'easy' : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
                                 const effectiveMode = fillDifficultyOverride[stepKey] || defaultMode;
 
                                 if (effectiveMode === 'easy' && stepEasyQuestions.length > 0) {

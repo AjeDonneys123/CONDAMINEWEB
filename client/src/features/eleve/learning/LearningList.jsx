@@ -4,9 +4,40 @@ import LearningWorkspace from './LearningWorkspace';
 import './LearningList.css';
 
 const lessonScore = (module) => {
+    const sheetId = String(module?._lessonSheetId || '');
+    const levels = sheetId ? (module?.completion?.masteryPath?.tierLevels?.[sheetId] || {}) : null;
+    if (levels?.hard) return 3;
+    if (levels?.medium) return 2;
+    if (levels?.easy) return 1;
     const stored = Number(module?.completion?.masteryPath?.difficultyScore);
     if (Number.isFinite(stored)) return Math.max(0, Math.min(3, stored));
     return module?.completion?.completedAt ? 1 : 0;
+};
+
+const expandModuleLessons = (module) => {
+    const sections = Array.isArray(module?.sections) ? module.sections.filter((section) => section?.visible !== false) : [];
+    const steps = Array.isArray(module?.steps) ? module.steps : [];
+    const lessons = sections.map((section, sectionIndex) => {
+        const sectionId = String(section?.id || '');
+        const sectionSteps = steps.filter((step) => String(step?.sectionId || '') === sectionId);
+        const sheet = sectionSteps.find((step) => step?.type === 'sheet' && (/leçon\s*\d+/i.test(String(step?.title || '')) || Number.isFinite(Number(step?.generalSheetPartIndex))));
+        if (!sheet) return null;
+        const match = String(sheet.title || '').match(/leçon\s*(\d+)\s*[·:\-]?\s*(.*)$/i);
+        const lessonNumber = Number(match?.[1]) || Number(sheet.generalSheetPartIndex) + 1 || sectionIndex + 1;
+        const lessonTitle = String(match?.[2] || '').trim() || String(section?.name || '').trim() || `Leçon ${lessonNumber}`;
+        return {
+            ...module,
+            _virtualLessonId: `${module._id}:${sectionId}`,
+            _lessonSectionId: sectionId,
+            _lessonSheetId: String(sheet.id || ''),
+            _lessonNumber: lessonNumber,
+            title: `Leçon ${lessonNumber} · ${lessonTitle}`,
+            steps: sectionSteps.map((step) => step?.type === 'quiz'
+                ? { ...step, hiddenFromLearning: false, gameQuestionBank: false, learningDifficulty: 'easy' }
+                : step)
+        };
+    }).filter(Boolean).sort((a, b) => a._lessonNumber - b._lessonNumber);
+    return lessons.length ? lessons : [{ ...module, _virtualLessonId: String(module?._id || ''), _lessonNumber: 1 }];
 };
 
 const lessonProgress = (module) => {
@@ -64,14 +95,15 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         );
     }
 
-    const chapters = [...modules.reduce((groups, module) => {
+    const visibleLessons = modules.flatMap(expandModuleLessons);
+    const chapters = [...visibleLessons.reduce((groups, module) => {
         const key = String(module.chapterId || module.chapterTitle || 'chapitre');
         if (!groups.has(key)) groups.set(key, { key, title: module.chapterTitle || 'Chapitre', lessons: [] });
         groups.get(key).lessons.push(module);
         return groups;
     }, new Map()).values()];
-    const earnedPoints = modules.reduce((total, module) => total + lessonScore(module), 0);
-    const possiblePoints = modules.length * 3;
+    const earnedPoints = visibleLessons.reduce((total, module) => total + lessonScore(module), 0);
+    const possiblePoints = visibleLessons.length * 3;
     const grade = possiblePoints > 0 ? Math.round((earnedPoints / possiblePoints) * 200) / 10 : 0;
 
     return (
@@ -106,11 +138,19 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                     {chapter.lessons.map((lesson, lessonIndex) => {
                                         const score = lessonScore(lesson);
                                         const progress = lessonProgress(lesson);
-                                        return <button key={lesson._id} type="button" onClick={() => setSelected(lesson)}>
-                                            <span className="learning-mobile-lesson-index">{lessonIndex + 1}</span>
-                                            <span className="learning-mobile-lesson-copy"><strong>{lesson.title || `Leçon ${lessonIndex + 1}`}</strong><span className="learning-mobile-lesson-bar"><i style={{ width: `${progress}%` }} /></span><small>{progress}% de la leçon</small></span>
-                                            <span className="learning-mobile-lesson-score">{score}/3<small>›</small></span>
-                                        </button>;
+                                        const openMode = (mode) => setSelected({ ...lesson, requestedDifficulty: mode });
+                                        return <article key={lesson._virtualLessonId || lesson._id} className="learning-mobile-lesson">
+                                            <button type="button" className="learning-mobile-lesson-main" onClick={() => openMode(score >= 2 ? 'hard' : score >= 1 ? 'medium' : 'easy')}>
+                                                <span className="learning-mobile-lesson-index">{lesson._lessonNumber || lessonIndex + 1}</span>
+                                                <span className="learning-mobile-lesson-copy"><strong>{lesson.title || `Leçon ${lessonIndex + 1}`}</strong><span className="learning-mobile-lesson-bar"><i style={{ width: `${progress}%` }} /></span><small>{progress}% de la leçon</small></span>
+                                                <span className="learning-mobile-lesson-score">{score}/3<small>›</small></span>
+                                            </button>
+                                            <div className="learning-mobile-modes">
+                                                <button type="button" className={score >= 1 ? 'is-done easy' : 'easy'} onClick={() => openMode('easy')}>Facile{score >= 1 ? ' ✓' : ''}</button>
+                                                <button type="button" className={score >= 2 ? 'is-done medium' : 'medium'} onClick={() => openMode('medium')}>Moyen{score >= 2 ? ' ✓' : ''}</button>
+                                                <button type="button" className={score < 1 ? 'hard is-locked' : score >= 3 ? 'hard is-done' : 'hard'} disabled={score < 1} onClick={() => openMode('hard')}>{score < 1 ? '🔒 ' : ''}Difficile{score >= 3 ? ' ✓' : ''}</button>
+                                            </div>
+                                        </article>;
                                     })}
                                 </div>
                             </section>;

@@ -21,9 +21,20 @@
   .learning-mobile-progress { height: 7px; margin: 0 14px 12px; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
   .learning-mobile-progress i, .learning-mobile-lesson-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg,#22c55e,#16a34a); transition: width .3s ease; }
   .learning-mobile-lessons { display: grid; border-top: 1px solid #edf2f7; }
-  .learning-mobile-lessons button { display: grid; grid-template-columns: 34px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 13px 14px; border: 0; border-bottom: 1px solid #edf2f7; background: #fff; text-align: left; }
-  .learning-mobile-lessons button:last-child { border-bottom: 0; }
-  .learning-mobile-lessons button:active { background: #f8fafc; }
+  .learning-mobile-lesson { border-bottom: 1px solid #edf2f7; }
+  .learning-mobile-lesson:last-child { border-bottom: 0; }
+  .learning-mobile-lesson-main { width: 100%; display: grid; grid-template-columns: 34px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 13px 14px 9px; border: 0; background: #fff; text-align: left; }
+  .learning-mobile-lesson-main:active { background: #f8fafc; }
+  .learning-mobile-modes { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; padding: 0 14px 13px 58px; }
+  .learning-mobile-modes button { min-width: 0; padding: 7px 3px; border: 1px solid; border-radius: 11px; font-size: .58rem; font-weight: 950; text-align: center; }
+  .learning-mobile-modes .easy { border-color: #86efac; background: #f0fdf4; color: #15803d; }
+  .learning-mobile-modes .medium { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }
+  .learning-mobile-modes .hard { border-color: #c4b5fd; background: #f5f3ff; color: #6d28d9; }
+  .learning-mobile-modes .is-done { color: #fff; }
+  .learning-mobile-modes .easy.is-done { background: #16a34a; }
+  .learning-mobile-modes .medium.is-done { background: #2563eb; }
+  .learning-mobile-modes .hard.is-done { background: #7c3aed; }
+  .learning-mobile-modes .is-locked { border-color: #e2e8f0; background: #f8fafc; color: #94a3b8; }
   .learning-mobile-lesson-index { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 50%; background: #f1f5f9; color: #475569; font-size: .72rem; font-weight: 950; }
   .learning-mobile-lesson-copy { min-width: 0; display: grid; gap: 5px; }
   .learning-mobile-lesson-copy > strong { overflow: hidden; color: #1e293b; font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
