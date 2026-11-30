@@ -51,6 +51,15 @@ const renderFillBlankDetectionPreview = (value = '', placeholder = '') => {
 
 const extractBlankItem = (raw = '') => {
     const trimmed = String(raw || '').trim();
+    // Syntaxe bornée actuelle : [[Réponse attendue|Indice court]].
+    // Les délimiteurs rendent la fin de la réponse non ambiguë, même avec des espaces.
+    const bounded = trimmed.match(/^\[\[([\s\S]+?)\|([\s\S]+?)\]\]$/);
+    if (bounded) {
+        return {
+            answer: String(bounded[1] || '').trim(),
+            placeholder: String(bounded[2] || '').trim()
+        };
+    }
     // Priorité au séparateur underscore '_' : motOuExpressionAttendu_PlaceHolderIndice
     const lastUnderscore = trimmed.lastIndexOf('_');
     if (lastUnderscore > 0 && lastUnderscore < trimmed.length - 1) {
@@ -6667,8 +6676,8 @@ RÈGLE DE FRACTIONNEMENT OBLIGATOIRE — BLOCS D'APPRENTISSAGE
 - CondaWeb lira les marqueurs présents pour créer les écrans successifs de lecture.
 - Les niveaux FACILE, MOYEN et DIFFICILE évaluent toujours l'ensemble de la leçon : les fractions organisent la progression et permettent de reprendre au dernier écran validé, mais ne réduisent pas le périmètre du niveau.
 - HIÉRARCHISATION OBLIGATOIRE (ESSENTIEL vs SECONDAIRE) : tu dois absolument distinguer ce qui est vital de ce qui est un détail d'approfondissement :
-  1. L'ESSENTIEL — NOTIONS FONDAMENTALES (niveau FACILE) : uniquement les 3 à 5 repères centraux que tout élève doit maîtriser au minimum pour comprendre le cœur de la leçon (idée principale, définition clé, acteur ou événement majeur). JAMAIS un détail mineur, une date secondaire ou un exemple anecdotique. Affiche-les en gras rouge avec indice : <span style="color:#dc2626"><strong>Réponse_Indice</strong></span>.
-  2. LE SECONDAIRE — APPROFONDISSEMENT (niveaux MOYEN et DIFFICILE) : précisions, dates complémentaires, lieux, exemples, vocabulaire d'approfondissement. Affiche-les en gras noir avec indice : **Réponse_Indice**.
+  1. L'ESSENTIEL — NOTIONS FONDAMENTALES (niveau FACILE) : uniquement les 3 à 5 repères centraux que tout élève doit maîtriser au minimum pour comprendre le cœur de la leçon (idée principale, définition clé, acteur ou événement majeur). JAMAIS un détail mineur, une date secondaire ou un exemple anecdotique. Affiche-les en gras rouge avec la syntaxe bornée : <span style="color:#dc2626"><strong>[[Réponse attendue|Indice court]]</strong></span>.
+  2. LE SECONDAIRE — APPROFONDISSEMENT (niveaux MOYEN et DIFFICILE) : précisions, dates complémentaires, lieux, exemples, vocabulaire d'approfondissement. Affiche-les en gras noir avec la même syntaxe : **[[Réponse attendue|Indice court]]**.
 - Le niveau DIFFICILE reprend exactement les trous du niveau MOYEN, mais sans aucune proposition de réponse.
 - N'utilise le rouge pour rien d'autre que les notions fondamentales évaluées au niveau facile.
 
@@ -6682,9 +6691,9 @@ ${isFifthOrSixthGrade ? `RÈGLE SPÉCIALE 5e/6e — PRÉSENTATION TRÈS LÉGÈRE
 
 Exemple de présentation attendue :
 I. Titre de la grande partie
-1- En **1789_Date**, le peuple prend la Bastille.
-2- La **monarchie absolue_Régime politique** est alors contestée.
-3- **Napoléon Bonaparte_Personnage** prend ensuite le pouvoir.
+1- En **[[1789|Date]]**, le peuple prend la Bastille.
+2- La **[[monarchie absolue|Régime politique]]** est alors contestée.
+3- **[[Napoléon Bonaparte|Personnage]]** prend ensuite le pouvoir.
 II. Titre de la grande partie suivante
 1- Premier point important de cette nouvelle leçon.
 
@@ -6698,9 +6707,9 @@ Ne crée aucun niveau intermédiaire entre le titre de leçon et les points impo
 Une fiche de 5e ou 6e doit être courte, lisible et facile à apprendre.` : `Hiérarchie de référence :
 
 I. Titre de la grande partie
-1- En **1789_Date**, la prise de la Bastille marque le début de la Révolution.
-• Le roi **Louis XVI_Monarque** perd son pouvoir absolu.
-2- La **démocratie_Notion politique** se développe progressivement.
+1- En **[[1789|Date]]**, la prise de la Bastille marque le début de la Révolution.
+• Le roi **[[Louis XVI|Monarque]]** perd son pouvoir absolu.
+2- La **[[démocratie|Notion politique]]** se développe progressivement.
 II. Titre de la grande partie suivante
 RÈGLES STRICTES
 Après chaque élément, insère immédiatement un retour à la ligne.
@@ -6715,17 +6724,17 @@ Ne multiplie pas les niveaux de plan : une fiche doit pouvoir être relue et app
 
 RÈGLES STRICTES POUR LE TEXTE À TROUS ET LES INDICES PLACEHOLDERS :
 - Mettre en gras uniquement les dates, personnages, lieux, notions, mots-clés et expressions que l'élève devra restituer dans un texte à trous.
-- CHAQUE ÉLÉMENT EN GRAS DOIT OBLIGATOIREMENT COMPORTER UN INDICE PLACEHOLDER avec un tiret du bas « _ », sous la forme exacte **RéponseAttendue_Indice**.
+- CHAQUE ÉLÉMENT EN GRAS DOIT OBLIGATOIREMENT UTILISER la syntaxe bornée exacte **[[Réponse attendue|Indice court]]**.
   CondaWeb convertit automatiquement chaque élément en gras en champ à trous pour l'élève :
   • La partie avant le « _ » est la réponse exacte attendue de l'élève (la date, le mot-clé, le lieu, le personnage).
-  • La partie après le « _ » est un indice court qui s'affiche en grisé (placeholder) dans le champ vide pour orienter l'élève sans lui donner la réponse.
+  • Le texte avant « | » est la réponse complète, même si elle contient plusieurs mots ; le texte après « | » est l'indice grisé. Les doubles crochets marquent sans ambiguïté le début et la fin.
 - L'indice doit être court (1 à 3 mots maximum), clair et indiquer la nature ou la catégorie attendue :
-  • Pour une date ou une période : **1789_Date**, **14 juillet 1789_Date précise**, **1914-1918_Années du conflit**, **Ve siècle av. J.-C._Siècle**
-  • Pour un personnage ou un groupe : **Périclès_Dirigeant**, **Louis XVI_Roi**, **Napoléon Bonaparte_Empereur**, **sans-culottes_Groupe révolutionnaire**
-  • Pour un lieu géographique ou repère : **Athènes_Cité grecque**, **Versailles_Lieu du château**, **Rome_Capitale**, **Sedan_Bataille décisive**
-  • Pour une notion, un concept ou un système : **démocratie_Régime politique**, **monarchie absolue_Système politique**, **tranchées_Lieu de combat**
-  • Pour un texte, un traité ou une alliance : **Déclaration des droits de l'homme_Texte fondateur**, **Traité de Versailles_Accord de paix**
-- Ne jamais mettre d'espace autour du tiret du bas « _ ».
+  • Pour une date ou une période : **[[1789|Date]]**, **[[14 juillet 1789|Date précise]]**, **[[1914-1918|Années du conflit]]**, **[[Ve siècle av. J.-C.|Siècle]]**
+  • Pour un personnage ou un groupe : **[[Périclès|Dirigeant]]**, **[[Louis XVI|Roi]]**, **[[Napoléon Bonaparte|Empereur]]**, **[[sans-culottes|Groupe révolutionnaire]]**
+  • Pour un lieu géographique ou repère : **[[Athènes|Cité grecque]]**, **[[Versailles|Lieu du château]]**, **[[Rome|Capitale]]**, **[[Sedan|Bataille décisive]]**
+  • Pour une notion, un concept ou un système : **[[démocratie|Régime politique]]**, **[[monarchie absolue|Système politique]]**, **[[tranchées|Lieu de combat]]**
+  • Pour un texte, un traité ou une alliance : **[[Déclaration des droits de l'homme|Texte fondateur]]**, **[[Traité de Versailles|Accord de paix]]**
+- N'utilise plus le caractère « _ » pour séparer une réponse de son indice.
 - Vérifie avant de répondre que chaque date, personnage, lieu, notion ou expression mis en gras apparaît exactement une fois en gras dans la fiche.
 - Ne jamais mettre en gras un détail secondaire ou anecdotique.
 - Supprimer les informations inutiles au niveau collège.
@@ -6786,7 +6795,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Le titre et tout le contenu portent bien sur « ${chapterTitle} ».
 - Chaque slide « Leçon n » de la trace écrite correspond à une et une seule grande partie, dans le même ordre.
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
-- Chaque mot ou expression en gras dans la fiche de cours comporte obligatoirement son indice placeholder sous la forme **Réponse_Indice** (ex: **1789_Date**, **Athènes_Cité**).
+- Chaque mot ou expression en gras dans la fiche comporte obligatoirement son indice sous la forme **[[Réponse attendue|Indice court]]** (ex. **[[1789|Date]]**, **[[Athènes|Cité]]**).
 - Chaque leçon est organisée en blocs de 3 à 5 informations atomiques grâce aux marqueurs explicites === BLOC D'APPRENTISSAGE 1 ===, === BLOC D'APPRENTISSAGE 2 === et, si nécessaire, === BLOC D'APPRENTISSAGE 3 ===.
 - Toute liste importante est décomposée et chacun de ses éléments apparaît comme réponse attendue dans les exercices.
 - Chaque information mise en gras dans la fiche est interrogée au moins une fois dans le niveau FACILE ou MOYEN ; aucune connaissance exigible ne reste seulement décorative dans le texte.

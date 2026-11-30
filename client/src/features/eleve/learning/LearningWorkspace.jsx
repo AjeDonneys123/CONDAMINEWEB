@@ -128,20 +128,26 @@ const extractLearningPoints = (text = '') => {
 
 const shuffled = (rows = []) => [...rows].sort(() => Math.random() - 0.5);
 
-const cleanLearningPoint = (text = '') => String(text || '').replace(/_[A-Za-zÀ-ÿ]+/g, '').trim();
+const cleanLearningPoint = (text = '') => String(text || '')
+    .replace(/\[\[([\s\S]+?)\|[\s\S]+?\]\]/g, '$1')
+    .replace(/_[A-Za-zÀ-ÿ]+/g, '')
+    .trim();
 
 const buildMasteryFill = (text = '') => {
     const source = String(text || '');
-    const pattern = /([0-9]+(?:[.,]\d+)?(?:\s+(?:millions?|milliards?|ans?|habitants?))?|[A-Za-zÀ-ÿ'’.-]+)_([A-Za-zÀ-ÿ]+)/g;
+    const boundedPattern = /\[\[([\s\S]+?)\|([\s\S]+?)\]\]/g;
+    const legacyPattern = /([0-9]+(?:[.,]\d+)?(?:\s+(?:millions?|milliards?|ans?|habitants?))?|[A-Za-zÀ-ÿ'’.-]+)_([A-Za-zÀ-ÿ]+)/g;
+    const pattern = source.includes('[[') ? boundedPattern : legacyPattern;
     const parts = [];
     const blanks = [];
     let cursor = 0;
     let match;
     while ((match = pattern.exec(source))) {
         const full = String(match[0] || '');
+        const isBounded = full.startsWith('[[');
         const underscore = full.lastIndexOf('_');
-        const answer = full.slice(0, underscore).trim();
-        const placeholder = full.slice(underscore + 1).trim();
+        const answer = isBounded ? String(match[1] || '').trim() : full.slice(0, underscore).trim();
+        const placeholder = isBounded ? String(match[2] || '').trim() : full.slice(underscore + 1).trim();
         parts.push(source.slice(cursor, match.index));
         blanks.push({ answer, placeholder });
         cursor = match.index + full.length;
@@ -271,6 +277,13 @@ const snippetKeywords = (snippets = []) =>
 
 const extractBlankItem = (raw = '') => {
     const trimmed = String(raw || '').trim();
+    const bounded = trimmed.match(/^\[\[([\s\S]+?)\|([\s\S]+?)\]\]$/);
+    if (bounded) {
+        return {
+            answer: String(bounded[1] || '').trim(),
+            placeholder: String(bounded[2] || '').trim()
+        };
+    }
     // Priorité au séparateur underscore '_' : motOuExpressionAttendu_PlaceHolderIndice
     const lastUnderscore = trimmed.lastIndexOf('_');
     if (lastUnderscore > 0 && lastUnderscore < trimmed.length - 1) {
@@ -3221,16 +3234,24 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 color: String(r.color || '').trim()
             }))
             .filter((r) => r.end > r.start);
-        // Les suffixes `_Indice` servent uniquement à construire les questions IA.
-        // On les conserve dans les données, mais on ne les affiche jamais dans la fiche élève.
+        // Les balises [[Réponse|Indice]] servent à construire les questions.
+        // La fiche élève affiche uniquement la réponse ; l'ancien format reste accepté.
         const localPlaceholderRanges = localFormatting
             .filter((r) => r.bold)
-            .map((r) => {
+            .flatMap((r) => {
                 const formattedText = source.slice(r.start, r.end);
+                const bounded = formattedText.match(/^\[\[([\s\S]+?)\|([\s\S]+?)\]\]$/);
+                if (bounded) {
+                    const separatorAt = formattedText.indexOf('|');
+                    return [
+                        { start: r.start, end: r.start + 2 },
+                        { start: r.start + separatorAt, end: r.end }
+                    ];
+                }
                 const underscoreAt = formattedText.lastIndexOf('_');
                 return underscoreAt > 0
-                    ? { start: r.start + underscoreAt, end: r.end }
-                    : null;
+                    ? [{ start: r.start + underscoreAt, end: r.end }]
+                    : [];
             })
             .filter(Boolean);
         const lineCuts = [];
