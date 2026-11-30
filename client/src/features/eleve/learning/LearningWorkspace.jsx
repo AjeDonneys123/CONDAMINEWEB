@@ -3079,6 +3079,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             return;
         }
         const readableText = String(sheetText || '')
+            .replace(/\[\[([^|\]]+)\|[^\]]+\]\]/g, '$1')
             .replace(/_[^\s.,;:!?)"”»]+/g, '')
             .replace(/["“”«»]/g, '')
             .replace(/\s+/g, ' ')

@@ -6680,6 +6680,7 @@ RÈGLE DE FRACTIONNEMENT OBLIGATOIRE — BLOCS D'APPRENTISSAGE
   2. LE SECONDAIRE — APPROFONDISSEMENT (niveaux MOYEN et DIFFICILE) : précisions, dates complémentaires, lieux, exemples, vocabulaire d'approfondissement. Affiche-les en gras noir avec la même syntaxe : **[[Réponse attendue|Indice court]]**.
 - Le niveau DIFFICILE reprend exactement les trous du niveau MOYEN, mais sans aucune proposition de réponse.
 - N'utilise le rouge pour rien d'autre que les notions fondamentales évaluées au niveau facile.
+- Les titres de leçon peuvent être verts, mais le texte complet de tous les points numérotés doit rester NOIR. Ne colore jamais une phrase ou un numéro de point en vert.
 
 ${isFifthOrSixthGrade ? `RÈGLE SPÉCIALE 5e/6e — PRÉSENTATION TRÈS LÉGÈRE
 - Les titres des leçons sont les grandes parties I., II., III. : ils seront affichés en vert et en gras.
@@ -7038,6 +7039,75 @@ VÉRIFICATION AVANT DE RÉPONDRE
         if (activeStep === fromIdx) setActiveStep(toIdx);
         else if (fromIdx < activeStep && toIdx >= activeStep) setActiveStep(activeStep - 1);
         else if (fromIdx > activeStep && toIdx <= activeStep) setActiveStep(activeStep + 1);
+    };
+
+    const mergeSheetSteps = (fromIdx, toIdx) => {
+        if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx) || fromIdx === toIdx) return;
+        const source = formData.steps?.[fromIdx];
+        const target = formData.steps?.[toIdx];
+        if (source?.type !== 'sheet' || target?.type !== 'sheet' || source?.isGeneralSheetMaster || target?.isGeneralSheetMaster) return;
+        if (!window.confirm(`Fusionner « ${source.title || 'Fiche'} » dans « ${target.title || 'Fiche'} » ?`)) return;
+        setFormData((prev) => {
+            const sourceId = String(source.id || '');
+            const targetId = String(target.id || '');
+            let next = (prev.steps || []).map((row) => String(row?.id || '') === targetId
+                ? {
+                    ...row,
+                    sheetText: [String(row.sheetText || '').trim(), String(source.sheetText || '').trim()].filter(Boolean).join('\n'),
+                    sheetTextHtml: [String(row.sheetTextHtml || '').trim(), String(source.sheetTextHtml || '').trim()].filter(Boolean).join('<div><br></div>')
+                }
+                : row);
+            next = next.filter((row) => String(row?.id || '') !== sourceId
+                && !(row?.type === 'question' && String(row?.autoLinkedSheetId || '') === sourceId));
+            return { ...prev, steps: synchronizeLinkedSheetQuestions(next) };
+        });
+        setActiveStep(Math.max(0, toIdx - (fromIdx < toIdx ? 1 : 0)));
+    };
+
+    const splitSheetAtPoint = (sheetIndex) => {
+        const sheet = formData.steps?.[sheetIndex];
+        if (sheet?.type !== 'sheet') return;
+        const lines = String(sheet.sheetText || '').split(/\r?\n/);
+        const numbered = lines.map((line, index) => /^\s*(\d+)\s*[-.)]/.test(line) ? index : -1).filter((index) => index >= 0);
+        if (numbered.length < 2) return alert('Cette fiche doit contenir au moins deux points pour ajouter une coupure.');
+        const requested = Number(window.prompt(`Créer le nouveau bloc avant quel point ? (${numbered.slice(1).map((index) => String(lines[index]).match(/^\s*(\d+)/)?.[1]).filter(Boolean).join(', ')})`));
+        const cutAt = lines.findIndex((line) => new RegExp(`^\\s*${requested}\\s*[-.)]`).test(line));
+        if (!Number.isFinite(requested) || cutAt <= 0) return;
+        const firstText = lines.slice(0, cutAt).join('\n').trim();
+        const secondText = lines.slice(cutAt).join('\n').trim();
+        if (!firstText || !secondText) return;
+        const newId = uid();
+        const nextSheet = {
+            ...sheet,
+            id: newId,
+            title: `${String(sheet.title || 'Fiche').replace(/\s*\(pts[^)]*\)$/i, '')} · suite`,
+            sheetText: secondText,
+            sheetTextHtml: '',
+            tierIndex: Number(sheet.tierIndex || 1) + 1,
+            autoLinkedSheetId: undefined
+        };
+        setFormData((prev) => {
+            const next = [...(prev.steps || [])];
+            next[sheetIndex] = { ...next[sheetIndex], sheetText: firstText, sheetTextHtml: '' };
+            next.splice(sheetIndex + 1, 0, nextSheet);
+            return { ...prev, steps: synchronizeLinkedSheetQuestions(next) };
+        });
+    };
+
+    const openStudentSheetPreview = (sheetIndex) => {
+        const sheet = formData.steps?.[sheetIndex];
+        if (sheet?.type !== 'sheet') return;
+        const clean = String(sheet.sheetText || '')
+            .replace(/\[\[([^|\]]+)\|[^\]]+\]\]/g, '$1')
+            .replace(/_[^\s.,;:!?)"”»]+/g, '');
+        const escape = (value = '') => String(value).replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char]));
+        const rows = clean.split(/\r?\n/).filter(Boolean);
+        const title = rows.find((line) => /^\s*(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.\s]/i.test(line)) || sheet.title || 'Fiche';
+        const points = rows.filter((line) => /^\s*\d+\s*[-.)]/.test(line));
+        const preview = window.open('', '_blank');
+        if (!preview) return alert("Le navigateur a bloqué l'aperçu.");
+        preview.document.write(`<!doctype html><html lang="fr"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rendu élève</title><style>body{margin:0;background:#f5f7fb;color:#172033;font-family:Inter,Arial,sans-serif}.phone{max-width:430px;margin:auto;min-height:100vh;background:white;padding:28px 18px}.title{color:#087f5b;font-size:27px;font-weight:900;line-height:1.25;margin:18px 0 26px}.point{color:#172033;background:#f8fafc;border:1px solid #e2e8f0;border-radius:22px;padding:22px;margin:14px 0;font-size:21px;font-weight:750;line-height:1.45}</style><main class="phone"><div class="title">${escape(title)}</div>${points.map((point) => `<div class="point">${escape(point)}</div>`).join('')}</main></html>`);
+        preview.document.close();
     };
 
     const removeStep = (idx) => {
@@ -7785,8 +7855,14 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             }}
                                             onDrop={(e) => {
                                                 e.preventDefault();
+                                                e.stopPropagation();
                                                 const from = dragStepIdx ?? Number(e.dataTransfer.getData('text/plain'));
-                                                moveStepTo(Number(from), idx);
+                                                const dragged = formData.steps?.[Number(from)];
+                                                if (dragged?.type === 'sheet' && s?.type === 'sheet' && Number(from) !== idx) {
+                                                    mergeSheetSteps(Number(from), idx);
+                                                } else {
+                                                    moveStepTo(Number(from), idx);
+                                                }
                                                 setDragStepIdx(null);
                                             }}
                                             onDragEnd={() => setDragStepIdx(null)}
@@ -8025,6 +8101,10 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                         />
                                         <div className="mt-2 text-sm font-bold text-slate-400">
                                             {String(step.sheetText || '').length.toLocaleString('fr-FR')} caractère(s) — sauvegardé avec l’apprentissage.
+                                        </div>
+                                        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                            <button type="button" className="rounded-xl border-2 border-slate-300 bg-white px-4 py-3 text-sm font-black text-slate-700" onClick={() => splitSheetAtPoint(activeStep)}>✂ Ajouter une coupure</button>
+                                            <button type="button" className="rounded-xl border-2 border-blue-300 bg-blue-50 px-4 py-3 text-sm font-black text-blue-800" onClick={() => openStudentSheetPreview(activeStep)}>📱 Rendu côté élève</button>
                                         </div>
                                         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
                                             {[
