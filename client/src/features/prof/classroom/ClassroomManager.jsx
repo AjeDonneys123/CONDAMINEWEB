@@ -825,6 +825,16 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
         };
     };
     const getStudentStars = (stu) => Math.max(0, Math.floor(Number(stu?.trainingStars) || 0));
+    const getScanAverage = (stu) => {
+        const values = (Array.isArray(stu?.manualScanGrades) ? stu.manualScanGrades : []).map((row) => Number(row?.value)).filter((value) => Number.isFinite(value) && value > 0);
+        return values.length ? Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10 : null;
+    };
+    const getLearningChapterGrade = (stu) => {
+        const references = Array.isArray(stu?.learningReferences) ? stu.learningReferences : [];
+        if (!references.length) return null;
+        const averagePercent = references.reduce((sum, item) => sum + Math.max(0, Math.min(100, Number(item?.percent) || 0)), 0) / references.length;
+        return Math.round((averagePercent / 5) * 10) / 10;
+    };
     const topTrainingStars = students.reduce((highest, student) => Math.max(highest, getStudentStars(student)), 0);
     const isTrainingStarLeader = (student) => topTrainingStars > 0 && getStudentStars(student) === topTrainingStars;
     const normalizeText = (val) => String(val || '')
@@ -1364,15 +1374,12 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                     >
                         {student ? (
                             <div className={`student-card-drag ${draggingId === student._id ? 'dragging' : ''} ${getStudentStateClass(student)} ${student.hasFrenchVocabulary ? 'has-french-vocabulary' : ''} ${isTrainingStarLeader(student) ? 'has-training-leader' : ''} ${isSwapMode && String(swapSource?._id) === String(student._id) ? 'swap-source' : ''} ${isPlanFinderMatch(student) ? 'finder-hit' : ''} ${frenchMode && frenchStudentIds.includes(String(student._id)) ? 'french-selected' : ''} ${isLowestScorePriority(student) ? 'lowest-score-priority' : ''}`} style={draggingId === student._id && dragPosition ? { position: 'fixed', left: dragPosition.x, top: dragPosition.y, width: dragPosition.width, height: dragPosition.height, transform: 'translate(-50%, -50%) scale(1.08)', zIndex: 9999, pointerEvents: 'none', opacity: 0.92 } : undefined} onPointerDown={(event) => startStudentLongPress(student, event)} onPointerMove={handleStudentPointerMove} onPointerUp={handleStudentPointerUp} onPointerCancel={handleStudentPointerCancel} onPointerLeave={stopStudentLongPress} onClick={(event) => handleStudentCardClick(event, student)} title={isLowestScorePriority(student) ? `Priorité interrogation orale (note : ${formatScore(getStudentEffectiveScore(student))})` : undefined}>
-                                {isTrainingStarLeader(student) && <div className="sc-training-leader" title="Meilleur total d’étoiles">★</div>}
-                                <div className="sc-training-stars" title="Étoiles gagnées en entraînement">⭐ {getStudentStars(student)}</div>
+                                <div className="student-card-summary">
+                                    {getScanAverage(student) != null && <span className="student-scan-average" title="Moyenne des scans">📷 {formatScore(getScanAverage(student))}/5</span>}
+                                    {getLearningChapterGrade(student) != null && <span className="student-learning-grade" title="Note d’apprentissage CondaWeb du chapitre">🧠 {formatScore(getLearningChapterGrade(student))}/20</span>}
+                                </div>
                                 {student.myNote && <div className="sc-note-badge">N</div>}
                                 {student.punishmentStatus && student.punishmentStatus !== 'NONE' && (<div className={`sc-punishment-badge ${isPunishmentLate(student) ? 'late' : 'pending'}`}>P</div>)}
-                                <div className="sc-realizations sc-realizations-inline">
-                                    {getActivityTotals(student).homework > 0 && <span className="alpha-mini-stat hw" title="Devoir">{getActivityStats(student).homework}</span>}
-                                    {getActivityTotals(student).game > 0 && <span className="alpha-mini-stat game" title="Jeu">{getActivityStats(student).game}</span>}
-                                    <LearningReferenceBadges student={student} />
-                                </div>
                                 <div className="sc-avatar-row">
                                     <div className="sc-avatar">{student.gender === 'F' ? '👧' : '👦'}</div>
                                 </div>
@@ -1489,12 +1496,9 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                                         onClick={(event) => handleStudentCardClick(event, student)}
                                         title={isLowestScorePriority(student) ? `Priorité interrogation orale (note : ${formatScore(getStudentEffectiveScore(student))})` : undefined}
                                     >
-                                        {isTrainingStarLeader(student) && <div className="sc-training-leader" title="Meilleur total d’étoiles">★</div>}
-                                        <div className="sc-training-stars" title="Étoiles gagnées en entraînement">⭐ {getStudentStars(student)}</div>
-                                        <div className="alpha-grid-topline">
-                                            {aTotals.homework > 0 && <span className="alpha-mini-stat hw">{aStats.homework}</span>}
-                                            {aTotals.game > 0 && <span className="alpha-mini-stat game">{aStats.game}</span>}
-                                            <LearningReferenceBadges student={student} />
+                                        <div className="student-card-summary">
+                                            {getScanAverage(student) != null && <span className="student-scan-average" title="Moyenne des scans">📷 {formatScore(getScanAverage(student))}/5</span>}
+                                            {getLearningChapterGrade(student) != null && <span className="student-learning-grade" title="Note d’apprentissage CondaWeb du chapitre">🧠 {formatScore(getLearningChapterGrade(student))}/20</span>}
                                         </div>
                                         <div className="sc-avatar">{student.gender === 'F' ? '👧' : '👦'}</div>
                                         <div className={`sc-name ${stats.workIncomplete ? 'work-incomplete' : ''}`}>{getDisplayName(student)}</div>

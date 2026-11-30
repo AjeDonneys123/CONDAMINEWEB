@@ -470,6 +470,10 @@
 }
 
 /* --- REALIZATIONS BADGES --- */
+.student-card-summary { position: absolute; inset: 3px 3px auto; z-index: 50; display: flex; align-items: center; justify-content: space-between; gap: 3px; pointer-events: none; }
+.student-card-summary span { max-width: 48%; overflow: hidden; border: 1px solid; border-radius: 999px; padding: 2px 4px; font-size: .47rem; font-weight: 950; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
+.student-scan-average { border-color: #bae6fd !important; background: #f0f9ff; color: #0369a1; }
+.student-learning-grade { margin-left: auto; border-color: #c4b5fd !important; background: #f5f3ff; color: #6d28d9; }
 .sc-realizations { 
     position: absolute; 
     left: 4px; 
@@ -757,6 +761,8 @@
         flex-shrink: 0;
     }
     .sc-realizations { gap: 1px; left: 2px; top: 4px; transform: none; }
+    .student-card-summary { inset: 2px 2px auto; }
+    .student-card-summary span { padding: 1px 2px; font-size: .38rem; }
     .sc-realizations-inline { width: calc(100% - 4px); gap: 2px; }
     .sc-training-stars { top: 2px; right: 2px; padding: 1px 3px; font-size: 0.42rem; }
     .sc-training-leader { top: 2px; left: 2px; font-size: 0.72rem; }
