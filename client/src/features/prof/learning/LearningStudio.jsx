@@ -1804,7 +1804,9 @@ const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
             .filter((candidate) => candidate.type === 'sheet' && Number(candidate.tierIndex) < Number(s.tierIndex))
             .sort((a, b) => Number(a.tierIndex) - Number(b.tierIndex))
             .reduce((total, candidate) => {
-              const numberedPoints = splitSheetIntoPointGroups(stripHtml(candidate.sheetText || '')).length;
+              const numberedPoints = String(candidate.sheetText || '')
+                .split(/\r?\n/)
+                .filter((line) => /^\s*\d+\s*[-.)]/.test(line)).length;
               return total + Math.max(1, numberedPoints);
             }, 0);
           const startAt = previousTierPointCount + 1;
