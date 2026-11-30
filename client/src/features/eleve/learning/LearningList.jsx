@@ -20,11 +20,17 @@ const expandModuleLessons = (module) => {
     const lessons = sections.map((section, sectionIndex) => {
         const sectionId = String(section?.id || '');
         const sectionSteps = steps.filter((step) => String(step?.sectionId || '') === sectionId);
-        const sheet = sectionSteps.find((step) => step?.type === 'sheet' && (/leçon\s*\d+/i.test(String(step?.title || '')) || Number.isFinite(Number(step?.generalSheetPartIndex))));
+        const sheet = sectionSteps.find((step) => step?.type === 'sheet'
+            && step?.isGeneralSheetMaster !== true
+            && step?.informationalOnly !== true
+            && (/leçon\s*\d+/i.test(String(step?.title || '')) || step?.generalSheetPartIndex !== undefined));
         if (!sheet) return null;
         const match = String(sheet.title || '').match(/leçon\s*(\d+)\s*[·:\-]?\s*(.*)$/i);
         const lessonNumber = Number(match?.[1]) || Number(sheet.generalSheetPartIndex) + 1 || sectionIndex + 1;
-        const lessonTitle = String(match?.[2] || '').trim() || String(section?.name || '').trim() || `Leçon ${lessonNumber}`;
+        const sheetHeading = String(sheet.sheetText || '').split(/\n+/).map((line) => line.trim()).find((line) => /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*.+/i.test(line));
+        const headingTitle = String(sheetHeading || '').replace(/^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*/i, '').trim();
+        const sectionTitle = String(section?.name || '').replace(/^leçon\s*\d+\s*[·:\-]?\s*/i, '').trim();
+        const lessonTitle = String(match?.[2] || '').trim() || headingTitle || sectionTitle || `Leçon ${lessonNumber}`;
         return {
             ...module,
             _virtualLessonId: `${module._id}:${sectionId}`,

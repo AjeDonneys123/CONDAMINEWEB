@@ -1571,6 +1571,36 @@ const splitGroupsBalancedByLength = (pointGroups = [], tierCount = 3) => {
 
 const isExplicitTierMarkerLine = (txt = '') => /^(?:={2,}\s*)?TIERS\s*([1-3])(?:\s*(?:[:\-–—(].*)?)?(?:\s*={2,})?$/i.test(String(txt || '').trim());
 
+const renumberTierPointBlocks = (blocks = [], startAt = 1) => {
+    let nextNumber = Math.max(1, Number(startAt || 1));
+    const rows = (Array.isArray(blocks) ? blocks : []).map((block) => {
+        const text = String(block?.text || '');
+        if (!/^\s*\d{1,2}\s*[-.)]\s+/.test(text)) return { ...block };
+        const number = nextNumber++;
+        return {
+            ...block,
+            text: text.replace(/^(\s*)\d{1,2}(\s*[-.)]\s+)/, `$1${number}$2`),
+            html: String(block?.html || '').replace(/>(\s*)\d{1,2}(\s*[-.)]\s+)/, `>$1${number}$2`)
+        };
+    });
+    return { blocks: rows, nextNumber };
+};
+
+const lessonTitleFromSheet = (sheet = null) => {
+    const heading = String(sheet?.sheetText || '').split(/\n+/).map((line) => line.trim())
+        .find((line) => /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*.+/i.test(line));
+    return String(heading || '').replace(/^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*/i, '').trim();
+};
+
+const deriveLessonSectionNames = (sections = [], steps = []) => (Array.isArray(sections) ? sections : []).map((section) => {
+    if (!/^section\s+(?:VIII|VII|VI|IV|III|II|IX|X|V|I)$/i.test(String(section?.name || '').trim())) return section;
+    const sheet = (Array.isArray(steps) ? steps : []).find((step) => String(step?.sectionId || '') === String(section?.id || '')
+        && step?.type === 'sheet' && step?.isGeneralSheetMaster !== true && step?.informationalOnly !== true);
+    const title = lessonTitleFromSheet(sheet);
+    const lessonNumber = Number(sheet?.generalSheetPartIndex) + 1 || Number(sheet?.tierLessonIndex) || Number(section?.order) || 1;
+    return title ? { ...section, name: `Leçon ${lessonNumber} · ${title}` } : section;
+});
+
 const splitSheetIntoThirds = (sheetStep = null) => {
     const rawHtml = String(sheetStep?.sheetTextHtml || '').trim();
     const rawText = String(sheetStep?.sheetText || '').replace(/\r/g, '\n').trim();
@@ -1621,14 +1651,11 @@ const splitSheetIntoThirds = (sheetStep = null) => {
             const total = nonEmpty.length;
             let pointCursor = 1;
             return nonEmpty.map((bucket, idx) => {
-                const numbered = bucket.blocks
-                    .map((b) => String(b.text || '').trim().match(/^(\d{1,2})\s*[-.)]\s+/))
-                    .filter(Boolean)
-                    .map((m) => Number(m[1]));
-                const startPt = numbered.length > 0 ? numbered[0] : pointCursor;
-                const endPt = numbered.length > 0 ? numbered[numbered.length - 1] : (pointCursor + bucket.blocks.length - 1);
-                pointCursor = endPt + 1;
-                const tierBlocks = [...headingBlocks, ...bucket.blocks];
+                const renumbered = renumberTierPointBlocks(bucket.blocks, pointCursor);
+                const startPt = pointCursor;
+                const endPt = Math.max(startPt, renumbered.nextNumber - 1);
+                pointCursor = renumbered.nextNumber;
+                const tierBlocks = [...headingBlocks, ...renumbered.blocks];
                 return {
                     tierIndex: idx + 1,
                     tierTotal: total,
@@ -1663,7 +1690,8 @@ const splitSheetIntoThirds = (sheetStep = null) => {
         const startPt = pointOffset;
         const endPt = pointOffset + countInTier - 1;
         pointOffset += countInTier;
-        const tierBlocks = [...headingBlocks, ...groupList.flat()];
+        const renumbered = renumberTierPointBlocks(groupList.flat(), startPt);
+        const tierBlocks = [...headingBlocks, ...renumbered.blocks];
         return {
             tierIndex: idx + 1,
             tierTotal: tierCount,
@@ -1768,6 +1796,20 @@ const ensureTieredStepsForLessons = (sections = [], rawSteps = []) => {
                     rebuilt.push(normalizeQuestionStep(s, linked));
                 } else if (s?.type === 'quiz') {
                     rebuilt.push({ ...s, quizQuestions: padQuizQuestions(s.quizQuestions || []) });
+                } else if (s?.type === 'sheet' && Number(s?.tierIndex || 0) >= 1) {
+                    const startAt = ((Number(s.tierIndex) - 1) * 2) + 1;
+                    const blocks = String(s.sheetTextHtml || '').trim()
+                        ? generalSheetHtmlToBlocks(String(s.sheetTextHtml || ''), false)
+                        : String(s.sheetText || '').split(/\n+/).filter(Boolean).map((text) => ({ text, html: `<div>${escapeGeneralSheetHtml(text)}</div>` }));
+                    const headingBlocks = blocks.filter((block) => /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*.+/i.test(String(block?.text || '').trim()));
+                    const contentBlocks = blocks.filter((block) => !headingBlocks.includes(block));
+                    const renumbered = renumberTierPointBlocks(contentBlocks, startAt);
+                    const fixedBlocks = [...headingBlocks, ...renumbered.blocks];
+                    rebuilt.push({
+                        ...s,
+                        sheetText: fixedBlocks.map((block) => block.text).join('\n').trim(),
+                        sheetTextHtml: fixedBlocks.map((block) => block.html).join('')
+                    });
                 } else {
                     rebuilt.push(s);
                 }
@@ -1872,15 +1914,16 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const videoSourceSeededChapterRef = useRef('');
     const [formData, setFormData] = useState(() => ({
         ...(() => {
-            const sections = normalizeLoadedSections(initialData?.sections);
-            const defaultSectionId = String(sections[0]?.id || 'sec_1');
+            const baseSections = normalizeLoadedSections(initialData?.sections);
+            const defaultSectionId = String(baseSections[0]?.id || 'sec_1');
             const steps = ensureTieredStepsForLessons(
-                sections,
+                baseSections,
                 synchronizeLinkedSheetQuestions(normalizeLoadedSteps(initialData?.steps).map((s) => ({
                     ...s,
                     sectionId: String(s?.sectionId || defaultSectionId)
                 })))
             );
+            const sections = deriveLessonSectionNames(baseSections, steps);
             return { sections, steps };
         })(),
         _id: initialData?._id,
@@ -6217,7 +6260,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         parsed.parts.forEach((part, index) => {
             const romanPart = toRomanPartNumber(index + 1);
             const lessonNumber = index + 1;
-            const section = createSection(lessonNumber, `Section ${romanPart}`);
+            const section = createSection(lessonNumber, `Leçon ${lessonNumber} · ${part.title}`);
             const sectionId = section.id;
             sections.push(section);
             const thirds = splitSheetIntoThirds({ sheetText: part.text, sheetTextHtml: part.html });
