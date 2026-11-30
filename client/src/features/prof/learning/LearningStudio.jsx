@@ -1685,7 +1685,7 @@ const splitSheetIntoThirds = (sheetStep = null) => {
     // Repli uniquement si l'IA n'a fourni aucun marqueur explicite : une leçon
     // courte reste entière, une leçon moyenne est coupée en deux et une leçon
     // dense en trois fractions maximum.
-    const tierCount = pointGroups.length <= 2 ? 1 : pointGroups.length <= 5 ? 2 : 3;
+    const tierCount = pointGroups.length <= 1 ? 1 : pointGroups.length <= 4 ? 2 : 3;
     const groupedThirds = splitGroupsBalancedByLength(pointGroups, tierCount);
     let pointOffset = 1;
     return groupedThirds.map((groupList, idx) => {
@@ -6645,14 +6645,15 @@ Première ligne : titre général de la leçon.
 
 Construis une fiche courte, progressive, très claire et facile à mémoriser. Adapte réellement la quantité d'informations, la longueur des phrases et le vocabulaire au niveau ${targetLevel || 'indiqué'}.
 
-STRUCTURE D'APPRENTISSAGE OBLIGATOIRE — FRACTIONS PÉDAGOGIQUES DYNAMIQUES
-- C'est TOI qui décides si chaque leçon nécessite 1, 2 ou 3 fractions cohérentes, placées directement sous son titre (I., II., III.).
-- Décide selon la LONGUEUR, la DENSITÉ, la difficulté et les ruptures thématiques. Une leçon courte et cohérente reste en 1 fraction ; une vraie rupture justifie généralement 2 fractions ; seules les leçons longues ou très denses en nécessitent 3.
-- Il n'existe aucun nombre minimum ou fixe de points par fraction. Ne crée jamais une fraction artificielle ou trop pauvre et conserve la numérotation continue des points dans toute la leçon.
-- Place uniquement les marqueurs nécessaires sur leur propre ligne, dans l'ordre et sans dépasser TIERS 3 :
+RÈGLE DE FRACTIONNEMENT OBLIGATOIRE — MICRO-APPRENTISSAGE
+- Découpe SYSTÉMATIQUEMENT chaque leçon en 2 ou 3 fractions cohérentes, placées directement sous son titre (I., II., III.), afin de produire plusieurs écrans courts et digestes.
+- Même si une leçon de collège ne comporte que 3 ou 4 points, répartis-les en 1 à 2 points maximum par fraction selon la logique chronologique ou thématique.
+- Utilise 3 fractions dès que la leçon contient au moins 3 idées, étapes ou ensembles thématiques distincts ; utilise 2 fractions dans les autres cas.
+- N'utilise un unique === TIERS 1 === que si la leçon entière ne contient réellement qu'une seule phrase ou une seule idée indivisible.
+- Conserve la numérotation continue des points dans toute la leçon et place les marqueurs sur leur propre ligne :
   === TIERS 1 ===
   (points de la fraction 1)
-  [si nécessaire] === TIERS 2 ===
+  === TIERS 2 ===
   (points de la fraction 2)
   [si nécessaire] === TIERS 3 ===
   (points de la fraction 3)
@@ -6726,14 +6727,14 @@ RÈGLES STRICTES POUR LE TEXTE À TROUS ET LES INDICES PLACEHOLDERS :
 FORMAT IMPÉRATIF — PARTIE 2 : NIVEAU FACILE — QCM
 Après la fiche, écrire exactement :
 NIVEAU FACILE — QCM
-Créer un bloc par leçon et par fraction RÉELLEMENT PRÉSENTE, en suivant exactement TON découpage de la partie 1 :
+Créer un bloc par leçon et par fraction RÉELLEMENT PRÉSENTE, miroir exact du découpage de la partie 1 :
 LEÇON 1 — TIERS 1
 [si présent] LEÇON 1 — TIERS 2
 [si présent] LEÇON 1 — TIERS 3
 LEÇON 2 — TIERS 1
 ...
 RÈGLES STRICTES DU NIVEAU FACILE
-- Adapte le nombre de questions aux notions fondamentales de chaque fraction, sans quota mécanique, afin que l'ensemble des blocs couvre toute la leçon.
+- Chaque fraction comporte 1 à 2 questions ciblées sur ses notions fondamentales, afin que l'ensemble des blocs couvre toute la leçon.
 - Ces questions portent UNIQUEMENT sur L'ESSENTIEL du tiers (notions fondamentales en rouge, grandes idées à retenir impérativement). INTERDICTION de poser des questions pièges ou portant sur des détails secondaires.
 - Côté élève, une seule question est affichée à la fois : chaque question doit donc être 100 % autonome et compréhensible seule.
 - Numéroter les questions :
@@ -6761,7 +6762,7 @@ d)
 FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
 Après le dernier QCM, écrire exactement :
 NIVEAU MOYEN — TEXTE À TROUS
-Créer un bloc par leçon puis par fraction RÉELLEMENT PRÉSENTE, en suivant exactement TON découpage de la partie 1 :
+Créer un bloc par leçon puis par fraction RÉELLEMENT PRÉSENTE, miroir exact du découpage de la partie 1 :
 LEÇON 1 — TIERS 1
 [si présent] LEÇON 1 — TIERS 2
 [si présent] LEÇON 1 — TIERS 3
@@ -6779,7 +6780,8 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Chaque slide « Leçon n » de la trace écrite correspond à une et une seule grande partie, dans le même ordre.
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
 - Chaque mot ou expression en gras dans la fiche de cours comporte obligatoirement son indice placeholder sous la forme **Réponse_Indice** (ex: **1789_Date**, **Athènes_Cité**).
-- Chaque leçon est découpée par tes soins en 3 tiers équilibrés en longueur/densité grâce aux marqueurs explicites === TIERS 1 ===, === TIERS 2 === et === TIERS 3 ===.
+- Chaque leçon d'au moins 2 points est fractionnée en 2 ou 3 blocs grâce aux marqueurs explicites === TIERS 1 ===, === TIERS 2 === et, si nécessaire, === TIERS 3 === ; TIERS 1 seul est réservé à une unique phrase ou idée indivisible.
+- Chaque fraction de la fiche possède son correspondant exact dans le NIVEAU FACILE et le NIVEAU MOYEN, et aucun bloc correspondant ne manque.
 - L'essentiel (notions fondamentales en gras rouge) est clairement distingué du secondaire (approfondissements en gras noir).
 - Dans le niveau facile, chaque question est simple, autonome, porte uniquement sur l'essentiel, et ses 4 choix sont strictement de la même catégorie (ex: 4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu) ; seule la bonne réponse est en gras brut, sans indice placeholder.
 - Dans le niveau moyen, chaque trou dispose exactement de 4 choix cohérents et grammaticalement compatibles sous la forme « CHOIX : ... | ... | ... | ... ».
