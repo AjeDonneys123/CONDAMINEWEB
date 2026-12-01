@@ -911,6 +911,7 @@ const escapeGeneralSheetHtml = (value = '') => String(value || '')
 const formatGeneratedSheetBlock = (text = '', innerHtml = '', numberedIdeasPlain = false) => {
     const line = String(text || '').replace(/\u00a0/g, ' ').trim();
     const romanHeading = /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)\.\s+.+/i.test(line);
+    const subpartHeading = /^[A-Z][.)]\s+.+/.test(line);
     const mainHeading = /^\d{1,2}\s*-\s+.+/.test(line);
     let content = String(innerHtml || '').trim() || escapeGeneralSheetHtml(line);
 
@@ -947,6 +948,8 @@ const formatGeneratedSheetBlock = (text = '', innerHtml = '', numberedIdeasPlain
         ? numberedIdeasPlain
             ? 'color:#16a34a;font-weight:700'
             : 'color:#dc2626;font-weight:700'
+        : subpartHeading && !numberedIdeasPlain
+            ? 'color:#111827;font-weight:800'
         : mainHeading && !numberedIdeasPlain
             ? 'color:#16a34a;font-weight:700'
             : '';
@@ -1087,7 +1090,8 @@ const normalizeGeneralSheetLessonBlocks = (sourceBlocks = []) => {
             const text = block.text;
             const romanHeading = /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+).+/i.test(text);
             const mainIdea = /^\d{1,2}\s*[-.)]\s*.+/.test(text);
-            const explicitSubIdea = /^[a-z]\)\s*.+/i.test(text);
+            const structuredSubpart = /^[A-Z][.)]\s+.+/.test(text);
+            const explicitSubIdea = /^[a-z]\)\s*.+/.test(text);
             const alreadyDashed = /^[-–—•▪◦]\s*.+/.test(text);
 
             if (romanHeading) {
@@ -1096,6 +1100,10 @@ const normalizeGeneralSheetLessonBlocks = (sourceBlocks = []) => {
             }
             if (mainIdea) {
                 automaticSubIdeas = /:\s*$/.test(text);
+                return block;
+            }
+            if (structuredSubpart) {
+                automaticSubIdeas = false;
                 return block;
             }
             if (explicitSubIdea) {
@@ -1681,8 +1689,17 @@ const splitSheetIntoThirds = (sheetStep = null) => {
 
     // Priorité 2 (anciennes fiches sans marqueur IA) : découpage équilibré selon la longueur réelle des points
     const hasNumberedPoints = bodyBlocks.some((b) => /^\d{1,2}\s*[-.)]\s+/.test(String(b.text || '').trim()));
+    const hasStructuredSubparts = bodyBlocks.some((b) => /^[A-Z][.)]\s+.+/.test(String(b.text || '').trim()));
     const pointGroups = [];
-    if (hasNumberedPoints) {
+    if (hasStructuredSubparts) {
+        // En 3e/2de, une sous-partie forme une unité argumentative : son titre
+        // et ses points ne doivent jamais être séparés entre deux écrans.
+        bodyBlocks.forEach((block) => {
+            const startsSubpart = /^[A-Z][.)]\s+.+/.test(String(block.text || '').trim());
+            if (startsSubpart || pointGroups.length === 0) pointGroups.push([block]);
+            else pointGroups[pointGroups.length - 1].push(block);
+        });
+    } else if (hasNumberedPoints) {
         bodyBlocks.forEach((block) => {
             const isStart = /^\d{1,2}\s*[-.)]\s+/.test(String(block.text || '').trim());
             if (isStart || pointGroups.length === 0) {
@@ -1701,7 +1718,7 @@ const splitSheetIntoThirds = (sheetStep = null) => {
     const groupedThirds = splitGroupsBalancedByLength(pointGroups, tierCount);
     let pointOffset = 1;
     return groupedThirds.map((groupList, idx) => {
-        const countInTier = Math.max(1, groupList.length);
+        const countInTier = Math.max(1, groupList.flat().filter((block) => /^\d{1,2}\s*[-.)]\s+/.test(String(block?.text || '').trim())).length || groupList.length);
         const startPt = pointOffset;
         const endPt = pointOffset + countInTier - 1;
         pointOffset += countInTier;
@@ -6695,6 +6712,8 @@ Avant de générer, vérifie que chaque phrase informative vient de la SOURCE 1 
         const chapterTitle = String(selectedChapter?.title || 'CHAPITRE NON SÉLECTIONNÉ').trim();
         const chapterSubject = String(selectedChapter?.section || formData.subject || targetSection || '').trim();
         const isFifthOrSixthGrade = usesPlainNumberedIdeas;
+        const normalizedPromptLevel = normalizeLearningLevel(targetLevel || formData?.chapterLevel || '');
+        const isThirdOrSecondGrade = normalizedPromptLevel === '3' || normalizedPromptLevel === '2';
         const selectedCourse = generalSheetCourses.find((course) => String(course?._id || '') === String(formData.generalSheetCourseId || ''));
         const courseTitle = String(selectedCourse?.title || formData.generalSheetCourseTitle || '').trim();
         const courseDescription = String(selectedCourse?.description || formData.generalSheetCourseDescription || '').trim();
@@ -6747,6 +6766,7 @@ POSTURE PROFESSIONNELLE ET CONNAISSANCES EXIGIBLES
 RÈGLE DE FRACTIONNEMENT OBLIGATOIRE — BLOCS D'APPRENTISSAGE
 - Regroupe les informations atomiques en BLOCS D'APPRENTISSAGE courts et cohérents, placés directement sous le titre de la leçon.
 - Chaque bloc contient normalement 3 à 5 informations atomiques à retenir. Si la leçon en contient davantage, crée le bloc suivant ; ne tasse jamais une liste importante dans une seule information.
+- Pour la 3e et la 2de, la règle des sous-parties ci-dessous est prioritaire : un bloc suit les frontières des sous-parties, même s'il contient exceptionnellement seulement 2 informations ou plus de 5.
 - N'utilise un bloc unique que si la leçon entière contient moins de 4 informations atomiques. Utilise au maximum 3 blocs par leçon.
 - Conserve la numérotation continue des points dans toute la leçon et place les marqueurs sur leur propre ligne :
   === BLOC D'APPRENTISSAGE 1 ===
@@ -6787,7 +6807,44 @@ Il est interdit de placer deux éléments sur une même ligne.
 Les chiffres romains correspondent aux titres des leçons.
 Tous les contenus à apprendre sont des points importants numérotés « 1- », « 2- », « 3- ».
 Ne crée aucun niveau intermédiaire entre le titre de leçon et les points importants.
-Une fiche de 5e ou 6e doit être courte, lisible et facile à apprendre.` : `Hiérarchie de référence :
+Une fiche de 5e ou 6e doit être courte, lisible et facile à apprendre.` : isThirdOrSecondGrade ? `RÈGLE SPÉCIALE 3e/2de — RAISONNEMENT PÉDAGOGIQUE ET PLAN ARGUMENTATIF
+- Agis comme un professeur d'histoire-géographie expérimenté qui prépare ses élèves au paragraphe argumenté et à la RQP. Avant de rédiger chaque leçon, comprends son problème historique ou géographique, les connaissances exigibles et le raisonnement que l'élève devra être capable de reconstruire.
+- Décide toi-même si des SOUS-PARTIES sont pédagogiquement utiles. Crée-les lorsqu'elles permettent de distinguer de vrais axes de raisonnement (par exemple contexte et rupture, causes et déroulement, acteurs et mécanismes, conséquences et limites), pas pour satisfaire un nombre arbitraire.
+- Une leçon dense de 3e/2de a normalement besoin de sous-parties pour devenir un plan réutilisable ; une leçon très courte ou fondée sur une seule idée peut rester sans découpage intermédiaire. Ne crée jamais une sous-partie vide, artificielle ou réduite à un détail.
+- Déduis les sous-parties du sens du cours et des objectifs du programme. N'invente aucune connaissance absente des sources : tu structures les informations présentes et tu fais apparaître leur logique.
+- Lorsqu'elles sont utiles, leurs titres doivent être courts, précis et formulés comme des axes de démonstration, jamais comme « Divers », « Informations » ou « À retenir ».
+- Utilise alors la hiérarchie suivante :
+  I. Titre de la leçon
+  A) Première sous-partie argumentative
+  1- Information ou argument
+  2- Information, preuve ou exemple
+  B) Deuxième sous-partie argumentative
+  3- Information ou argument
+  4- Information, preuve ou exemple
+- La numérotation des informations reste continue dans toute la leçon. A), B), C)… sont réservés aux véritables titres de sous-parties et ne servent jamais à numéroter de simples exemples.
+- Chaque sous-partie développe un axe intelligible et associe, lorsque la source le permet, une idée principale à des faits précis servant de preuves ou d'exemples.
+
+COHÉRENCE ENTRE SOUS-PARTIES ET BLOCS D'APPRENTISSAGE
+- Une sous-partie est une unité indivisible : ne place jamais le marqueur d'un nouveau BLOC D'APPRENTISSAGE au milieu d'une sous-partie.
+- Place les marqueurs === BLOC D'APPRENTISSAGE n === aux ruptures logiques que tu as identifiées, de préférence avant un titre de sous-partie lorsqu'il existe.
+- Un bloc contient une ou plusieurs sous-parties complètes, dans leur ordre. Choisis le nombre de blocs selon la densité réelle et la charge de mémorisation, avec 3 blocs maximum ; ne fais jamais coïncider artificiellement « une sous-partie = un bloc » si le sens ou la longueur ne le justifie pas.
+- Les blocs FACILE et MOYEN doivent reprendre exactement les mêmes frontières et interroger les connaissances de chaque sous-partie correspondante.
+
+Exemple impératif :
+I. Les sociétés face à la guerre totale
+=== BLOC D'APPRENTISSAGE 1 ===
+A) La mobilisation des soldats et des sociétés
+1- Les États mobilisent **[[des millions de soldats|Combattants]]**.
+2- L'économie est organisée pour soutenir **[[l'effort de guerre|Mobilisation économique]]**.
+=== BLOC D'APPRENTISSAGE 2 ===
+B) Des violences de masse contre les combattants et les civils
+3- Les soldats subissent une violence extrême dans les **[[tranchées|Lieu de combat]]**.
+4- Les civils sont également victimes de **[[violences de masse|Notion historique]]**.
+
+RÈGLES DE FORME
+Après chaque titre de sous-partie et chaque point, insère immédiatement un retour à la ligne.
+Les titres A), B), C)… restent en noir et en gras ; les points restent en noir, avec seulement les connaissances exigibles en gras borné.
+Vérifie qu'en lisant uniquement I puis A/B/C, l'élève obtient déjà un plan cohérent de réponse argumentée.` : `Hiérarchie de référence :
 
 I. Titre de la grande partie
 1- En **[[1789|Date]]**, la prise de la Bastille marque le début de la Révolution.
@@ -6880,6 +6937,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
 - Chaque mot ou expression en gras dans la fiche comporte obligatoirement son indice sous la forme **[[Réponse attendue|Indice court]]** (ex. **[[1789|Date]]**, **[[Athènes|Cité]]**).
 - Chaque leçon est organisée en blocs de 3 à 5 informations atomiques grâce aux marqueurs explicites === BLOC D'APPRENTISSAGE 1 ===, === BLOC D'APPRENTISSAGE 2 === et, si nécessaire, === BLOC D'APPRENTISSAGE 3 ===.
+- En 3e/2de, les sous-parties utiles ont été décidées à partir du sens de la leçon et des objectifs du programme, sans nombre imposé ni découpage artificiel ; lorsqu'elles existent, elles forment un plan argumentatif cohérent, aucun bloc d'apprentissage ne les coupe et les exercices respectent les mêmes frontières.
 - Toute liste importante est décomposée et chacun de ses éléments apparaît comme réponse attendue dans les exercices.
 - Chaque information mise en gras dans la fiche est interrogée au moins une fois dans le niveau FACILE ou MOYEN ; aucune connaissance exigible ne reste seulement décorative dans le texte.
 - Chaque fraction de la fiche possède son correspondant exact dans le NIVEAU FACILE et le NIVEAU MOYEN, et aucun bloc correspondant ne manque.
