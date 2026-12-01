@@ -306,6 +306,7 @@ const toSunoEmbedUrl = (rawUrl = '') => {
 };
 
 const isAudioLearningMedia = (media = {}) => {
+    if (String(media?.mediaRole || '').toLowerCase() === 'reading') return false;
     const type = String(media?.type || media?.mimeType || '').toLowerCase();
     const url = String(media?.url || media?.videoUrl || '').trim();
     const text = `${url} ${String(media?.name || media?.title || '')}`.toLowerCase();
@@ -845,15 +846,18 @@ const sanitizeSteps = (steps = []) => {
                         .map((media) => {
                             const startSec = Math.max(0, Number(media?.startSec || 0));
                             const endRaw = Math.max(0, Number(media?.endSec || 0));
+                            const rawRole = String(media?.mediaRole || '').trim().toLowerCase();
+                            const mediaRole = ['video', 'song', 'reading'].includes(rawRole) ? rawRole : '';
                             return {
                                 id: String(media?.id || '').trim().slice(0, 80),
                                 url: String(media?.url || '').trim(),
                                 name: String(media?.name || '').trim().slice(0, 180),
                                 type: String(media?.type || '').trim().slice(0, 120),
+                                ...(mediaRole ? { mediaRole } : {}),
                                 startSec,
                                 endSec: endRaw > startSec ? endRaw : 0
                             };
-                        }).filter((media) => media.url).slice(0, 12),
+                        }).filter((media) => media.url).slice(0, 18),
                     questionCount: Math.max(1, Math.min(20, Number(step?.questionCount || 3))),
                     minReadSeconds: Math.max(5, Math.min(600, Number(step?.minReadSeconds || 20)))
                 };
@@ -864,9 +868,27 @@ const sanitizeSteps = (steps = []) => {
                 const endSec = endRaw > startSec ? endRaw : 0;
                 const videoTranscript = String(step?.videoTranscript || '').slice(0, 25000);
                 const videoZoneRanges = sanitizeRanges(step?.videoZoneRanges);
+                const sanitizeLessonAuxMedia = (rawMedia, role) => {
+                    if (!rawMedia || typeof rawMedia !== 'object') return null;
+                    const url = String(rawMedia.url || '').trim();
+                    if (!url) return null;
+                    const sSec = Math.max(0, Number(rawMedia.startSec || 0));
+                    const eRaw = Math.max(0, Number(rawMedia.endSec || 0));
+                    return {
+                        id: String(rawMedia.id || '').trim().slice(0, 80),
+                        url,
+                        name: String(rawMedia.name || '').trim().slice(0, 180),
+                        type: String(rawMedia.type || '').trim().slice(0, 120),
+                        mediaRole: role,
+                        startSec: sSec,
+                        endSec: eRaw > sSec ? eRaw : 0
+                    };
+                };
                 return {
                     ...base,
                     videoUrl: String(step?.videoUrl || '').trim(),
+                    lessonSongMedia: sanitizeLessonAuxMedia(step?.lessonSongMedia, 'song'),
+                    lessonReadingMedia: sanitizeLessonAuxMedia(step?.lessonReadingMedia, 'reading'),
                     videoSegmentId: String(step?.videoSegmentId || '').trim().slice(0, 120),
                     segmentSourceStepId: String(step?.segmentSourceStepId || '').trim().slice(0, 120),
                     segmentSourceUrl: String(step?.segmentSourceUrl || '').trim(),
@@ -2129,6 +2151,138 @@ router.get('/resolve-suno', async (req, res) => {
         });
     } catch (e) {
         return res.status(500).json({ error: e?.name === 'AbortError' ? 'Suno met trop de temps à répondre.' : (e.message || 'Erreur résolution Suno') });
+    }
+});
+
+// Liste toutes les chansons enregistrées dans les superfiches (Suno + MP3),
+// en mettant en tête celles associées à la présentation / au cours courant.
+router.get('/songs', async (req, res) => {
+    try {
+        const courseId = String(req.query?.courseId || '').trim();
+        const rawPresId = String(req.query?.presentationId || '').trim();
+        const className = String(req.query?.className || '').trim();
+
+        const normalizeKey = (value = '') => String(value || '')
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const levelOf = (value = '') => {
+            const m = normalizeKey(value).match(/^(6|5|4|3|2|1)/);
+            return m ? m[1] : '';
+        };
+
+        const targetClassKey = normalizeKey(className);
+        const targetLevel = levelOf(className);
+
+        let targetCourse = null;
+        if (courseId && mongoose.Types.ObjectId.isValid(courseId)) {
+            targetCourse = await Course.findById(courseId)
+                .select('_id title sourceCourseId presentationId slidesUrl')
+                .lean()
+                .catch(() => null);
+        }
+        const presIds = new Set(
+            [
+                rawPresId,
+                extractPresentationId(rawPresId),
+                String(targetCourse?.presentationId || '').trim(),
+                extractPresentationId(targetCourse?.slidesUrl || '')
+            ].filter(Boolean)
+        );
+        const courseIds = new Set(
+            [
+                courseId,
+                String(targetCourse?._id || '').trim(),
+                String(targetCourse?.sourceCourseId || '').trim()
+            ].filter(Boolean)
+        );
+
+        const modules = await LearningModule.find({})
+            .select('_id title generalSheetCourseId generalSheetCourseTitle presentationUrl presentationSourceUrl targetClassrooms steps.id steps.type steps.title steps.isGeneralSheetMaster steps.sheetMediaUrl steps.sheetMediaName steps.sheetMediaType steps.sheetMediaStartSec steps.sheetMediaEndSec steps.sheetMediaItems steps.lessonSongMedia updatedAt createdAt')
+            .sort({ updatedAt: -1, createdAt: -1 })
+            .lean();
+
+        const collected = [];
+        const seenUrls = new Set();
+
+        (Array.isArray(modules) ? modules : []).forEach((mod) => {
+            const modCourseId = String(mod?.generalSheetCourseId || '').trim();
+            const modPresIds = [
+                extractPresentationId(mod?.presentationUrl || ''),
+                extractPresentationId(mod?.presentationSourceUrl || '')
+            ].filter(Boolean);
+            const isCurrentPresentation = Boolean(
+                (modCourseId && courseIds.has(modCourseId))
+                || modPresIds.some((pid) => presIds.has(pid))
+            );
+            const modTargets = Array.isArray(mod?.targetClassrooms) ? mod.targetClassrooms : [];
+            const matchesClass = !targetClassKey
+                || modTargets.length === 0
+                || modTargets.some((t) => {
+                    const tk = normalizeKey(t);
+                    return tk === targetClassKey || (targetLevel && levelOf(t) === targetLevel);
+                });
+
+            const steps = Array.isArray(mod?.steps) ? mod.steps : [];
+            // Prioriser la superfiche générale (master) puis les autres fiches
+            const orderedSteps = [...steps].sort((a, b) => (b?.isGeneralSheetMaster ? 1 : 0) - (a?.isGeneralSheetMaster ? 1 : 0));
+            const rawMedia = [];
+            orderedSteps.forEach((step, sIdx) => {
+                if (step?.type === 'video' && step?.lessonSongMedia?.url) {
+                    rawMedia.push({ ...step.lessonSongMedia, id: step.lessonSongMedia.id || `${mod._id}_${sIdx}_lesson_song` });
+                }
+                if (step?.type !== 'sheet') return;
+                if (Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length > 0) {
+                    step.sheetMediaItems.forEach((item, mIdx) => {
+                        rawMedia.push({ ...item, id: item?.id || `${mod._id}_${sIdx}_${mIdx}` });
+                    });
+                }
+                if (String(step.sheetMediaUrl || '').trim()) {
+                    rawMedia.push({
+                        id: `${mod._id}_${sIdx}_legacy`,
+                        url: step.sheetMediaUrl,
+                        name: step.sheetMediaName,
+                        type: step.sheetMediaType,
+                        startSec: step.sheetMediaStartSec,
+                        endSec: step.sheetMediaEndSec
+                    });
+                }
+            });
+
+            rawMedia.forEach((media, idx) => {
+                if (!isAudioLearningMedia(media)) return;
+                const rawUrl = String(media.url || '').trim();
+                const sunoEmbed = toSunoEmbedUrl(rawUrl);
+                const dedupeKey = (sunoEmbed || rawUrl).toLowerCase();
+                if (!dedupeKey || seenUrls.has(dedupeKey)) return;
+                seenUrls.add(dedupeKey);
+                const songIdMatch = sunoEmbed ? sunoEmbed.match(SUNO_UUID_RE) : null;
+                const songUrl = songIdMatch ? `https://suno.com/song/${songIdMatch[0].toLowerCase()}` : '';
+                collected.push({
+                    id: String(media.id || `song_${mod._id}_${idx}`),
+                    name: String(media.name || (sunoEmbed ? `Chanson · ${mod.title || 'Superfiche'}` : 'Chanson')).trim(),
+                    moduleTitle: String(mod.title || 'Superfiche').trim(),
+                    url: sunoEmbed || rawUrl,
+                    embedUrl: sunoEmbed,
+                    songUrl,
+                    isSuno: Boolean(sunoEmbed),
+                    isCurrentPresentation,
+                    matchesClass,
+                    startSec: Math.max(0, Number(media.startSec || 0)),
+                    endSec: Math.max(0, Number(media.endSec || 0))
+                });
+            });
+        });
+
+        collected.sort((a, b) => {
+            if (a.isCurrentPresentation !== b.isCurrentPresentation) return a.isCurrentPresentation ? -1 : 1;
+            if (a.matchesClass !== b.matchesClass) return a.matchesClass ? -1 : 1;
+            if (a.isSuno !== b.isSuno) return a.isSuno ? -1 : 1;
+            return String(a.moduleTitle || '').localeCompare(String(b.moduleTitle || ''), 'fr', { numeric: true, sensitivity: 'base' });
+        });
+
+        return res.json({ ok: true, count: collected.length, songs: collected });
+    } catch (e) {
+        return res.status(500).json({ error: e.message || 'Erreur chargement des chansons' });
     }
 });
 

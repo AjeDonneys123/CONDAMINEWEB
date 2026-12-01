@@ -2045,6 +2045,10 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const [extractingSheetText, setExtractingSheetText] = useState(false);
     const [savingSheetText, setSavingSheetText] = useState(false);
     const [uploadingSheetMedia, setUploadingSheetMedia] = useState(false);
+    const [draggedBlockMedia, setDraggedBlockMedia] = useState(null); // { role: 'video'|'song'|'reading', index: number }
+    const [dragOverBlockMedia, setDragOverBlockMedia] = useState(null);
+    const [lessonSongSunoInput, setLessonSongSunoInput] = useState('');
+    const [blockSongSunoInputs, setBlockSongSunoInputs] = useState({});
     const [annotColor, setAnnotColor] = useState('orange');
     const [annotLabel, setAnnotLabel] = useState('');
     const [annotDraft, setAnnotDraft] = useState(null);
@@ -3289,6 +3293,234 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         setSelectedSegmentTranscript('');
         refreshKnownSegments(fingerprint, step.id);
     };
+
+    const uploadLearningVideoFile = async (file) => {
+        if (!file || !String(file.type || '').startsWith('video/')) throw new Error('Choisis un fichier vidéo.');
+        const data = new FormData();
+        data.append('file', file);
+        const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
+        const result = await response.json();
+        if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+        return { id: uid(), url: result.url, name: result.name || file.name, type: result.mimeType || file.type || 'video/mp4', startSec: 0, endSec: 0 };
+    };
+
+    const handleLessonVideoUpload = async (event) => {
+        const file = event?.target?.files?.[0] || event?.dataTransfer?.files?.[0];
+        if (!file || step?.type !== 'video') return;
+        setUploadingSheetMedia(true);
+        try {
+            const media = await uploadLearningVideoFile(file);
+            updateStep(activeStep, { videoUrl: media.url, videoSourceName: media.name, startSec: 0, endSec: 0 });
+        } catch (error) {
+            alert(error.message || 'Import impossible.');
+        } finally {
+            setUploadingSheetMedia(false);
+            if (event?.target) event.target.value = '';
+        }
+    };
+
+    const handleBlockVideosUpload = async (event, targetSheetIndex = null) => {
+        const files = Array.from(event?.target?.files || event?.dataTransfer?.files || []).filter((file) => String(file.type || '').startsWith('video/'));
+        if (!files.length || step?.type !== 'video') return;
+        const blockIndexes = (formData.steps || []).map((candidate, index) => ({ candidate, index }))
+            .filter(({ candidate }) => candidate?.type === 'sheet' && String(candidate.sectionId || '') === String(step.sectionId || '') && !candidate.isGeneralSheetMaster)
+            .map(({ index }) => index);
+        const startAt = targetSheetIndex === null ? 0 : Math.max(0, blockIndexes.indexOf(targetSheetIndex));
+        setUploadingSheetMedia(true);
+        try {
+            const uploaded = [];
+            for (const file of files.slice(0, Math.max(0, blockIndexes.length - startAt))) uploaded.push(await uploadLearningVideoFile(file));
+            setFormData((previous) => ({
+                ...previous,
+                steps: (previous.steps || []).map((candidate, index) => {
+                    const position = blockIndexes.indexOf(index) - startAt;
+                    if (position < 0 || position >= uploaded.length || candidate?.type !== 'sheet') return candidate;
+                    const items = Array.isArray(candidate.sheetMediaItems) ? candidate.sheetMediaItems : [];
+                    const withoutVideo = items.filter((item) => !String(item?.type || '').startsWith('video/') && !/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(String(item?.url || '')));
+                    return { ...candidate, sheetMediaItems: [...withoutVideo, uploaded[position]] };
+                })
+            }));
+            if (files.length > uploaded.length) alert(`${files.length - uploaded.length} vidéo(s) ignorée(s) : il n’y a plus de bloc disponible.`);
+        } catch (error) {
+            alert(error.message || 'Import impossible.');
+        } finally {
+            setUploadingSheetMedia(false);
+            if (event?.target) event.target.value = '';
+        }
+    };
+
+    const isSheetVideoMedia = (item) => String(item?.mediaRole || '').toLowerCase() === 'video'
+        || String(item?.type || '').startsWith('video/')
+        || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(String(item?.url || ''));
+    const isSheetReadingMedia = (item) => String(item?.mediaRole || '').toLowerCase() === 'reading';
+    const isSheetSongMedia = (item) => !isSheetVideoMedia(item)
+        && !isSheetReadingMedia(item)
+        && (String(item?.mediaRole || '').toLowerCase() === 'song'
+            || isSunoEmbedMedia(item)
+            || String(item?.type || '').startsWith('audio/')
+            || /\.(mp3|wav|m4a|aac|ogg|oga|flac)(\?|#|$)/i.test(String(item?.url || '')));
+    const mediaMatcherForRole = (role) => (role === 'reading' ? isSheetReadingMedia : (role === 'song' ? isSheetSongMedia : isSheetVideoMedia));
+
+    const uploadLearningAudioFile = async (file, mediaRole = 'song') => {
+        const mime = String(file?.type || '');
+        const fileName = String(file?.name || '');
+        if (!file || (!mime.startsWith('audio/') && !/\.(mp3|wav|m4a|aac|ogg|oga|flac)$/i.test(fileName))) {
+            throw new Error('Choisis un fichier audio (MP3, M4A, WAV…).');
+        }
+        const data = new FormData();
+        data.append('file', file);
+        const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
+        const result = await response.json();
+        if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+        return {
+            id: uid(),
+            url: result.url,
+            name: result.name || fileName,
+            type: result.mimeType || mime || 'audio/mpeg',
+            mediaRole,
+            startSec: 0,
+            endSec: 0
+        };
+    };
+
+    const getSectionBlockIndexes = () => (formData.steps || [])
+        .map((candidate, index) => ({ candidate, index }))
+        .filter(({ candidate }) => candidate?.type === 'sheet' && String(candidate.sectionId || '') === String(step?.sectionId || '') && !candidate.isGeneralSheetMaster)
+        .map(({ index }) => index);
+
+    const handleLessonSongUpload = async (event) => {
+        const file = event?.target?.files?.[0] || event?.dataTransfer?.files?.[0];
+        if (!file || step?.type !== 'video') return;
+        setUploadingSheetMedia(true);
+        try {
+            const media = await uploadLearningAudioFile(file, 'song');
+            updateStep(activeStep, { lessonSongMedia: media });
+        } catch (error) {
+            alert(error.message || 'Import de la chanson impossible.');
+        } finally {
+            setUploadingSheetMedia(false);
+            if (event?.target) event.target.value = '';
+        }
+    };
+
+    const handleLessonSongSuno = async () => {
+        if (step?.type !== 'video') return;
+        setResolvingSunoMedia(true);
+        try {
+            const sunoMedia = await resolveSunoMediaInput(lessonSongSunoInput);
+            updateStep(activeStep, { lessonSongMedia: { id: uid(), ...sunoMedia, mediaRole: 'song' } });
+            setLessonSongSunoInput('');
+        } catch (error) {
+            alert(error.message || 'Lien Suno invalide.');
+        } finally {
+            setResolvingSunoMedia(false);
+        }
+    };
+
+    const handleBlockAudiosUpload = async (event, mediaRole = 'song', targetSheetIndex = null) => {
+        const files = Array.from(event?.target?.files || event?.dataTransfer?.files || [])
+            .filter((file) => String(file?.type || '').startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|oga|flac)$/i.test(String(file?.name || '')));
+        if (!files.length || step?.type !== 'video') return;
+        const blockIndexes = getSectionBlockIndexes();
+        const startAt = targetSheetIndex === null ? 0 : Math.max(0, blockIndexes.indexOf(targetSheetIndex));
+        const matcher = mediaMatcherForRole(mediaRole);
+        setUploadingSheetMedia(true);
+        try {
+            const uploaded = [];
+            for (const file of files.slice(0, Math.max(0, blockIndexes.length - startAt))) {
+                uploaded.push(await uploadLearningAudioFile(file, mediaRole));
+            }
+            setFormData((previous) => ({
+                ...previous,
+                steps: (previous.steps || []).map((candidate, index) => {
+                    const position = blockIndexes.indexOf(index) - startAt;
+                    if (position < 0 || position >= uploaded.length || candidate?.type !== 'sheet') return candidate;
+                    const items = Array.isArray(candidate.sheetMediaItems) ? candidate.sheetMediaItems : [];
+                    const withoutRole = items.filter((item) => !matcher(item));
+                    return { ...candidate, sheetMediaItems: [...withoutRole, uploaded[position]] };
+                })
+            }));
+            if (files.length > uploaded.length) {
+                alert(`${files.length - uploaded.length} fichier(s) ignoré(s) : il n’y a plus de bloc disponible.`);
+            }
+        } catch (error) {
+            alert(error.message || 'Import impossible.');
+        } finally {
+            setUploadingSheetMedia(false);
+            if (event?.target) event.target.value = '';
+        }
+    };
+
+    const handleBlockSongSuno = async (targetSheetIndex) => {
+        const rawInput = String(blockSongSunoInputs[targetSheetIndex] || '').trim();
+        if (!rawInput) return;
+        setResolvingSunoMedia(true);
+        try {
+            const sunoMedia = await resolveSunoMediaInput(rawInput);
+            const media = { id: uid(), ...sunoMedia, mediaRole: 'song' };
+            setFormData((previous) => ({
+                ...previous,
+                steps: (previous.steps || []).map((candidate, index) => {
+                    if (index !== targetSheetIndex || candidate?.type !== 'sheet') return candidate;
+                    const items = Array.isArray(candidate.sheetMediaItems) ? candidate.sheetMediaItems : [];
+                    const withoutSong = items.filter((item) => !isSheetSongMedia(item));
+                    return { ...candidate, sheetMediaItems: [...withoutSong, media] };
+                })
+            }));
+            setBlockSongSunoInputs((prev) => ({ ...prev, [targetSheetIndex]: '' }));
+        } catch (error) {
+            alert(error.message || 'Lien Suno invalide.');
+        } finally {
+            setResolvingSunoMedia(false);
+        }
+    };
+
+    const handleLessonReadingUpload = async (event) => {
+        const file = event?.target?.files?.[0] || event?.dataTransfer?.files?.[0];
+        if (!file || step?.type !== 'video') return;
+        setUploadingSheetMedia(true);
+        try {
+            const media = await uploadLearningAudioFile(file, 'reading');
+            updateStep(activeStep, { lessonReadingMedia: media });
+        } catch (error) {
+            alert(error.message || 'Import de la lecture impossible.');
+        } finally {
+            setUploadingSheetMedia(false);
+            if (event?.target) event.target.value = '';
+        }
+    };
+
+    const removeSheetBlockMedia = (targetSheetIndex, role = 'video') => {
+        const matcher = mediaMatcherForRole(role);
+        setFormData((previous) => ({
+            ...previous,
+            steps: (previous.steps || []).map((candidate, index) => {
+                if (index !== targetSheetIndex || candidate?.type !== 'sheet') return candidate;
+                const items = Array.isArray(candidate.sheetMediaItems) ? candidate.sheetMediaItems : [];
+                return { ...candidate, sheetMediaItems: items.filter((item) => !matcher(item)) };
+            })
+        }));
+    };
+
+    const swapSheetBlockMedia = (fromIndex, toIndex, role = 'video') => {
+        if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) || fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+        const matcher = mediaMatcherForRole(role);
+        setFormData((previous) => {
+            const steps = [...(previous.steps || [])];
+            if (!steps[fromIndex] || !steps[toIndex]) return previous;
+            const getMedia = (candidate) => (candidate?.sheetMediaItems || []).find(matcher) || null;
+            const setMedia = (candidate, media) => {
+                const others = (candidate?.sheetMediaItems || []).filter((item) => !matcher(item));
+                return { ...candidate, sheetMediaItems: media ? [...others, media] : others };
+            };
+            const fromMedia = getMedia(steps[fromIndex]);
+            const toMedia = getMedia(steps[toIndex]);
+            steps[fromIndex] = setMedia(steps[fromIndex], toMedia);
+            steps[toIndex] = setMedia(steps[toIndex], fromMedia);
+            return { ...previous, steps };
+        });
+    };
+    const swapSheetBlockVideos = (fromIndex, toIndex) => swapSheetBlockMedia(fromIndex, toIndex, 'video');
 
     const cloneLocalSegmentsToOnlineUrl = async (onlineUrl) => {
         const targetUrl = String(onlineUrl || '').trim();
@@ -5756,31 +5988,39 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         if (e?.target) e.target.value = null;
     };
     const handleSheetMediaFile = async (event) => {
-        const file = event?.target?.files?.[0];
-        if (!file || !step || step.type !== 'sheet') return;
-        if (!/^(audio|video)\//.test(String(file.type || ''))) {
+        const files = Array.from(event?.target?.files || event?.dataTransfer?.files || []);
+        if (!files.length || !step || step.type !== 'sheet') return;
+        if (files.some((file) => !/^(audio|video)\//.test(String(file.type || '')))) {
             alert('Choisis un fichier audio ou vidéo.');
             if (event?.target) event.target.value = null;
             return;
         }
         setUploadingSheetMedia(true);
         try {
-            const data = new FormData();
-            data.append('file', file);
-            const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
-            const result = await response.json();
-            if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
-            const existing = Array.isArray(step.sheetMediaItems) ? step.sheetMediaItems : (step.sheetMediaUrl ? [{
-                id: uid(), url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType,
-                startSec: step.sheetMediaStartSec || 0, endSec: step.sheetMediaEndSec || 0
-            }] : []);
-            updateStep(activeStep, {
-                sheetMediaItems: [...existing, {
-                    id: uid(), url: result.url, name: result.name || file.name, type: result.mimeType || file.type, startSec: 0, endSec: 0
-                }],
-                sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
-                sheetMediaInheritedFromGeneral: false
-            });
+            for (const file of files) {
+                const data = new FormData();
+                data.append('file', file);
+                const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
+                const result = await response.json();
+                if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+                const media = { id: uid(), url: result.url, name: result.name || file.name, type: result.mimeType || file.type, startSec: 0, endSec: 0 };
+                setFormData((previous) => ({
+                    ...previous,
+                    steps: (previous.steps || []).map((candidate, index) => {
+                        if (index !== activeStep) return candidate;
+                        const existing = Array.isArray(candidate.sheetMediaItems) ? candidate.sheetMediaItems : (candidate.sheetMediaUrl ? [{
+                            id: uid(), url: candidate.sheetMediaUrl, name: candidate.sheetMediaName, type: candidate.sheetMediaType,
+                            startSec: candidate.sheetMediaStartSec || 0, endSec: candidate.sheetMediaEndSec || 0
+                        }] : []);
+                        return {
+                            ...candidate,
+                            sheetMediaItems: [...existing, media],
+                            sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
+                            sheetMediaInheritedFromGeneral: false
+                        };
+                    })
+                }));
+            }
         } catch (error) {
             alert(`Ajout du média impossible : ${error.message || 'erreur réseau'}`);
         } finally {
@@ -5864,11 +6104,32 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             ? step.sheetMediaItems
             : (step.sheetMediaUrl ? [{ id: uid(), url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType, startSec: step.sheetMediaStartSec || 0, endSec: step.sheetMediaEndSec || 0 }] : []);
         updateStep(activeStep, {
-            sheetMediaItems: [...existing, { id: uid(), url: isEmbed ? embeddedUrl : rawUrl, name: 'Vidéo de la leçon', type: isEmbed ? 'video/embed' : 'video/url', startSec: 0, endSec: 0 }],
+            sheetMediaItems: [...existing, { id: uid(), url: isEmbed ? embeddedUrl : rawUrl, name: 'Vidéo du bloc', type: isEmbed ? 'video/embed' : 'video/url', startSec: 0, endSec: 0 }],
             sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
             sheetMediaInheritedFromGeneral: false
         });
         setStepVideoInput('');
+    };
+    const handleGeneralVideoFile = async (event) => {
+        const file = event?.target?.files?.[0] || event?.dataTransfer?.files?.[0];
+        if (!file) return;
+        if (!String(file.type || '').startsWith('video/')) return alert('Choisis un fichier vidéo.');
+        setUploadingSheetMedia(true);
+        try {
+            const data = new FormData();
+            data.append('file', file);
+            const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
+            const result = await response.json();
+            if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+            setSourcePickerCustomUrl(result.url);
+            setSourcePickerExistingUrl('');
+            setSourcePickerVideoName(result.name || file.name || 'Vidéo générale de la leçon');
+        } catch (error) {
+            alert(`Ajout de la vidéo impossible : ${error.message || 'erreur réseau'}`);
+        } finally {
+            setUploadingSheetMedia(false);
+            if (event?.target) event.target.value = '';
+        }
     };
     const handleAddGeneralSheetSuno = async () => {
         setResolvingSunoMedia(true);
@@ -7767,6 +8028,16 @@ VÉRIFICATION AVANT DE RÉPONDRE
                         />
                         {sourcePickerKind === 'video' && (
                             <>
+                                <label
+                                    className="mt-4 block cursor-pointer rounded-xl border-2 border-dashed border-sky-300 bg-sky-50 p-5 text-center"
+                                    onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                                    onDrop={(event) => { event.preventDefault(); void handleGeneralVideoFile(event); }}
+                                >
+                                    <input type="file" accept="video/*" className="hidden" onChange={handleGeneralVideoFile} />
+                                    <span className="block text-sm font-black text-sky-900">🎬 Glisser-déposer la vidéo générale de la leçon</span>
+                                    <span className="mt-1 block text-xs font-bold text-sky-700">ou cliquer pour l’envoyer sur CondaWeb et l’associer à toute la leçon</span>
+                                    {uploadingSheetMedia && <span className="mt-2 block text-xs font-black text-sky-800">Import en cours…</span>}
+                                </label>
                                 <div className="mt-4 text-[11px] font-black uppercase text-slate-500">
                                     Nom de la vidéo (BDD)
                                 </div>
@@ -8344,10 +8615,14 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 </button>
                                             </div>
                                         </div>
-                                        <div className="mt-4 rounded-xl border-2 border-sky-200 bg-sky-50 p-3">
-                                            <div className="text-sm font-black text-sky-900">🎬 Vidéo associée à cette leçon</div>
-                                            <div className="mt-1 text-xs font-bold text-sky-700">Ajoute un fichier vidéo ou colle un lien YouTube, Vimeo ou une URL vidéo.</div>
-                                            <input ref={sheetVideoInputRef} type="file" accept="video/mp4,video/webm,video/ogg,video/*" className="hidden" onChange={handleSheetMediaFile} />
+                                        <div
+                                            className="mt-4 rounded-xl border-2 border-dashed border-sky-300 bg-sky-50 p-4"
+                                            onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                                            onDrop={(event) => { event.preventDefault(); void handleSheetMediaFile(event); }}
+                                        >
+                                            <div className="text-sm font-black text-sky-900">🎬 Vidéo associée à ce bloc</div>
+                                            <div className="mt-1 text-xs font-bold text-sky-700">Glisse-dépose une ou plusieurs vidéos ici. Elles seront affichées uniquement avec cette sous-fiche.</div>
+                                            <input ref={sheetVideoInputRef} type="file" multiple accept="video/mp4,video/webm,video/ogg,video/*" className="hidden" onChange={handleSheetMediaFile} />
                                             <div className="mt-3 flex flex-wrap items-center gap-2">
                                                 <button type="button" className="v84-res-btn upload !border-sky-700 !bg-sky-600 !text-white" onClick={() => sheetVideoInputRef.current?.click()} disabled={uploadingSheetMedia}>
                                                     {uploadingSheetMedia ? 'Import de la vidéo…' : '🎬 Ajouter une vidéo'}
@@ -8600,6 +8875,642 @@ VÉRIFICATION AVANT DE RÉPONDRE
 
                             {step.type === 'video' && (
                                 <>
+                                    <div className="mt-4 rounded-3xl border-2 border-sky-200 bg-sky-50/70 p-4">
+                                        <div className="text-base font-black text-slate-900">🎬 Vidéos de la leçon</div>
+                                        <div className="mt-1 text-xs font-bold text-slate-600">Une vidéo générale maximum, puis une vidéo par bloc. Les fichiers importés restent lisibles côté élève.</div>
+                                        <div className="mt-4 rounded-2xl border-2 border-dashed border-orange-300 bg-white p-4" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }} onDrop={(event) => { event.preventDefault(); void handleLessonVideoUpload(event); }}>
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <div className="min-w-0 flex-1"><div className="text-sm font-black text-orange-900">1. Vidéo générale de la leçon</div><div className="truncate text-xs font-bold text-slate-600">{step.videoSourceName || step.videoUrl || 'Aucune vidéo'}</div></div>
+                                                <label className="cursor-pointer rounded-xl bg-orange-500 px-4 py-2 text-xs font-black text-white">Importer une vidéo<input type="file" accept="video/*" className="hidden" onChange={handleLessonVideoUpload} /></label>
+                                            </div>
+                                        </div>
+                                        <div
+                                            className="mt-4 rounded-2xl border-2 border-dashed border-violet-300 bg-white p-4"
+                                            onDragOver={(event) => {
+                                                event.preventDefault();
+                                                event.dataTransfer.dropEffect = draggedBlockMedia?.role === 'video' ? 'move' : 'copy';
+                                            }}
+                                            onDrop={(event) => {
+                                                event.preventDefault();
+                                                if (draggedBlockMedia?.role === 'video') {
+                                                    setDraggedBlockMedia(null);
+                                                    setDragOverBlockMedia(null);
+                                                    return;
+                                                }
+                                                void handleBlockVideosUpload(event);
+                                            }}
+                                        >
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-sm font-black text-violet-900">2. Vidéos des blocs</div>
+                                                    <div className="text-xs font-bold text-slate-600">Glisse-dépose un bloc sur un autre pour échanger les vidéos, ou vérifie l’aperçu à droite.</div>
+                                                </div>
+                                                <label className="cursor-pointer rounded-xl bg-violet-600 px-4 py-2 text-xs font-black text-white">Importer des vidéos<input type="file" multiple accept="video/*" className="hidden" onChange={handleBlockVideosUpload} /></label>
+                                            </div>
+                                            <div className="mt-3 space-y-2.5">
+                                                {(() => {
+                                                    const blockEntries = (formData.steps || [])
+                                                        .map((candidate, index) => ({ candidate, index }))
+                                                        .filter(({ candidate }) => candidate?.type === 'sheet' && String(candidate.sectionId || '') === String(step.sectionId || '') && !candidate.isGeneralSheetMaster);
+                                                    return blockEntries.map(({ candidate, index }, blockIndex) => {
+                                                        const video = (candidate.sheetMediaItems || []).find(isSheetVideoMedia);
+                                                        const resolvedVideoSrc = video?.url ? resolveBackendAssetUrl(resolveDriveAssetUrl(video.url)) : '';
+                                                        const isDraggingThis = draggedBlockMedia?.role === 'video' && draggedBlockMedia?.index === index;
+                                                        const isDropTarget = dragOverBlockMedia?.role === 'video' && dragOverBlockMedia?.index === index && draggedBlockMedia?.role === 'video' && draggedBlockMedia?.index !== index;
+                                                        const prevBlockStepIndex = blockIndex > 0 ? blockEntries[blockIndex - 1].index : null;
+                                                        const nextBlockStepIndex = blockIndex < blockEntries.length - 1 ? blockEntries[blockIndex + 1].index : null;
+                                                        return (
+                                                            <div
+                                                                key={candidate.id || index}
+                                                                onDragOver={(event) => {
+                                                                    event.preventDefault();
+                                                                    event.stopPropagation();
+                                                                    const isBlockMove = draggedBlockMedia?.role === 'video'
+                                                                        || Array.from(event.dataTransfer?.types || []).includes('application/x-conda-video-block');
+                                                                    event.dataTransfer.dropEffect = isBlockMove ? 'move' : 'copy';
+                                                                    if (isBlockMove && (dragOverBlockMedia?.role !== 'video' || dragOverBlockMedia?.index !== index)) {
+                                                                        setDragOverBlockMedia({ role: 'video', index });
+                                                                    }
+                                                                }}
+                                                                onDragLeave={(event) => {
+                                                                    if (!event.currentTarget.contains(event.relatedTarget)) {
+                                                                        if (dragOverBlockMedia?.role === 'video' && dragOverBlockMedia?.index === index) setDragOverBlockMedia(null);
+                                                                    }
+                                                                }}
+                                                                onDrop={(event) => {
+                                                                    event.preventDefault();
+                                                                    event.stopPropagation();
+                                                                    const rawSource = event.dataTransfer.getData('application/x-conda-video-block');
+                                                                    const sourceIndex = rawSource !== '' ? Number(rawSource) : (draggedBlockMedia?.role === 'video' ? draggedBlockMedia.index : null);
+                                                                    setDraggedBlockMedia(null);
+                                                                    setDragOverBlockMedia(null);
+                                                                    if (sourceIndex !== null && Number.isInteger(sourceIndex)) {
+                                                                        swapSheetBlockMedia(sourceIndex, index, 'video');
+                                                                    } else if (event.dataTransfer?.files?.length) {
+                                                                        void handleBlockVideosUpload(event, index);
+                                                                    }
+                                                                }}
+                                                                className={`flex flex-col gap-3 rounded-2xl border-2 p-3 transition sm:flex-row sm:items-center ${
+                                                                    isDropTarget
+                                                                        ? 'border-violet-500 bg-violet-50 shadow-md ring-2 ring-violet-300'
+                                                                        : isDraggingThis
+                                                                            ? 'border-violet-400 bg-violet-50/50 opacity-60'
+                                                                            : 'border-slate-200 bg-slate-50'
+                                                                }`}
+                                                            >
+                                                                {/* Partie gauche : poignée drag & drop, infos du bloc et actions */}
+                                                                <div className="min-w-0 flex-1 space-y-2">
+                                                                    <div className="flex items-center justify-between gap-2">
+                                                                        <span className="inline-flex items-center gap-1.5 text-xs font-black text-violet-900">
+                                                                            <span className="text-slate-400">⠿</span>
+                                                                            <span>Bloc {blockIndex + 1}</span>
+                                                                        </span>
+                                                                        <div className="flex items-center gap-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={prevBlockStepIndex === null}
+                                                                                onClick={() => prevBlockStepIndex !== null && swapSheetBlockMedia(index, prevBlockStepIndex, 'video')}
+                                                                                title="Monter la vidéo vers le bloc précédent"
+                                                                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-black text-slate-600 hover:border-violet-300 hover:text-violet-800 disabled:opacity-30"
+                                                                            >
+                                                                                ↑
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={nextBlockStepIndex === null}
+                                                                                onClick={() => nextBlockStepIndex !== null && swapSheetBlockMedia(index, nextBlockStepIndex, 'video')}
+                                                                                title="Descendre la vidéo vers le bloc suivant"
+                                                                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-black text-slate-600 hover:border-violet-300 hover:text-violet-800 disabled:opacity-30"
+                                                                            >
+                                                                                ↓
+                                                                            </button>
+                                                                            <label className="cursor-pointer rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-black text-violet-800 hover:bg-violet-50">
+                                                                                {video ? 'Remplacer' : 'Importer'}
+                                                                                <input type="file" accept="video/*" className="hidden" onChange={(event) => handleBlockVideosUpload(event, index)} />
+                                                                            </label>
+                                                                            {video && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => removeSheetBlockMedia(index, 'video')}
+                                                                                    title="Retirer cette vidéo"
+                                                                                    className="rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-black text-rose-600 hover:bg-rose-50"
+                                                                                >
+                                                                                    ✕
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div
+                                                                        draggable={Boolean(video)}
+                                                                        onDragStart={(event) => {
+                                                                            event.stopPropagation();
+                                                                            event.dataTransfer.effectAllowed = 'copyMove';
+                                                                            event.dataTransfer.setData('application/x-conda-video-block', String(index));
+                                                                            event.dataTransfer.setData('text/plain', String(index));
+                                                                            setDraggedBlockMedia({ role: 'video', index });
+                                                                        }}
+                                                                        onDragEnd={() => {
+                                                                            setDraggedBlockMedia(null);
+                                                                            setDragOverBlockMedia(null);
+                                                                        }}
+                                                                        className={`min-w-0 rounded-xl border px-3 py-2 text-xs font-bold select-none ${
+                                                                            video
+                                                                                ? 'cursor-grab active:cursor-grabbing border-violet-300 bg-violet-100 text-violet-900 hover:bg-violet-200/70'
+                                                                                : 'border-dashed border-slate-300 bg-white text-slate-400'
+                                                                        }`}
+                                                                    >
+                                                                        <div className="truncate">{video?.name || 'Déposer une vidéo ici'}</div>
+                                                                        <div className="truncate text-[10px] opacity-75">{candidate.title || `Fiche ${blockIndex + 1}`}</div>
+                                                                    </div>
+                                                                </div>
+
+                                                                {/* Partie droite : lecteur vidéo pour vérifier que c'est la bonne */}
+                                                                <div className="w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-950 sm:w-[230px]">
+                                                                    {resolvedVideoSrc ? (
+                                                                        <video
+                                                                            key={resolvedVideoSrc}
+                                                                            src={resolvedVideoSrc}
+                                                                            controls
+                                                                            playsInline
+                                                                            preload="metadata"
+                                                                            className="block aspect-video w-full bg-black object-contain"
+                                                                        />
+                                                                    ) : (
+                                                                        <div className="flex aspect-video w-full items-center justify-center bg-slate-100 text-[11px] font-bold text-slate-400">
+                                                                            Aperçu vidéo
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    });
+                                                })()}
+                                            </div>
+                                        </div>
+                                        {uploadingSheetMedia && <div className="mt-3 text-center text-xs font-black text-sky-800">Import des médias en cours…</div>}
+                                    </div>
+
+                                    {/* 🎵 CHANSONS DE LA LEÇON (1. Chanson générale · 2. Chansons des blocs) */}
+                                    <div className="mt-4 rounded-3xl border-2 border-amber-200 bg-amber-50/70 p-4">
+                                        <div className="text-base font-black text-amber-950">🎵 Chansons de la leçon</div>
+                                        <div className="mt-1 text-xs font-bold text-amber-800">Une chanson générale (MP3 ou lien Suno), puis une chanson par bloc. Glisse-dépose pour changer l’ordre.</div>
+
+                                        {/* 1. Chanson générale */}
+                                        <div
+                                            className="mt-4 rounded-2xl border-2 border-dashed border-amber-300 bg-white p-4 space-y-3"
+                                            onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                                            onDrop={(event) => { event.preventDefault(); void handleLessonSongUpload(event); }}
+                                        >
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-sm font-black text-amber-900">1. Chanson générale de la leçon</div>
+                                                    <div className="truncate text-xs font-bold text-slate-600">{step.lessonSongMedia?.name || step.lessonSongMedia?.url || 'Aucune chanson'}</div>
+                                                </div>
+                                                <label className="cursor-pointer rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-black text-white hover:bg-amber-600">
+                                                    Importer un MP3
+                                                    <input type="file" accept=".mp3,audio/*" className="hidden" onChange={handleLessonSongUpload} />
+                                                </label>
+                                                {step.lessonSongMedia?.url && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => updateStep(activeStep, { lessonSongMedia: null })}
+                                                        className="rounded-xl border border-rose-200 bg-white px-2.5 py-2 text-xs font-black text-rose-600 hover:bg-rose-50"
+                                                    >
+                                                        Retirer
+                                                    </button>
+                                                )}
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                                <input
+                                                    type="text"
+                                                    className="min-w-0 flex-1 rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
+                                                    placeholder="Ou colle un lien Suno (https://suno.com/song/...)"
+                                                    value={lessonSongSunoInput}
+                                                    onChange={(e) => setLessonSongSunoInput(e.target.value)}
+                                                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleLessonSongSuno(); } }}
+                                                    disabled={resolvingSunoMedia}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    disabled={resolvingSunoMedia || !lessonSongSunoInput.trim()}
+                                                    onClick={() => void handleLessonSongSuno()}
+                                                    className="shrink-0 rounded-xl bg-slate-900 px-3 py-2 text-xs font-black text-white hover:bg-slate-800 disabled:opacity-40"
+                                                >
+                                                    {resolvingSunoMedia ? '…' : '🎵 Lien Suno'}
+                                                </button>
+                                            </div>
+                                            {step.lessonSongMedia?.url && (() => {
+                                                const sunoEmbed = getSunoEmbedUrl(step.lessonSongMedia);
+                                                const isSuno = isSunoEmbedMedia(step.lessonSongMedia) && Boolean(sunoEmbed);
+                                                return isSuno ? (
+                                                    <iframe
+                                                        key={sunoEmbed}
+                                                        title={step.lessonSongMedia.name || 'Chanson Suno'}
+                                                        src={sunoEmbed}
+                                                        className="block h-[160px] w-full rounded-xl border border-amber-200 bg-slate-950"
+                                                        allow="autoplay; encrypted-media; clipboard-write"
+                                                    />
+                                                ) : (
+                                                    <audio
+                                                        key={step.lessonSongMedia.url}
+                                                        src={resolveBackendAssetUrl(resolveDriveAssetUrl(step.lessonSongMedia.url))}
+                                                        controls
+                                                        className="w-full"
+                                                    />
+                                                );
+                                            })()}
+                                        </div>
+
+                                        {/* 2. Chansons des blocs */}
+                                        <div
+                                            className="mt-4 rounded-2xl border-2 border-dashed border-amber-300 bg-white p-4"
+                                            onDragOver={(event) => {
+                                                event.preventDefault();
+                                                event.dataTransfer.dropEffect = draggedBlockMedia?.role === 'song' ? 'move' : 'copy';
+                                            }}
+                                            onDrop={(event) => {
+                                                event.preventDefault();
+                                                if (draggedBlockMedia?.role === 'song') {
+                                                    setDraggedBlockMedia(null);
+                                                    setDragOverBlockMedia(null);
+                                                    return;
+                                                }
+                                                void handleBlockAudiosUpload(event, 'song');
+                                            }}
+                                        >
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-sm font-black text-amber-900">2. Chansons des blocs</div>
+                                                    <div className="text-xs font-bold text-slate-600">Glisse-dépose un bloc sur un autre pour échanger les chansons, ou écoute l’aperçu à droite.</div>
+                                                </div>
+                                                <label className="cursor-pointer rounded-xl bg-amber-600 px-4 py-2 text-xs font-black text-white hover:bg-amber-700">
+                                                    Importer des MP3
+                                                    <input type="file" multiple accept=".mp3,audio/*" className="hidden" onChange={(e) => handleBlockAudiosUpload(e, 'song')} />
+                                                </label>
+                                            </div>
+                                            <div className="mt-3 space-y-2.5">
+                                                {(() => {
+                                                    const blockEntries = (formData.steps || [])
+                                                        .map((candidate, index) => ({ candidate, index }))
+                                                        .filter(({ candidate }) => candidate?.type === 'sheet' && String(candidate.sectionId || '') === String(step.sectionId || '') && !candidate.isGeneralSheetMaster);
+                                                    return blockEntries.map(({ candidate, index }, blockIndex) => {
+                                                        const song = (candidate.sheetMediaItems || []).find(isSheetSongMedia);
+                                                        const sunoEmbed = song ? getSunoEmbedUrl(song) : '';
+                                                        const isSuno = Boolean(song && isSunoEmbedMedia(song) && sunoEmbed);
+                                                        const resolvedAudioSrc = song?.url && !isSuno ? resolveBackendAssetUrl(resolveDriveAssetUrl(song.url)) : '';
+                                                        const isDraggingThis = draggedBlockMedia?.role === 'song' && draggedBlockMedia?.index === index;
+                                                        const isDropTarget = dragOverBlockMedia?.role === 'song' && dragOverBlockMedia?.index === index && draggedBlockMedia?.role === 'song' && draggedBlockMedia?.index !== index;
+                                                        const prevBlockStepIndex = blockIndex > 0 ? blockEntries[blockIndex - 1].index : null;
+                                                        const nextBlockStepIndex = blockIndex < blockEntries.length - 1 ? blockEntries[blockIndex + 1].index : null;
+                                                        return (
+                                                            <div
+                                                                key={`song_${candidate.id || index}`}
+                                                                onDragOver={(event) => {
+                                                                    event.preventDefault();
+                                                                    event.stopPropagation();
+                                                                    const isBlockMove = draggedBlockMedia?.role === 'song'
+                                                                        || Array.from(event.dataTransfer?.types || []).includes('application/x-conda-song-block');
+                                                                    event.dataTransfer.dropEffect = isBlockMove ? 'move' : 'copy';
+                                                                    if (isBlockMove && (dragOverBlockMedia?.role !== 'song' || dragOverBlockMedia?.index !== index)) {
+                                                                        setDragOverBlockMedia({ role: 'song', index });
+                                                                    }
+                                                                }}
+                                                                onDragLeave={(event) => {
+                                                                    if (!event.currentTarget.contains(event.relatedTarget)) {
+                                                                        if (dragOverBlockMedia?.role === 'song' && dragOverBlockMedia?.index === index) setDragOverBlockMedia(null);
+                                                                    }
+                                                                }}
+                                                                onDrop={(event) => {
+                                                                    event.preventDefault();
+                                                                    event.stopPropagation();
+                                                                    const rawSource = event.dataTransfer.getData('application/x-conda-song-block');
+                                                                    const sourceIndex = rawSource !== '' ? Number(rawSource) : (draggedBlockMedia?.role === 'song' ? draggedBlockMedia.index : null);
+                                                                    setDraggedBlockMedia(null);
+                                                                    setDragOverBlockMedia(null);
+                                                                    if (sourceIndex !== null && Number.isInteger(sourceIndex)) {
+                                                                        swapSheetBlockMedia(sourceIndex, index, 'song');
+                                                                    } else if (event.dataTransfer?.files?.length) {
+                                                                        void handleBlockAudiosUpload(event, 'song', index);
+                                                                    }
+                                                                }}
+                                                                className={`flex flex-col gap-3 rounded-2xl border-2 p-3 transition sm:flex-row sm:items-center ${
+                                                                    isDropTarget
+                                                                        ? 'border-amber-500 bg-amber-50 shadow-md ring-2 ring-amber-300'
+                                                                        : isDraggingThis
+                                                                            ? 'border-amber-400 bg-amber-50/50 opacity-60'
+                                                                            : 'border-slate-200 bg-slate-50'
+                                                                }`}
+                                                            >
+                                                                <div className="min-w-0 flex-1 space-y-2">
+                                                                    <div className="flex items-center justify-between gap-2">
+                                                                        <span className="inline-flex items-center gap-1.5 text-xs font-black text-amber-900">
+                                                                            <span className="text-slate-400">⠿</span>
+                                                                            <span>Bloc {blockIndex + 1}</span>
+                                                                        </span>
+                                                                        <div className="flex items-center gap-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={prevBlockStepIndex === null}
+                                                                                onClick={() => prevBlockStepIndex !== null && swapSheetBlockMedia(index, prevBlockStepIndex, 'song')}
+                                                                                title="Monter la chanson vers le bloc précédent"
+                                                                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-black text-slate-600 hover:border-amber-300 hover:text-amber-800 disabled:opacity-30"
+                                                                            >
+                                                                                ↑
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={nextBlockStepIndex === null}
+                                                                                onClick={() => nextBlockStepIndex !== null && swapSheetBlockMedia(index, nextBlockStepIndex, 'song')}
+                                                                                title="Descendre la chanson vers le bloc suivant"
+                                                                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-black text-slate-600 hover:border-amber-300 hover:text-amber-800 disabled:opacity-30"
+                                                                            >
+                                                                                ↓
+                                                                            </button>
+                                                                            <label className="cursor-pointer rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-black text-amber-800 hover:bg-amber-50">
+                                                                                {song ? 'Remplacer MP3' : 'Importer MP3'}
+                                                                                <input type="file" accept=".mp3,audio/*" className="hidden" onChange={(e) => handleBlockAudiosUpload(e, 'song', index)} />
+                                                                            </label>
+                                                                            {song && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => removeSheetBlockMedia(index, 'song')}
+                                                                                    title="Retirer cette chanson"
+                                                                                    className="rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-black text-rose-600 hover:bg-rose-50"
+                                                                                >
+                                                                                    ✕
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div
+                                                                        draggable={Boolean(song)}
+                                                                        onDragStart={(event) => {
+                                                                            event.stopPropagation();
+                                                                            event.dataTransfer.effectAllowed = 'copyMove';
+                                                                            event.dataTransfer.setData('application/x-conda-song-block', String(index));
+                                                                            event.dataTransfer.setData('text/plain', String(index));
+                                                                            setDraggedBlockMedia({ role: 'song', index });
+                                                                        }}
+                                                                        onDragEnd={() => {
+                                                                            setDraggedBlockMedia(null);
+                                                                            setDragOverBlockMedia(null);
+                                                                        }}
+                                                                        className={`min-w-0 rounded-xl border px-3 py-2 text-xs font-bold select-none ${
+                                                                            song
+                                                                                ? 'cursor-grab active:cursor-grabbing border-amber-300 bg-amber-100 text-amber-950 hover:bg-amber-200/70'
+                                                                                : 'border-dashed border-slate-300 bg-white text-slate-400'
+                                                                        }`}
+                                                                    >
+                                                                        <div className="truncate">{song?.name || 'Déposer un MP3 ou coller un lien Suno'}</div>
+                                                                        <div className="truncate text-[10px] opacity-75">{candidate.title || `Fiche ${blockIndex + 1}`}</div>
+                                                                    </div>
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <input
+                                                                            type="text"
+                                                                            className="min-w-0 flex-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-800 outline-none focus:border-amber-500"
+                                                                            placeholder="Coller un lien Suno pour ce bloc…"
+                                                                            value={blockSongSunoInputs[index] || ''}
+                                                                            onChange={(e) => setBlockSongSunoInputs((prev) => ({ ...prev, [index]: e.target.value }))}
+                                                                            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleBlockSongSuno(index); } }}
+                                                                            disabled={resolvingSunoMedia}
+                                                                        />
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={resolvingSunoMedia || !String(blockSongSunoInputs[index] || '').trim()}
+                                                                            onClick={() => void handleBlockSongSuno(index)}
+                                                                            className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-amber-600 disabled:opacity-40"
+                                                                        >
+                                                                            + Suno
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="w-full shrink-0 overflow-hidden rounded-xl border border-amber-200 bg-white sm:w-[230px]">
+                                                                    {isSuno ? (
+                                                                        <iframe
+                                                                            key={sunoEmbed}
+                                                                            title={song.name || `Chanson Suno Bloc ${blockIndex + 1}`}
+                                                                            src={sunoEmbed}
+                                                                            className="block h-[152px] w-full border-0 bg-slate-950"
+                                                                            allow="autoplay; encrypted-media; clipboard-write"
+                                                                        />
+                                                                    ) : resolvedAudioSrc ? (
+                                                                        <div className="flex h-[96px] flex-col justify-center bg-amber-50/70 p-2.5">
+                                                                            <audio key={resolvedAudioSrc} src={resolvedAudioSrc} controls className="w-full" />
+                                                                        </div>
+                                                                    ) : (
+                                                                        <div className="flex h-[96px] items-center justify-center bg-slate-100 text-[11px] font-bold text-slate-400">
+                                                                            Aperçu chanson
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    });
+                                                })()}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* 🔊 LECTURES DE LA LEÇON (1. Lecture générale · 2. Lectures des blocs) */}
+                                    <div className="mt-4 rounded-3xl border-2 border-indigo-200 bg-indigo-50/70 p-4">
+                                        <div className="text-base font-black text-indigo-950">🔊 Lectures audio de la leçon</div>
+                                        <div className="mt-1 text-xs font-bold text-indigo-800">Une lecture audio générale maximum, puis une lecture par bloc (si vide, l’élève garde la voix du téléphone).</div>
+
+                                        {/* 1. Lecture générale */}
+                                        <div
+                                            className="mt-4 rounded-2xl border-2 border-dashed border-indigo-300 bg-white p-4 space-y-3"
+                                            onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                                            onDrop={(event) => { event.preventDefault(); void handleLessonReadingUpload(event); }}
+                                        >
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-sm font-black text-indigo-900">1. Lecture générale de la leçon</div>
+                                                    <div className="truncate text-xs font-bold text-slate-600">{step.lessonReadingMedia?.name || step.lessonReadingMedia?.url || 'Aucune lecture audio'}</div>
+                                                </div>
+                                                <label className="cursor-pointer rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-black text-white hover:bg-indigo-700">
+                                                    Importer une lecture
+                                                    <input type="file" accept=".mp3,audio/*" className="hidden" onChange={handleLessonReadingUpload} />
+                                                </label>
+                                                {step.lessonReadingMedia?.url && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => updateStep(activeStep, { lessonReadingMedia: null })}
+                                                        className="rounded-xl border border-rose-200 bg-white px-2.5 py-2 text-xs font-black text-rose-600 hover:bg-rose-50"
+                                                    >
+                                                        Retirer
+                                                    </button>
+                                                )}
+                                            </div>
+                                            {step.lessonReadingMedia?.url && (
+                                                <audio
+                                                    key={step.lessonReadingMedia.url}
+                                                    src={resolveBackendAssetUrl(resolveDriveAssetUrl(step.lessonReadingMedia.url))}
+                                                    controls
+                                                    className="w-full"
+                                                />
+                                            )}
+                                        </div>
+
+                                        {/* 2. Lectures des blocs */}
+                                        <div
+                                            className="mt-4 rounded-2xl border-2 border-dashed border-indigo-300 bg-white p-4"
+                                            onDragOver={(event) => {
+                                                event.preventDefault();
+                                                event.dataTransfer.dropEffect = draggedBlockMedia?.role === 'reading' ? 'move' : 'copy';
+                                            }}
+                                            onDrop={(event) => {
+                                                event.preventDefault();
+                                                if (draggedBlockMedia?.role === 'reading') {
+                                                    setDraggedBlockMedia(null);
+                                                    setDragOverBlockMedia(null);
+                                                    return;
+                                                }
+                                                void handleBlockAudiosUpload(event, 'reading');
+                                            }}
+                                        >
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-sm font-black text-indigo-900">2. Lectures des blocs</div>
+                                                    <div className="text-xs font-bold text-slate-600">Glisse-dépose un bloc sur un autre pour échanger les lectures audio, ou écoute l’aperçu à droite.</div>
+                                                </div>
+                                                <label className="cursor-pointer rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-700">
+                                                    Importer des lectures
+                                                    <input type="file" multiple accept=".mp3,audio/*" className="hidden" onChange={(e) => handleBlockAudiosUpload(e, 'reading')} />
+                                                </label>
+                                            </div>
+                                            <div className="mt-3 space-y-2.5">
+                                                {(() => {
+                                                    const blockEntries = (formData.steps || [])
+                                                        .map((candidate, index) => ({ candidate, index }))
+                                                        .filter(({ candidate }) => candidate?.type === 'sheet' && String(candidate.sectionId || '') === String(step.sectionId || '') && !candidate.isGeneralSheetMaster);
+                                                    return blockEntries.map(({ candidate, index }, blockIndex) => {
+                                                        const reading = (candidate.sheetMediaItems || []).find(isSheetReadingMedia);
+                                                        const resolvedReadingSrc = reading?.url ? resolveBackendAssetUrl(resolveDriveAssetUrl(reading.url)) : '';
+                                                        const isDraggingThis = draggedBlockMedia?.role === 'reading' && draggedBlockMedia?.index === index;
+                                                        const isDropTarget = dragOverBlockMedia?.role === 'reading' && dragOverBlockMedia?.index === index && draggedBlockMedia?.role === 'reading' && draggedBlockMedia?.index !== index;
+                                                        const prevBlockStepIndex = blockIndex > 0 ? blockEntries[blockIndex - 1].index : null;
+                                                        const nextBlockStepIndex = blockIndex < blockEntries.length - 1 ? blockEntries[blockIndex + 1].index : null;
+                                                        return (
+                                                            <div
+                                                                key={`reading_${candidate.id || index}`}
+                                                                onDragOver={(event) => {
+                                                                    event.preventDefault();
+                                                                    event.stopPropagation();
+                                                                    const isBlockMove = draggedBlockMedia?.role === 'reading'
+                                                                        || Array.from(event.dataTransfer?.types || []).includes('application/x-conda-reading-block');
+                                                                    event.dataTransfer.dropEffect = isBlockMove ? 'move' : 'copy';
+                                                                    if (isBlockMove && (dragOverBlockMedia?.role !== 'reading' || dragOverBlockMedia?.index !== index)) {
+                                                                        setDragOverBlockMedia({ role: 'reading', index });
+                                                                    }
+                                                                }}
+                                                                onDragLeave={(event) => {
+                                                                    if (!event.currentTarget.contains(event.relatedTarget)) {
+                                                                        if (dragOverBlockMedia?.role === 'reading' && dragOverBlockMedia?.index === index) setDragOverBlockMedia(null);
+                                                                    }
+                                                                }}
+                                                                onDrop={(event) => {
+                                                                    event.preventDefault();
+                                                                    event.stopPropagation();
+                                                                    const rawSource = event.dataTransfer.getData('application/x-conda-reading-block');
+                                                                    const sourceIndex = rawSource !== '' ? Number(rawSource) : (draggedBlockMedia?.role === 'reading' ? draggedBlockMedia.index : null);
+                                                                    setDraggedBlockMedia(null);
+                                                                    setDragOverBlockMedia(null);
+                                                                    if (sourceIndex !== null && Number.isInteger(sourceIndex)) {
+                                                                        swapSheetBlockMedia(sourceIndex, index, 'reading');
+                                                                    } else if (event.dataTransfer?.files?.length) {
+                                                                        void handleBlockAudiosUpload(event, 'reading', index);
+                                                                    }
+                                                                }}
+                                                                className={`flex flex-col gap-3 rounded-2xl border-2 p-3 transition sm:flex-row sm:items-center ${
+                                                                    isDropTarget
+                                                                        ? 'border-indigo-500 bg-indigo-50 shadow-md ring-2 ring-indigo-300'
+                                                                        : isDraggingThis
+                                                                            ? 'border-indigo-400 bg-indigo-50/50 opacity-60'
+                                                                            : 'border-slate-200 bg-slate-50'
+                                                                }`}
+                                                            >
+                                                                <div className="min-w-0 flex-1 space-y-2">
+                                                                    <div className="flex items-center justify-between gap-2">
+                                                                        <span className="inline-flex items-center gap-1.5 text-xs font-black text-indigo-900">
+                                                                            <span className="text-slate-400">⠿</span>
+                                                                            <span>Bloc {blockIndex + 1}</span>
+                                                                        </span>
+                                                                        <div className="flex items-center gap-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={prevBlockStepIndex === null}
+                                                                                onClick={() => prevBlockStepIndex !== null && swapSheetBlockMedia(index, prevBlockStepIndex, 'reading')}
+                                                                                title="Monter la lecture vers le bloc précédent"
+                                                                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-black text-slate-600 hover:border-indigo-300 hover:text-indigo-800 disabled:opacity-30"
+                                                                            >
+                                                                                ↑
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={nextBlockStepIndex === null}
+                                                                                onClick={() => nextBlockStepIndex !== null && swapSheetBlockMedia(index, nextBlockStepIndex, 'reading')}
+                                                                                title="Descendre la lecture vers le bloc suivant"
+                                                                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-black text-slate-600 hover:border-indigo-300 hover:text-indigo-800 disabled:opacity-30"
+                                                                            >
+                                                                                ↓
+                                                                            </button>
+                                                                            <label className="cursor-pointer rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-black text-indigo-800 hover:bg-indigo-50">
+                                                                                {reading ? 'Remplacer' : 'Importer'}
+                                                                                <input type="file" accept=".mp3,audio/*" className="hidden" onChange={(e) => handleBlockAudiosUpload(e, 'reading', index)} />
+                                                                            </label>
+                                                                            {reading && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => removeSheetBlockMedia(index, 'reading')}
+                                                                                    title="Retirer cette lecture"
+                                                                                    className="rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-black text-rose-600 hover:bg-rose-50"
+                                                                                >
+                                                                                    ✕
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div
+                                                                        draggable={Boolean(reading)}
+                                                                        onDragStart={(event) => {
+                                                                            event.stopPropagation();
+                                                                            event.dataTransfer.effectAllowed = 'copyMove';
+                                                                            event.dataTransfer.setData('application/x-conda-reading-block', String(index));
+                                                                            event.dataTransfer.setData('text/plain', String(index));
+                                                                            setDraggedBlockMedia({ role: 'reading', index });
+                                                                        }}
+                                                                        onDragEnd={() => {
+                                                                            setDraggedBlockMedia(null);
+                                                                            setDragOverBlockMedia(null);
+                                                                        }}
+                                                                        className={`min-w-0 rounded-xl border px-3 py-2 text-xs font-bold select-none ${
+                                                                            reading
+                                                                                ? 'cursor-grab active:cursor-grabbing border-indigo-300 bg-indigo-100 text-indigo-950 hover:bg-indigo-200/70'
+                                                                                : 'border-dashed border-slate-300 bg-white text-slate-400'
+                                                                        }`}
+                                                                    >
+                                                                        <div className="truncate">{reading?.name || 'Déposer un audio de lecture ici'}</div>
+                                                                        <div className="truncate text-[10px] opacity-75">{candidate.title || `Fiche ${blockIndex + 1}`}</div>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="w-full shrink-0 overflow-hidden rounded-xl border border-indigo-200 bg-white sm:w-[230px]">
+                                                                    {resolvedReadingSrc ? (
+                                                                        <div className="flex h-[84px] flex-col justify-center bg-indigo-50/70 p-2.5">
+                                                                            <audio key={resolvedReadingSrc} src={resolvedReadingSrc} controls className="w-full" />
+                                                                        </div>
+                                                                    ) : (
+                                                                        <div className="flex h-[84px] items-center justify-center bg-slate-100 text-[11px] font-bold text-slate-400">
+                                                                            Aperçu lecture
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    });
+                                                })()}
+                                            </div>
+                                        </div>
+                                    </div>
                                     <div className="hw-section-title mt-4">Source vidéo</div>
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                                         {(() => {
@@ -8672,17 +9583,6 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                         onBlur={(e) => cloneLocalSegmentsToOnlineUrl(e.currentTarget.value)}
                                         placeholder="https://..."
                                     />
-                                    <div className="mt-3 rounded-2xl border-2 border-dashed border-sky-300 bg-sky-50 p-3">
-                                        <div className="flex flex-wrap items-center gap-3">
-                                            <label className="cursor-pointer rounded-xl bg-sky-600 px-4 py-3 text-xs font-black text-white shadow">
-                                                📁 Ajouter une vidéo locale
-                                                <input type="file" accept="video/mp4,video/webm,video/ogg,video/*" className="hidden" onChange={(event) => { chooseLocalVideo(event.target.files?.[0]); event.target.value = ''; }} />
-                                            </label>
-                                            <div className="min-w-0 text-xs font-bold text-sky-900">
-                                                {activeStepUsesLocalVideo ? <><strong>{localVideoName}</strong><br />Découpage local actif. Tu pourras ensuite coller l’URL en ligne dans le champ ci-dessus.</> : 'Le fichier reste sur cet ordinateur ; seules les secondes de découpage sont enregistrées.'}
-                                            </div>
-                                        </div>
-                                    </div>
                                     <div className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-violet-200 bg-violet-50 p-3">
                                         <button
                                             type="button"

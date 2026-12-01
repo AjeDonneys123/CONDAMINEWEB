@@ -63,6 +63,7 @@ const parseSunoMeta = (rawUrl = '') => {
 };
 
 const isAudioMediaItem = (media = {}) => {
+    if (String(media?.mediaRole || '').toLowerCase() === 'reading') return false;
     const type = String(media?.type || media?.mimeType || media?.sourceType || '').toLowerCase();
     const url = String(media?.url || '').trim();
     if (!url) return false;
@@ -128,6 +129,9 @@ const extractSongsFromModule = (mod = {}) => {
     const rawMedia = [];
     const steps = Array.isArray(mod?.steps) ? mod.steps : [];
     steps.forEach((step, idx) => {
+        if (step?.type === 'video' && step?.lessonSongMedia?.url) {
+            rawMedia.push({ ...step.lessonSongMedia, id: step.lessonSongMedia.id || `${mod._id}_${idx}_lesson_song` });
+        }
         if (Array.isArray(step?.sheetMediaItems) && step.sheetMediaItems.length > 0) {
             step.sheetMediaItems.forEach((item, mIdx) => {
                 rawMedia.push({ ...item, id: item?.id || `${mod._id}_${idx}_${mIdx}` });
@@ -262,7 +266,7 @@ router.get('/list/:studentId', async (req, res) => {
                 .sort({ date: -1, createdAt: -1 })
                 .lean(),
             LearningModule.find({})
-                .select('_id title generalSheetCourseId generalSheetCourseTitle presentationUrl presentationSourceUrl presentationSlidesFocus targetClassrooms steps.id steps.type steps.informationalOnly steps.sheetText steps.sheetMediaUrl steps.sheetMediaName steps.sheetMediaType steps.sheetMediaStartSec steps.sheetMediaEndSec steps.sheetMediaItems')
+                .select('_id title generalSheetCourseId generalSheetCourseTitle presentationUrl presentationSourceUrl presentationSlidesFocus targetClassrooms steps.id steps.type steps.informationalOnly steps.sheetText steps.sheetMediaUrl steps.sheetMediaName steps.sheetMediaType steps.sheetMediaStartSec steps.sheetMediaEndSec steps.sheetMediaItems steps.lessonSongMedia')
                 .lean()
                 .catch(() => [])
         ]);

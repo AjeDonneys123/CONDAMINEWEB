@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './LearningWorkspace.css';
 import CollaborativeSuperfiche from './CollaborativeSuperfiche';
 import { resolveBackendAssetUrl, resolveDriveAssetUrl, resolveDriveVideoUrl } from '../../../utils/driveUrl';
-import { getSunoEmbedUrl, getSunoSongUrl, isSunoEmbedMedia } from '../../../utils/sunoUrl';
+import { getSunoEmbedUrl, getSunoSongUrl, isSunoEmbedMedia, parseSunoUrl } from '../../../utils/sunoUrl';
 import { awardStudentStars } from '../utils/studentStars';
 import { startSpeechRecognitionWithFallback } from '../../../utils/speechRecognitionWithFallback';
 
@@ -915,6 +915,8 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [easyQuizChecked, setEasyQuizChecked] = useState({});
     const [easyQuizCursor, setEasyQuizCursor] = useState({});
     const [easyQuizWrongChoices, setEasyQuizWrongChoices] = useState({});
+    const [learningHearts, setLearningHearts] = useState(3);
+    const learningHeartsRef = useRef(3);
     const [fillDifficultyOverride, setFillDifficultyOverride] = useState({});
     const [exerciseMaxDifficulty, setExerciseMaxDifficulty] = useState({});
     const [sheetChosenDifficulty, setSheetChosenDifficulty] = useState({});
@@ -922,8 +924,15 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [fillCardFeedback, setFillCardFeedback] = useState({});
     const [fillCardCompleted, setFillCardCompleted] = useState({});
     const [sheetReadingAloud, setSheetReadingAloud] = useState(false);
+    const [sheetReadingOpen, setSheetReadingOpen] = useState(false);
     const [sheetAudioOpen, setSheetAudioOpen] = useState(false);
     const [sheetVideoOpen, setSheetVideoOpen] = useState(false);
+    const [activeTeacherSongIdx, setActiveTeacherSongIdx] = useState(0);
+    const [studentSunoInput, setStudentSunoInput] = useState('');
+    const [studentSunoError, setStudentSunoError] = useState('');
+    const [studentSunoCopyNotice, setStudentSunoCopyNotice] = useState('');
+    const [studentSunoResolving, setStudentSunoResolving] = useState(false);
+    const [activeSongTab, setActiveSongTab] = useState('teacher'); // 'teacher' | 'student'
     const [questionFeedback, setQuestionFeedback] = useState(null);
     const [questionSuccessFlash, setQuestionSuccessFlash] = useState(false);
     const studentRewardKey = `condaweb-training-points-v1:${String(user?._id || user?.id || user?.name || 'student').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -2442,6 +2451,36 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         await persistMasteryPath(next);
     };
 
+    const restartLearningAttempt = () => {
+        learningHeartsRef.current = 3;
+        setLearningHearts(3);
+        setValidated(new Set());
+        setStepIndex(0);
+        setQuestionCursor(0);
+        setQuizStates({});
+        setEasyQuizSelections({});
+        setEasyQuizChecked({});
+        setEasyQuizCursor({});
+        setEasyQuizWrongChoices({});
+        setMasteryRun(null);
+        setMasteryAnswer('');
+        setMasteryBlankAnswers({});
+        setGateHint('Tu as perdu tes 3 cœurs : recommence l’apprentissage depuis le début.');
+        void saveProgress({ currentStep: 0, completed: false, validatedStepIndexes: [] }).catch(() => {});
+        window.alert('💔 Tu as perdu tes 3 cœurs. Tu recommences l’apprentissage depuis le début.');
+    };
+
+    const registerLearningMistakes = (count = 1) => {
+        const remaining = Math.max(0, learningHeartsRef.current - Math.max(1, Number(count) || 1));
+        learningHeartsRef.current = remaining;
+        setLearningHearts(remaining);
+        if (remaining === 0) {
+            window.setTimeout(restartLearningAttempt, 0);
+            return true;
+        }
+        return false;
+    };
+
     const submitMasteryAnswer = async (selectedOption = '') => {
         if (!masteryRun) return;
         const point = masteryRun.queue[masteryRun.cursor];
@@ -2450,8 +2489,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         const correct = isQcm ? answer === point.id : answerMatchesPoint(answer, point.content);
         const nextErrors = { ...(masteryPath.errors || {}) };
         if (!correct) nextErrors[point.id] = Number(nextErrors[point.id] || 0) + 1;
+        if (!correct && registerLearningMistakes(1)) return;
         const nextRun = {
             ...masteryRun,
+            queue: correct ? masteryRun.queue : [...masteryRun.queue, point],
             cursor: masteryRun.cursor + 1,
             correct: masteryRun.correct + (correct ? 1 : 0),
             failed: correct ? masteryRun.failed : [...masteryRun.failed, point.id]
@@ -2776,6 +2817,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             await finishQuestionPage();
             return;
         }
+        if (registerLearningMistakes(failed.length)) return;
         updateCurrentQuizState((state) => ({
             ...state,
             results: nextResults,
@@ -3084,18 +3126,59 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
     useEffect(() => {
         setSheetReadingAloud(false);
+        setSheetReadingOpen(false);
         setSheetAudioOpen(false);
         setSheetVideoOpen(false);
+        setActiveTeacherSongIdx(0);
         if (typeof window !== 'undefined' && window.speechSynthesis) {
             try { window.speechSynthesis.cancel(); } catch (_) {}
         }
     }, [stepIndex]);
 
-    const isLessonVideoMedia = (media) => String(media?.type || '').startsWith('video/')
+    const isLessonVideoMedia = (media) => String(media?.mediaRole || '').toLowerCase() === 'video'
+        || String(media?.type || '').startsWith('video/')
         || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(String(media?.url || ''));
-    const availableSheetSong = sheetMediaItems.find((media) => !isLessonVideoMedia(media))
-        || moduleSongItems.find((media) => !isLessonVideoMedia(media)) || null;
-    const associatedSheetVideo = sheetMediaItems.find(isLessonVideoMedia) || moduleSongItems.find(isLessonVideoMedia) || null;
+    const isLessonReadingMedia = (media) => String(media?.mediaRole || '').toLowerCase() === 'reading';
+    const isLessonSongMedia = (media) => !isLessonVideoMedia(media) && !isLessonReadingMedia(media);
+
+    const sectionMediaStep = currentStep?.type === 'sheet'
+        ? (steps.find((s) => s?.type === 'video' && String(s?.sectionId || '') === String(currentStep?.sectionId || ''))
+            || steps.find((s) => s?.type === 'video' && (s?.lessonSongMedia?.url || s?.lessonReadingMedia?.url))
+            || null)
+        : null;
+    const normalizeAuxMedia = (media, fallbackId) => {
+        if (!media || !String(media.url || '').trim()) return null;
+        return {
+            ...media,
+            id: media.id || fallbackId,
+            url: resolveBackendAssetUrl(resolveDriveAssetUrl(media.url)),
+            startSec: Math.max(0, Number(media.startSec || 0)),
+            endSec: Math.max(0, Number(media.endSec || 0))
+        };
+    };
+    const dedupeByMediaUrl = (rows = []) => {
+        const seen = new Set();
+        return rows.filter((item) => {
+            const key = String(item?.url || '').trim().toLowerCase();
+            if (!key || seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+    };
+
+    const lessonGeneralSong = normalizeAuxMedia(sectionMediaStep?.lessonSongMedia, 'lesson_general_song');
+    const lessonGeneralReading = normalizeAuxMedia(sectionMediaStep?.lessonReadingMedia, 'lesson_general_reading');
+    const availableSheetSongs = dedupeByMediaUrl([
+        ...sheetMediaItems.filter(isLessonSongMedia),
+        ...(lessonGeneralSong ? [lessonGeneralSong] : []),
+        ...moduleSongItems.filter(isLessonSongMedia)
+    ]);
+    const availableSheetSong = availableSheetSongs[activeTeacherSongIdx] || availableSheetSongs[0] || null;
+    const availableSheetReadings = dedupeByMediaUrl([
+        ...sheetMediaItems.filter(isLessonReadingMedia),
+        ...(lessonGeneralReading ? [lessonGeneralReading] : [])
+    ]);
+    const associatedSheetVideos = sheetMediaItems.filter(isLessonVideoMedia);
     const sectionVideoStepIndex = currentStep?.type === 'sheet'
         ? (() => {
             const sameSec = steps.findIndex((s) => s?.type === 'video'
@@ -3106,7 +3189,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         })()
         : -1;
     const sectionVideoStep = sectionVideoStepIndex >= 0 ? steps[sectionVideoStepIndex] : null;
-    const availableSheetVideo = associatedSheetVideo || sectionVideoStep;
+    const availableSheetVideos = [
+        ...(sectionVideoStep ? [{ ...sectionVideoStep, url: sectionVideoStep.videoUrl, type: 'video/url' }] : []),
+        ...associatedSheetVideos
+    ];
+    const availableSheetVideo = availableSheetVideos[0] || null;
     const linkedQuestionStepIndex = currentStep?.type === 'sheet' && !isInformationalOnly
         ? (() => {
             const byLink = steps.findIndex((s) => s?.type === 'question'
@@ -3445,6 +3532,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             <span>Slides du cours</span>
                         </button>
                     )}
+                    <span className="mr-2 whitespace-nowrap" title={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
+                        {Array.from({ length: 3 }, (_, index) => <span key={index} className={index < learningHearts ? '' : 'grayscale opacity-25'}>{index < learningHearts ? '❤️' : '🖤'}</span>)}
+                    </span>
                     ⭐ {learningStars} étoile{learningStars > 1 ? 's' : ''}{starGain > 0 ? <b className="learning-star-gain"> +{starGain}</b> : null} · Étape {stepIndex + 1}/{steps.length}
                 </div>
             </div>
@@ -3484,33 +3574,23 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         ) : isTieredLessonSheet ? (() => {
                             const tierKey = String(currentStep.id || '');
                             const tierLevels = masteryPath.tierLevels?.[tierKey] || {};
-                            const sheetVideoUrl = associatedSheetVideo
-                                ? resolveDriveVideoUrl(associatedSheetVideo.url || '')
-                                : sectionVideoStep ? resolveDriveVideoUrl(sectionVideoStep.videoUrl || '') : '';
-                            const isAssociatedEmbed = String(associatedSheetVideo?.type || '') === 'video/embed';
-                            const isNotebookLmVideo = String(associatedSheetVideo?.type || '') === 'video/notebooklm';
-                            const isSheetDirectVideo = sheetVideoUrl ? (!isAssociatedEmbed && isProbablyDirectVideo(sheetVideoUrl)) : false;
-                            const sheetEmbedUrl = (() => {
-                                if (!sheetVideoUrl || isSheetDirectVideo) return '';
-                                const base = toEmbedUrl(sheetVideoUrl);
-                                const start = Math.max(0, Math.floor(Number(availableSheetVideo?.startSec || 0)));
-                                const end = Math.max(0, Math.floor(Number(availableSheetVideo?.endSec || 0)));
-                                if (!start && !end) return base;
-                                const sep = base.includes('?') ? '&' : '?';
-                                const params = [];
-                                if (start > 0) params.push(`start=${start}`);
-                                if (end > start) params.push(`end=${end}`);
-                                return params.length ? `${base}${sep}${params.join('&')}` : base;
-                            })();
                             return (
                                 <div className="space-y-4">
                                     {/* Barre supérieure : Lire, Chanson, Vidéo */}
                                     <div className="grid grid-cols-3 gap-2">
                                         <button
                                             type="button"
-                                            onClick={toggleReadSheetAloud}
+                                            onClick={() => {
+                                                if (availableSheetReadings.length > 0) {
+                                                    setSheetAudioOpen(false);
+                                                    setSheetVideoOpen(false);
+                                                    setSheetReadingOpen((prev) => !prev);
+                                                } else {
+                                                    toggleReadSheetAloud();
+                                                }
+                                            }}
                                             className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
-                                                sheetReadingAloud
+                                                (sheetReadingAloud || sheetReadingOpen)
                                                     ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
                                                     : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40'
                                             }`}
@@ -3520,8 +3600,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         </button>
                                         <button
                                             type="button"
-                                            disabled={!availableSheetSong}
                                             onClick={() => {
+                                                setSheetReadingOpen(false);
                                                 setSheetVideoOpen(false);
                                                 setSheetAudioOpen((prev) => {
                                                     const next = !prev;
@@ -3531,11 +3611,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     return next;
                                                 });
                                             }}
-                                            title={availableSheetSong ? 'Écouter la chanson de la leçon' : 'Aucune chanson ajoutée'}
+                                            title="Écouter la chanson ou ajouter ta propre chanson Suno"
                                             className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
                                                 sheetAudioOpen
                                                     ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
-                                                    : 'border-slate-200 bg-white text-slate-800 hover:border-amber-300 hover:bg-amber-50/40 disabled:opacity-40'
+                                                    : 'border-slate-200 bg-white text-slate-800 hover:border-amber-300 hover:bg-amber-50/40'
                                             }`}
                                         >
                                             <span>🎵</span>
@@ -3545,6 +3625,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             type="button"
                                             disabled={!availableSheetVideo}
                                             onClick={() => {
+                                                setSheetReadingOpen(false);
                                                 setSheetAudioOpen(false);
                                                 setSheetVideoOpen((prev) => !prev);
                                             }}
@@ -3560,15 +3641,124 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         </button>
                                     </div>
 
-                                    {sheetAudioOpen && availableSheetSong && (() => {
-                                        const sunoEmbedUrl = getSunoEmbedUrl(availableSheetSong);
-                                        const sunoSongUrl = getSunoSongUrl(availableSheetSong);
-                                        const isSuno = isSunoEmbedMedia(availableSheetSong) && Boolean(sunoEmbedUrl);
-                                        if (isSuno) {
-                                            return (
+                                    {sheetReadingOpen && availableSheetReadings.length > 0 && (
+                                        <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/80 p-3 space-y-2.5">
+                                            <div className="flex items-center justify-between gap-2 text-xs font-black text-indigo-950">
+                                                <span>🔊 Lecture audio de la leçon</span>
+                                                <div className="flex items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={toggleReadSheetAloud}
+                                                        className="rounded-lg border border-indigo-300 bg-white px-2 py-0.5 text-[11px] font-black text-indigo-800 hover:bg-indigo-100"
+                                                    >
+                                                        {sheetReadingAloud ? '⏹ Stop voix' : '🗣️ Voix du tél'}
+                                                    </button>
+                                                    <button type="button" onClick={() => setSheetReadingOpen(false)} className="text-indigo-700 hover:text-indigo-950">✕</button>
+                                                </div>
+                                            </div>
+                                            {availableSheetReadings.map((reading, rIdx) => (
+                                                <div key={reading.id || `${reading.url}-${rIdx}`} className="rounded-xl border border-indigo-200 bg-white p-2.5">
+                                                    <div className="mb-1.5 text-[11px] font-black text-indigo-900">
+                                                        {reading.name || (rIdx === 0 ? 'Lecture du bloc' : 'Lecture générale')}
+                                                    </div>
+                                                    <audio
+                                                        src={reading.url}
+                                                        controls
+                                                        autoPlay={rIdx === 0}
+                                                        className="w-full"
+                                                        onPlay={() => awardLearningStars(`reading:${currentStep.id || stepIndex}:${reading.id}`, 2, 'video')}
+                                                        onLoadedMetadata={(e) => { if (reading.startSec > 0) e.currentTarget.currentTime = reading.startSec; }}
+                                                        onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, reading)}
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    {sheetAudioOpen && (() => {
+                                        const studentSongsMap = (masteryPath?.studentSunoSongs && typeof masteryPath.studentSunoSongs === 'object')
+                                            ? masteryPath.studentSunoSongs
+                                            : {};
+                                        const studentSong = studentSongsMap[tierKey] || studentSongsMap.module || null;
+                                        const hasTeacherSong = Boolean(availableSheetSong);
+                                        const hasStudentSong = Boolean(studentSong?.embedUrl || studentSong?.url);
+                                        const effectiveTab = (activeSongTab === 'student' && hasStudentSong)
+                                            ? 'student'
+                                            : (hasTeacherSong ? 'teacher' : (hasStudentSong ? 'student' : 'none'));
+                                        const displayedSong = effectiveTab === 'student' ? studentSong : availableSheetSong;
+                                        const sunoEmbedUrl = displayedSong ? (displayedSong.embedUrl || getSunoEmbedUrl(displayedSong)) : '';
+                                        const sunoSongUrl = displayedSong ? (displayedSong.songUrl || getSunoSongUrl(displayedSong)) : '';
+                                        const isSuno = Boolean(displayedSong && (effectiveTab === 'student' || isSunoEmbedMedia(displayedSong)) && sunoEmbedUrl);
+
+                                        const handleSaveStudentSuno = async () => {
+                                            const raw = String(studentSunoInput || '').trim();
+                                            if (!raw) {
+                                                setStudentSunoError('Colle d’abord le lien de ta chanson Suno.');
+                                                return;
+                                            }
+                                            setStudentSunoError('');
+                                            setStudentSunoResolving(true);
+                                            try {
+                                                let embedUrl = '';
+                                                let songUrl = '';
+                                                let title = 'Ma chanson Suno';
+                                                const parsed = parseSunoUrl(raw);
+                                                if (parsed?.kind === 'embed') {
+                                                    embedUrl = parsed.embedUrl;
+                                                    songUrl = parsed.songUrl;
+                                                } else if (parsed?.kind === 'short') {
+                                                    const resp = await fetch(`/api/learning/resolve-suno?url=${encodeURIComponent(parsed.url)}`);
+                                                    const data = await resp.json().catch(() => ({}));
+                                                    if (!resp.ok || !data?.embedUrl) {
+                                                        throw new Error(data?.error || 'Lien Suno introuvable.');
+                                                    }
+                                                    embedUrl = data.embedUrl;
+                                                    songUrl = data.songUrl || parsed.url;
+                                                    if (data.title) title = data.title;
+                                                } else {
+                                                    throw new Error('Colle un lien Suno valide (ex: suno.com/song/... ou suno.com/s/...).');
+                                                }
+                                                const savedSong = {
+                                                    id: `student_suno_${tierKey}`,
+                                                    name: title,
+                                                    url: embedUrl,
+                                                    embedUrl,
+                                                    songUrl,
+                                                    type: 'suno/embed',
+                                                    updatedAt: new Date().toISOString()
+                                                };
+                                                const nextSongs = {
+                                                    ...studentSongsMap,
+                                                    [tierKey]: savedSong,
+                                                    module: savedSong
+                                                };
+                                                setStudentSunoInput('');
+                                                setActiveSongTab('student');
+                                                awardLearningStars(`student-suno:${tierKey}`, 5, 'video');
+                                                void persistMasteryPath({ ...masteryPath, studentSunoSongs: nextSongs });
+                                            } catch (err) {
+                                                setStudentSunoError(err?.message || 'Lien Suno non reconnu.');
+                                            } finally {
+                                                setStudentSunoResolving(false);
+                                            }
+                                        };
+
+                                        const handleRemoveStudentSuno = () => {
+                                            const nextSongs = { ...studentSongsMap };
+                                            delete nextSongs[tierKey];
+                                            if (nextSongs.module?.embedUrl === studentSong?.embedUrl) delete nextSongs.module;
+                                            setActiveSongTab('teacher');
+                                            void persistMasteryPath({ ...masteryPath, studentSunoSongs: nextSongs });
+                                        };
+
+                                        return (
+                                            <div className="space-y-2.5">
+                                                {/* Lecteur Suno / Audio */}
                                                 <div className="rounded-2xl border-2 border-amber-300 bg-slate-950 overflow-hidden shadow-sm">
                                                     <div className="flex items-center justify-between gap-2 bg-amber-500 px-3 py-2 text-xs font-black text-white">
-                                                        <span className="truncate">🎵 {availableSheetSong.name || 'Chanson Suno'}</span>
+                                                        <span className="truncate">
+                                                            🎵 {displayedSong ? (displayedSong.name || 'Chanson Suno') : 'Lecteur Suno'}
+                                                        </span>
                                                         <div className="flex items-center gap-1.5 shrink-0">
                                                             {sunoSongUrl && (
                                                                 <a
@@ -3583,68 +3773,229 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                             <button type="button" onClick={() => setSheetAudioOpen(false)} className="rounded-lg bg-white/20 px-2 py-0.5 text-white hover:bg-white/30">✕</button>
                                                         </div>
                                                     </div>
-                                                    <iframe
-                                                        title={availableSheetSong.name || 'Chanson Suno'}
-                                                        src={sunoEmbedUrl}
-                                                        className="block w-full h-[220px] border-0 bg-slate-950"
-                                                        allow="autoplay; encrypted-media; clipboard-write"
-                                                    />
+
+                                                    {hasTeacherSong && availableSheetSongs.length > 1 && effectiveTab === 'teacher' && (
+                                                        <div className="flex flex-wrap gap-1.5 bg-slate-900 px-2 pt-2">
+                                                            {availableSheetSongs.map((sItem, sIdx) => (
+                                                                <button
+                                                                    key={sItem.id || sIdx}
+                                                                    type="button"
+                                                                    onClick={() => setActiveTeacherSongIdx(sIdx)}
+                                                                    className={`rounded-lg px-2.5 py-1 text-[11px] font-black transition ${sIdx === activeTeacherSongIdx ? 'bg-amber-500 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                                                                >
+                                                                    🎵 {sItem.name || `Chanson ${sIdx + 1}`}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    )}
+
+                                                    {hasTeacherSong && hasStudentSong && (
+                                                        <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setActiveSongTab('teacher')}
+                                                                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-black transition ${effectiveTab === 'teacher' ? 'bg-amber-500 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                                                            >
+                                                                🎵 Chanson du prof
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setActiveSongTab('student')}
+                                                                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-black transition ${effectiveTab === 'student' ? 'bg-amber-500 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                                                            >
+                                                                ⭐ Ma chanson Suno
+                                                            </button>
+                                                        </div>
+                                                    )}
+
+                                                    {displayedSong ? (
+                                                        isSuno ? (
+                                                            <iframe
+                                                                key={sunoEmbedUrl}
+                                                                title={displayedSong.name || 'Chanson Suno'}
+                                                                src={sunoEmbedUrl}
+                                                                className="block w-full h-[220px] border-0 bg-slate-950"
+                                                                allow="autoplay; encrypted-media; clipboard-write"
+                                                            />
+                                                        ) : (
+                                                            <div className="bg-amber-50 p-3">
+                                                                <audio
+                                                                    src={displayedSong.url}
+                                                                    controls
+                                                                    autoPlay
+                                                                    className="w-full"
+                                                                    onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${displayedSong.id}`, 2, 'video')}
+                                                                    onLoadedMetadata={(e) => { if (displayedSong.startSec > 0) e.currentTarget.currentTime = displayedSong.startSec; }}
+                                                                    onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, displayedSong)}
+                                                                />
+                                                            </div>
+                                                        )
+                                                    ) : (
+                                                        <div className="px-4 py-5 text-center text-xs font-bold text-slate-300">
+                                                            Aucune chanson du prof pour cette fiche — crée la tienne sur Suno et colle le lien ci-dessous !
+                                                        </div>
+                                                    )}
                                                 </div>
-                                            );
-                                        }
-                                        return (
-                                            <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/70 p-3">
-                                                <div className="mb-1.5 flex items-center justify-between text-xs font-black text-amber-900">
-                                                    <span>🎵 {availableSheetSong.name || 'Chanson de la leçon'}</span>
-                                                    <button type="button" onClick={() => setSheetAudioOpen(false)} className="text-amber-700 hover:text-amber-950">✕</button>
+
+                                                {/* Espace élève : Ajouter ma chanson Suno + Ouvrir Suno sur la même ligne */}
+                                                <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/80 p-3 space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-xs font-black text-amber-950">⭐ Ajouter ma chanson Suno</span>
+                                                        {hasStudentSong && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={handleRemoveStudentSuno}
+                                                                className="text-[11px] font-black text-rose-600 underline"
+                                                            >
+                                                                Retirer
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex w-full items-center gap-1.5">
+                                                        <input
+                                                            type="text"
+                                                            className="min-w-0 flex-1 rounded-xl border border-amber-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
+                                                            placeholder="Colle ton lien Suno…"
+                                                            value={studentSunoInput}
+                                                            onChange={(e) => {
+                                                                setStudentSunoInput(e.target.value);
+                                                                if (studentSunoError) setStudentSunoError('');
+                                                            }}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter') {
+                                                                    e.preventDefault();
+                                                                    void handleSaveStudentSuno();
+                                                                }
+                                                            }}
+                                                            disabled={studentSunoResolving}
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            disabled={studentSunoResolving || !studentSunoInput.trim()}
+                                                            onClick={() => void handleSaveStudentSuno()}
+                                                            className="shrink-0 rounded-xl bg-amber-500 px-3 py-2 text-xs font-black text-white shadow-2xs transition hover:bg-amber-600 disabled:opacity-40"
+                                                        >
+                                                            {studentSunoResolving ? '…' : 'OK'}
+                                                        </button>
+                                                        <a
+                                                            href="https://suno.com/create"
+                                                            target="_blank"
+                                                            rel="noreferrer"
+                                                            onClick={() => {
+                                                                const lines = [];
+                                                                if (sheetIntro) lines.push(cleanLearningPoint(sheetIntro));
+                                                                if (learningPoints.length > 0) {
+                                                                    learningPoints.forEach((pt) => {
+                                                                        const txt = cleanLearningPoint(pt?.content || '');
+                                                                        if (txt) lines.push(txt);
+                                                                    });
+                                                                } else {
+                                                                    const fallback = String(sheetText || '')
+                                                                        .replace(/\[\[([^|\]]+)\|[^\]]+\]\]/g, '$1')
+                                                                        .replace(/["“«]([^"”»|]+)\|[^"”»]+["”»]/g, '$1')
+                                                                        .replace(/_[A-Za-zÀ-ÿ]+/g, '')
+                                                                        .replace(/["“”«»]/g, '')
+                                                                        .trim();
+                                                                    if (fallback) lines.push(fallback);
+                                                                }
+                                                                const lyricsText = lines
+                                                                    .join('\n')
+                                                                    .replace(/["“”«»]/g, '')
+                                                                    .replace(/\n{3,}/g, '\n\n')
+                                                                    .trim();
+                                                                if (!lyricsText) return;
+                                                                const markCopied = () => {
+                                                                    setStudentSunoCopyNotice('✓ Leçon copiée ! Colle-la directement dans les Lyrics sur Suno.');
+                                                                    window.setTimeout(() => setStudentSunoCopyNotice(''), 4500);
+                                                                };
+                                                                const fallbackCopy = () => {
+                                                                    try {
+                                                                        const ta = document.createElement('textarea');
+                                                                        ta.value = lyricsText;
+                                                                        ta.setAttribute('readonly', '');
+                                                                        ta.style.position = 'fixed';
+                                                                        ta.style.opacity = '0';
+                                                                        document.body.appendChild(ta);
+                                                                        ta.select();
+                                                                        ta.setSelectionRange(0, lyricsText.length);
+                                                                        document.execCommand('copy');
+                                                                        document.body.removeChild(ta);
+                                                                        markCopied();
+                                                                    } catch (_) {}
+                                                                };
+                                                                if (navigator.clipboard?.writeText) {
+                                                                    navigator.clipboard.writeText(lyricsText).then(markCopied).catch(fallbackCopy);
+                                                                } else {
+                                                                    fallbackCopy();
+                                                                }
+                                                            }}
+                                                            className="shrink-0 whitespace-nowrap rounded-xl bg-slate-900 px-2.5 py-2 text-xs font-black text-white shadow-2xs transition hover:bg-slate-800"
+                                                            title="Copier la leçon et ouvrir Suno pour coller dans les Lyrics"
+                                                        >
+                                                            Ouvrir Suno ↗
+                                                        </a>
+                                                    </div>
+                                                    {studentSunoCopyNotice && (
+                                                        <div className="text-[11px] font-bold text-emerald-700">{studentSunoCopyNotice}</div>
+                                                    )}
+                                                    {studentSunoError && (
+                                                        <div className="text-[11px] font-bold text-rose-600">{studentSunoError}</div>
+                                                    )}
                                                 </div>
-                                                <audio
-                                                    src={availableSheetSong.url}
-                                                    controls
-                                                    autoPlay
-                                                    className="w-full"
-                                                    onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${availableSheetSong.id}`, 2, 'video')}
-                                                    onLoadedMetadata={(e) => { if (availableSheetSong.startSec > 0) e.currentTarget.currentTime = availableSheetSong.startSec; }}
-                                                    onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, availableSheetSong)}
-                                                />
                                             </div>
                                         );
                                     })()}
 
-                                    {sheetVideoOpen && availableSheetVideo && (
+                                    {sheetVideoOpen && availableSheetVideos.length > 0 && (
                                         <div className="rounded-2xl border-2 border-rose-200 bg-slate-950 overflow-hidden">
                                             <div className="flex items-center justify-between bg-slate-900 px-3 py-2 text-xs font-black text-white">
-                                                <span>🎬 {availableSheetVideo.name || availableSheetVideo.title || 'Vidéo de la leçon'}</span>
+                                                <span>🎬 Vidéos de la leçon</span>
                                                 <button type="button" onClick={() => setSheetVideoOpen(false)} className="rounded-lg bg-white/10 px-2 py-0.5 text-white hover:bg-white/20">✕ Fermer</button>
                                             </div>
-                                            {isNotebookLmVideo ? (
-                                                <div className="space-y-3 bg-slate-50 p-5 text-center">
-                                                    <p className="text-sm font-bold text-slate-700">Cette vidéo est hébergée par NotebookLM et ne peut pas être lue dans CondaWeb.</p>
-                                                    <a href={sheetVideoUrl} target="_blank" rel="noreferrer" className="inline-flex rounded-xl bg-sky-600 px-5 py-3 text-sm font-black text-white">↗ Lire la vidéo dans NotebookLM</a>
-                                                    <p className="text-xs font-semibold text-slate-500">Une connexion Google peut être demandée selon les réglages de partage.</p>
-                                                </div>
-                                            ) : isSheetDirectVideo ? (
-                                                <video
-                                                    src={sheetVideoUrl}
-                                                    controls
-                                                    playsInline
-                                                    className="w-full max-h-[280px] bg-black"
-                                                    onLoadedMetadata={(e) => {
-                                                        const start = Number(availableSheetVideo.startSec || 0);
-                                                        if (start > 0) e.currentTarget.currentTime = start;
-                                                    }}
-                                                />
-                                            ) : (
-                                                <>
-                                                    <iframe
-                                                        title="video-lecon"
-                                                        src={sheetEmbedUrl}
-                                                        className="w-full aspect-video bg-black"
-                                                        allow="autoplay; encrypted-media; picture-in-picture"
-                                                        allowFullScreen
-                                                    />
-                                                </>
-                                            )}
+                                            <div className="max-h-[65vh] space-y-3 overflow-y-auto bg-slate-900 p-3">
+                                                {availableSheetVideos.map((video, videoIndex) => {
+                                                    const videoUrl = resolveDriveVideoUrl(video?.url || video?.videoUrl || '');
+                                                    const isEmbed = String(video?.type || '') === 'video/embed';
+                                                    const isDirectVideo = videoUrl ? (!isEmbed && isProbablyDirectVideo(videoUrl)) : false;
+                                                    const embedUrl = (() => {
+                                                        if (!videoUrl || isDirectVideo) return '';
+                                                        const base = toEmbedUrl(videoUrl);
+                                                        const start = Math.max(0, Math.floor(Number(video?.startSec || 0)));
+                                                        const end = Math.max(0, Math.floor(Number(video?.endSec || 0)));
+                                                        if (!start && !end) return base;
+                                                        const sep = base.includes('?') ? '&' : '?';
+                                                        const params = [];
+                                                        if (start > 0) params.push(`start=${start}`);
+                                                        if (end > start) params.push(`end=${end}`);
+                                                        return params.length ? `${base}${sep}${params.join('&')}` : base;
+                                                    })();
+                                                    return (
+                                                        <div key={video?.id || `${videoUrl}-${videoIndex}`} className="overflow-hidden rounded-xl border border-white/10 bg-black">
+                                                            <div className="px-3 py-2 text-xs font-black text-white">{video?.name || video?.title || `Vidéo ${videoIndex + 1}`}</div>
+                                                            {isDirectVideo ? (
+                                                                <video
+                                                                    src={videoUrl}
+                                                                    controls
+                                                                    playsInline
+                                                                    className="w-full max-h-[280px] bg-black"
+                                                                    onLoadedMetadata={(e) => {
+                                                                        const start = Number(video?.startSec || 0);
+                                                                        if (start > 0) e.currentTarget.currentTime = start;
+                                                                    }}
+                                                                />
+                                                            ) : (
+                                                                <iframe
+                                                                    title={`video-lecon-${videoIndex + 1}`}
+                                                                    src={embedUrl}
+                                                                    className="w-full aspect-video bg-black"
+                                                                    allow="autoplay; encrypted-media; picture-in-picture"
+                                                                    allowFullScreen
+                                                                />
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
                                         </div>
                                     )}
 
@@ -4174,6 +4525,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 }, 550);
                             }
                         } else {
+                            if (registerLearningMistakes(1)) return;
                             setEasyQuizWrongChoices((prev) => ({
                                 ...prev,
                                 [stepKey]: {
@@ -4181,6 +4533,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     [qKey]: [...new Set([...wrongList, cIdx])]
                                 }
                             }));
+                            if (quizQuestions.length > 1) {
+                                window.setTimeout(() => {
+                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: (cursor + 1) % quizQuestions.length }));
+                                }, 550);
+                            }
                         }
                     };
 
@@ -4445,10 +4802,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                 }, 550);
                                             }
                                         } else {
+                                            if (registerLearningMistakes(1)) return;
                                             setEasyQuizWrongChoices((prev) => ({
                                                 ...prev,
                                                 [stepKey]: { ...(prev[stepKey] || {}), [qKey]: [...new Set([...wrongList, cIdx])] }
                                             }));
+                                            if (stepEasyQuestions.length > 1) {
+                                                window.setTimeout(() => {
+                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: (cursor + 1) % stepEasyQuestions.length }));
+                                                }, 550);
+                                            }
                                         }
                                     };
 

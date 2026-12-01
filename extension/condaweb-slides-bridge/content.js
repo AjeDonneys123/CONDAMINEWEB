@@ -46,6 +46,11 @@
     let controlMenuRows = [];
     let classMenuOpen = false;
     let classMenuRows = [];
+    let songsMenuOpen = false;
+    let songsMenuRows = [];
+    let songsMenuLoading = false;
+    let songsMenuError = '';
+    let activeSunoSong = null;
     let currentSlideControlDetails = null;
     let syncInFlight = false;
     let manualConnectInFlight = false;
@@ -218,6 +223,10 @@ function showPresentationUnlinkedBadge() {
         }
         if (controlMenuOpen && !target.closest('.conda-slide-control-menu') && !target.closest('.conda-slide-control-add')) {
             controlMenuOpen = false;
+            changed = true;
+        }
+        if (songsMenuOpen && !target.closest('.conda-slide-songs-menu') && !target.closest('.conda-slide-songs-toggle')) {
+            songsMenuOpen = false;
             changed = true;
         }
         if (changed) {
@@ -615,6 +624,8 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
     }
 
     async function openControlsMenu() {
+        songsMenuOpen = false;
+        classMenuOpen = false;
         try {
             const rows = await callCondaApi('/api/controls/all');
             const classKey = String(activeClassName || '').replace(/\s/g, '').toUpperCase();
@@ -632,6 +643,46 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         }
     }
 
+    async function toggleSongsMenu() {
+        if (songsMenuOpen) {
+            songsMenuOpen = false;
+            renderAllOverlays();
+            return;
+        }
+        controlMenuOpen = false;
+        classMenuOpen = false;
+        songsMenuOpen = true;
+        songsMenuLoading = true;
+        songsMenuError = '';
+        renderAllOverlays();
+        try {
+            const info = getSlideInfo();
+            const params = new URLSearchParams();
+            if (currentCourseId) params.set('courseId', String(currentCourseId));
+            if (info?.presentationId) params.set('presentationId', String(info.presentationId));
+            if (activeClassName) params.set('className', String(activeClassName));
+            const suffix = params.toString() ? `?${params.toString()}` : '';
+            const data = await callCondaApi(`/api/learning/songs${suffix}`);
+            songsMenuRows = Array.isArray(data?.songs) ? data.songs : [];
+            songsMenuError = '';
+        } catch (error) {
+            songsMenuRows = [];
+            songsMenuError = error?.message || 'Impossible de charger les chansons de la superfiche.';
+            console.error('[CondaWeb Bridge chansons] chargement impossible', songsMenuError);
+        } finally {
+            songsMenuLoading = false;
+            renderAllOverlays();
+        }
+    }
+
+    function openSelectedSong(song) {
+        if (!song || (!song.embedUrl && !song.url)) return;
+        songsMenuOpen = false;
+        activeSunoSong = song;
+        console.info('[CondaWeb Bridge chansons] ouverture lecteur', { name: song.name, isSuno: song.isSuno, url: song.embedUrl || song.url });
+        renderAllOverlays();
+    }
+
     async function toggleClassSelectionMenu() {
         if (classMenuOpen) {
             classMenuOpen = false;
@@ -639,6 +690,7 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
             return;
         }
         controlMenuOpen = false;
+        songsMenuOpen = false;
 
         try {
             const config = await callCondaApi('/api/auth/config');
@@ -1017,10 +1069,10 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         renderGoogleControlTools(root);
         renderPepitoWidget(root);
         renderTimerWidget(root);
+        renderSunoSongWindow(root);
     }
 
-    let pepitoWidgetVisible = false;
-    try { pepitoWidgetVisible = localStorage.getItem('condaPepitoVisible') === 'true'; } catch (_) {}
+    // Pépito est désormais toujours actif dès qu'une classe compatible est connectée.
     let controlDockVisible = true;
     try { controlDockVisible = localStorage.getItem('condaControlDockVisible') !== 'false'; } catch (_) {}
     const isFifthGrade = () => /(?:^|\D)5\s*(?:e|ème|eme|[a-z])(?:\D|$)/i.test(String(activeClassName || ''));
@@ -1030,9 +1082,78 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         return hasClassContext && (!activeClassName || isFifthGrade());
     };
 
+    function renderSunoSongWindow(root) {
+        const existing = root.querySelector('.conda-slide-suno-modal');
+        if (!activeSunoSong) {
+            existing?.remove();
+            return;
+        }
+        const songUrl = String(activeSunoSong.embedUrl || activeSunoSong.url || '').trim();
+        const songKey = `${songUrl}|${String(activeSunoSong.name || '')}`;
+        if (existing && existing.dataset.songKey === songKey) {
+            return;
+        }
+        const titleLabel = `🎵 ${String(activeSunoSong.name || 'Chanson Suno')} · glisser`;
+        const panel = makeFloatingControlWindow(root, 'conda-slide-suno-modal', titleLabel);
+        panel.dataset.songKey = songKey;
+        const closeBtn = panel.querySelector('header button');
+        if (closeBtn) {
+            const onClose = (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                activeSunoSong = null;
+                panel.remove();
+                renderAllOverlays();
+            };
+            closeBtn.onpointerup = onClose;
+            closeBtn.onclick = onClose;
+        }
+
+        const metaBar = document.createElement('div');
+        metaBar.className = 'conda-suno-player-meta';
+        const modBadge = document.createElement('span');
+        modBadge.textContent = activeSunoSong.moduleTitle
+            ? `Superfiche · ${activeSunoSong.moduleTitle}`
+            : 'Chanson de la superfiche';
+        metaBar.appendChild(modBadge);
+        if (activeSunoSong.isSuno && activeSunoSong.songUrl) {
+            const extLink = document.createElement('a');
+            extLink.className = 'conda-suno-ext-link';
+            extLink.href = activeSunoSong.songUrl;
+            extLink.target = '_blank';
+            extLink.rel = 'noreferrer';
+            extLink.textContent = '↗ Ouvrir sur Suno';
+            extLink.onpointerdown = (e) => e.stopPropagation();
+            metaBar.appendChild(extLink);
+        }
+        panel.appendChild(metaBar);
+
+        const body = document.createElement('div');
+        body.className = 'conda-suno-player-body';
+        if (activeSunoSong.isSuno && activeSunoSong.embedUrl) {
+            const iframe = document.createElement('iframe');
+            iframe.className = 'conda-suno-player-iframe';
+            iframe.title = String(activeSunoSong.name || 'Lecteur Suno');
+            iframe.src = activeSunoSong.embedUrl;
+            iframe.allow = 'autoplay; encrypted-media; clipboard-write';
+            body.appendChild(iframe);
+        } else {
+            const audio = document.createElement('audio');
+            audio.className = 'conda-suno-player-audio';
+            audio.controls = true;
+            audio.autoplay = true;
+            const rawAudio = String(activeSunoSong.url || '');
+            audio.src = /^https?:\/\//i.test(rawAudio)
+                ? rawAudio
+                : `https://hgeoentraineur.onrender.com${rawAudio.startsWith('/') ? rawAudio : `/${rawAudio}`}`;
+            body.appendChild(audio);
+        }
+        panel.appendChild(body);
+    }
+
     function renderPepitoWidget(root) {
         let widget = root.querySelector('.conda-pepito-widget');
-        if (!canOfferPepito() || !pepitoWidgetVisible) {
+        if (!canOfferPepito()) {
             widget?.remove();
             return;
         }
@@ -1200,28 +1321,25 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         };
         updateNotesDockButton(notesButton);
 
-        let pepitoButton = dock.querySelector('.conda-slide-pepito-toggle');
-        if (!canOfferPepito()) {
-            pepitoButton?.remove();
-        } else {
-            if (!pepitoButton) {
-                pepitoButton = document.createElement('button');
-                pepitoButton.type = 'button';
-                pepitoButton.className = 'conda-slide-pepito-toggle';
-                dock.appendChild(pepitoButton);
-            }
-            pepitoButton.textContent = pepitoWidgetVisible ? 'PÉPITO ON' : 'PÉPITO';
-            pepitoButton.classList.toggle('active', pepitoWidgetVisible);
-            pepitoButton.onclick = (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                pepitoWidgetVisible = !pepitoWidgetVisible;
-                try { localStorage.setItem('condaPepitoVisible', String(pepitoWidgetVisible)); } catch (_) {}
-                renderPepitoWidget(root);
-                pepitoButton.textContent = pepitoWidgetVisible ? 'PÉPITO ON' : 'PÉPITO';
-                pepitoButton.classList.toggle('active', pepitoWidgetVisible);
-            };
+        // Pépito est toujours actif : on retire l'ancien bouton toggle s'il existe encore dans le DOM.
+        dock.querySelector('.conda-slide-pepito-toggle')?.remove();
+
+        let songsButton = dock.querySelector('.conda-slide-songs-toggle');
+        if (!songsButton) {
+            songsButton = document.createElement('button');
+            songsButton.type = 'button';
+            songsButton.className = 'conda-slide-songs-toggle';
+            songsButton.onpointerdown = (event) => event.stopPropagation();
+            dock.appendChild(songsButton);
         }
+        songsButton.textContent = activeSunoSong ? '🎵 CHANSONS ●' : '🎵 CHANSONS';
+        songsButton.title = 'Ouvrir les chansons Suno enregistrées dans les superfiches';
+        songsButton.classList.toggle('active', Boolean(songsMenuOpen || activeSunoSong));
+        songsButton.onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void toggleSongsMenu();
+        };
 
         let timerButton = dock.querySelector('.conda-slide-timer-toggle');
         if (!timerButton) {
@@ -1279,6 +1397,62 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
             });
         } else if (menu) {
             menu.remove();
+        }
+
+        let songsMenu = dock.querySelector('.conda-slide-songs-menu');
+        if (songsMenuOpen) {
+            if (!songsMenu) {
+                songsMenu = document.createElement('div');
+                songsMenu.className = 'conda-slide-songs-menu';
+                songsMenu.onpointerdown = (event) => event.stopPropagation();
+                dock.appendChild(songsMenu);
+            }
+            while (songsMenu.firstChild) songsMenu.removeChild(songsMenu.firstChild);
+
+            const menuTitle = document.createElement('div');
+            menuTitle.className = 'conda-slide-songs-menu-title';
+            menuTitle.textContent = '🎵 Chansons de la superfiche';
+            songsMenu.appendChild(menuTitle);
+
+            if (songsMenuLoading) {
+                const loadingSpan = document.createElement('span');
+                loadingSpan.textContent = 'Chargement des chansons…';
+                songsMenu.appendChild(loadingSpan);
+            } else if (songsMenuError) {
+                const errSpan = document.createElement('span');
+                errSpan.textContent = songsMenuError;
+                songsMenu.appendChild(errSpan);
+            } else if (!songsMenuRows.length) {
+                const emptySpan = document.createElement('span');
+                emptySpan.textContent = 'Aucune chanson enregistrée dans les superfiches.';
+                songsMenu.appendChild(emptySpan);
+            } else {
+                songsMenuRows.forEach((song) => {
+                    const choice = document.createElement('button');
+                    choice.type = 'button';
+                    const isPlaying = Boolean(activeSunoSong && String(activeSunoSong.embedUrl || activeSunoSong.url) === String(song.embedUrl || song.url));
+                    choice.className = `conda-song-choice-btn ${isPlaying ? 'is-active' : ''} ${song.isCurrentPresentation ? 'is-current' : ''}`;
+
+                    const rowTop = document.createElement('strong');
+                    rowTop.textContent = `${song.isSuno ? '🎵' : '🔊'} ${String(song.name || 'Chanson')}${isPlaying ? ' ●' : ''}`;
+                    choice.appendChild(rowTop);
+
+                    const rowSub = document.createElement('small');
+                    rowSub.textContent = song.isCurrentPresentation
+                        ? `★ ${song.moduleTitle || 'Cette présentation'}`
+                        : String(song.moduleTitle || 'Superfiche');
+                    choice.appendChild(rowSub);
+
+                    choice.onclick = (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openSelectedSong(song);
+                    };
+                    songsMenu.appendChild(choice);
+                });
+            }
+        } else if (songsMenu) {
+            songsMenu.remove();
         }
 
         let classMenu = dock.querySelector('.conda-slide-class-menu');

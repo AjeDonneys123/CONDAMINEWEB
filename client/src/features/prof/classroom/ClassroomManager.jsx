@@ -18,6 +18,8 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
     const [gridSize, setGridSize] = useState({ cols: 6, rows: 6 });
     const [separators, setSeparators] = useState([]);
     const [selectedStudent, setSelectedStudent] = useState(null);
+    const [isAddingScore, setIsAddingScore] = useState(false);
+    const [newScoreInput, setNewScoreInput] = useState('');
     const [loading, setLoading] = useState(true);
     const [iaLoading, setIaLoading] = useState(false);
     const [importPanelOpen, setImportPanelOpen] = useState(false);
@@ -918,6 +920,8 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
         setIncompleteSavedFeedback(false);
         setShowNoteInput(false);
         setIsEditingNickname(false);
+        setIsAddingScore(false);
+        setNewScoreInput('');
     };
 
     const saveFrenchExpression = async () => {
@@ -1195,7 +1199,11 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                 ? r.scores.map(g => ({ ...g }))
                 : [{ id: 'legacy', value: Number(r.baseScore ?? 13) + Number(r.bonuses || 0) * .5 - Number(r.crosses || 0) }];
             if (type === 'ADD_SCORE') {
-                const g = { id: optimisticScoreId, value: 13 };
+                const rawVal = extra && extra.value !== undefined && extra.value !== null && extra.value !== ''
+                    ? Number(String(extra.value).replace(',', '.'))
+                    : 13;
+                const safeVal = Number.isFinite(rawVal) ? Math.max(0, Math.min(20, rawVal)) : 13;
+                const g = { id: optimisticScoreId, value: safeVal };
                 scores.push(g);
                 r.selectedScoreId = g.id;
             }
@@ -1775,7 +1783,68 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                             <div className="drawer-grade-list">
                                 {getStudentGrades(selectedStudent).map(g => <button key={g.id} className={`drawer-grade-chip ${String(getSelectedGrade(selectedStudent)?.id) === String(g.id) ? 'selected' : ''} ${getGradeStateClass(g)} ${hasScoreDebt(selectedStudent) && String(g.id) === String(getMyStats(selectedStudent).forcedSixScoreId || getSelectedGrade(selectedStudent)?.id) ? 'debt' : ''}`} onClick={() => addBehavior(selectedStudent._id, 'SELECT_SCORE', {scoreId:g.id}, {keepDrawerOpen:true})}>{formatScore(g.value)}</button>)}
                             </div>
-                            <button className="act-btn btn-note" onClick={() => addBehavior(selectedStudent._id, 'ADD_SCORE', null, {keepDrawerOpen:true})}>+ AJOUTER NOTE</button>
+                            <button
+                                className="act-btn btn-note"
+                                onClick={() => {
+                                    setIsAddingScore((prev) => {
+                                        const next = !prev;
+                                        if (next) setNewScoreInput('');
+                                        return next;
+                                    });
+                                }}
+                            >
+                                + AJOUTER NOTE
+                            </button>
+                            {isAddingScore && (
+                                <form
+                                    className="add-score-inline-field"
+                                    onSubmit={(e) => {
+                                        e.preventDefault();
+                                        const normalized = String(newScoreInput || '').replace(',', '.').trim();
+                                        if (!normalized) return;
+                                        const parsed = Number(normalized);
+                                        if (!Number.isFinite(parsed)) return;
+                                        const clamped = Math.max(0, Math.min(20, parsed));
+                                        setIsAddingScore(false);
+                                        setNewScoreInput('');
+                                        addBehavior(selectedStudent._id, 'ADD_SCORE', { value: clamped }, { keepDrawerOpen: true });
+                                    }}
+                                >
+                                    <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        className="add-score-inline-input"
+                                        placeholder="Taper la note /20 (ex: 15,5)"
+                                        value={newScoreInput}
+                                        onChange={(e) => setNewScoreInput(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Escape') {
+                                                setIsAddingScore(false);
+                                                setNewScoreInput('');
+                                            }
+                                        }}
+                                        autoFocus
+                                    />
+                                    <button
+                                        type="submit"
+                                        className="add-score-inline-ok"
+                                        disabled={!Number.isFinite(Number(String(newScoreInput || '').replace(',', '.').trim())) || !String(newScoreInput || '').trim()}
+                                    >
+                                        OK
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="add-score-inline-cancel"
+                                        onClick={() => {
+                                            setIsAddingScore(false);
+                                            setNewScoreInput('');
+                                        }}
+                                        aria-label="Annuler"
+                                    >
+                                        ✕
+                                    </button>
+                                </form>
+                            )}
                             <button
                                 className="act-btn btn-note"
                                 disabled={getStudentGrades(selectedStudent).length <= 1}

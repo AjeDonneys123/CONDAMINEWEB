@@ -106,6 +106,13 @@ const extractSlideTextViaOcr = async ({ presentationId = '', pageObjectId = '', 
     }
 };
 
+const ensureOAuthClient = () => {
+    if (!oauth2Client && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+        ProfDrive.init();
+    }
+    return oauth2Client;
+};
+
 const ProfDrive = {
     init: () => {
         try {
@@ -130,7 +137,7 @@ const ProfDrive = {
     },
 
     grantFileWriterAccess: async (fileRef = '', writerEmail = '') => {
-        if (!oauth2Client) throw new Error('Drive non connecté');
+        if (!ensureOAuthClient()) throw new Error('Drive non connecté');
         const fileId = ProfDrive.extractSlidesPresentationId(fileRef) || String(fileRef || '').trim();
         if (!fileId) throw new Error('Présentation Google Slides introuvable');
         const emailAddress = String(writerEmail || '').trim().toLowerCase();
@@ -183,7 +190,7 @@ const ProfDrive = {
     },
 
     getFileStream: async (fileId) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         try {
             const drive = google.drive({ version: 'v3', auth: oauth2Client });
             const res = await drive.files.get(
@@ -198,7 +205,7 @@ const ProfDrive = {
     },
 
     getFileResponse: async (fileId, range = '') => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         try {
             const drive = google.drive({ version: 'v3', auth: oauth2Client });
             const opts = { responseType: 'stream', validateStatus: () => true };
@@ -219,14 +226,14 @@ const ProfDrive = {
     },
 
     deleteFile: async (fileId) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         if (!fileId) throw new Error("fileId manquant");
         const drive = google.drive({ version: 'v3', auth: oauth2Client });
         await drive.files.update({ fileId, resource: { trashed: true } });
     },
 
     getOrCreateFolder: async (name, parentId = null) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         try {
             const drive = google.drive({ version: 'v3', auth: oauth2Client });
             const q = `name = '${name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false ${parentId ? `and '${parentId}' in parents` : ''}`;
@@ -241,7 +248,7 @@ const ProfDrive = {
     },
 
     uploadFile: async (fileName, localPath, parentFolderId) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const prepared = await maybeTranscodeUpload({ localPath, originalName: fileName });
         const uploadPath = prepared.uploadPath || localPath;
         const uploadName = prepared.uploadName || fileName;
@@ -262,7 +269,7 @@ const ProfDrive = {
     },
 
     createGoogleDoc: async (title, parentFolderId = null) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const docs = google.docs({ version: 'v1', auth: oauth2Client });
         const drive = google.drive({ version: 'v3', auth: oauth2Client });
         const created = await docs.documents.create({
@@ -294,7 +301,7 @@ const ProfDrive = {
     },
 
     createGoogleSlides: async (title, parentFolderId = null) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const slides = google.slides({ version: 'v1', auth: oauth2Client });
         const drive = google.drive({ version: 'v3', auth: oauth2Client });
         const created = await slides.presentations.create({
@@ -326,7 +333,7 @@ const ProfDrive = {
     },
 
     splitGoogleSlidesByChapter: async (presentationRef = '') => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -385,7 +392,7 @@ const ProfDrive = {
     },
 
     createGoogleSlidesRange: async (presentationRef = '', startSlide = 1, endSlide = 1, title = '', options = {}) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -435,7 +442,7 @@ const ProfDrive = {
     },
 
     ensureNativeGoogleSlides: async (presentationRef = '') => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const drive = google.drive({ version: 'v3', auth: oauth2Client });
@@ -468,7 +475,7 @@ const ProfDrive = {
     },
 
     getGoogleDocStats: async (docId) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const docs = google.docs({ version: 'v1', auth: oauth2Client });
         const drive = google.drive({ version: 'v3', auth: oauth2Client });
         const [doc, revs] = await Promise.all([
@@ -491,7 +498,7 @@ const ProfDrive = {
     },
 
     replaceGoogleDocContent: async (docId, text = '', boldRanges = []) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         if (!docId) throw new Error("docId manquant");
         const docs = google.docs({ version: 'v1', auth: oauth2Client });
         const safeText = String(text || '');
@@ -544,7 +551,7 @@ const ProfDrive = {
     },
 
     getGoogleSlidesText: async (presentationRef, selectedSlideNumbers = []) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -586,7 +593,7 @@ const ProfDrive = {
     },
 
     getGoogleSlidesManifest: async (presentationRef, selectedSlideNumbers = [], filterCondition = '', includeThumbnails = true) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -674,7 +681,7 @@ const ProfDrive = {
     },
 
     getGoogleSlidesOutline: async (presentationRef = '') => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -691,7 +698,7 @@ const ProfDrive = {
     },
 
     getGoogleSlideThumbnailUrl: async (presentationRef = '', pageObjectId = '', slideNumber = 0) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -737,7 +744,7 @@ const ProfDrive = {
     },
 
     importGoogleSlidesToNativeModel: async (presentationRef = '') => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });
@@ -883,7 +890,7 @@ const ProfDrive = {
     },
 
     syncNativeSlideChangesToGoogleSlides: async (presentationRef = '', changes = []) => {
-        if (!oauth2Client) throw new Error("Drive non connecté");
+        if (!ensureOAuthClient()) throw new Error("Drive non connecté");
         const presentationId = ProfDrive.extractSlidesPresentationId(presentationRef);
         if (!presentationId) throw new Error("ID présentation introuvable");
         const slidesApi = google.slides({ version: 'v1', auth: oauth2Client });

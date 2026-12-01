@@ -256,19 +256,184 @@
     color: #f1f5f9;
 }
 
-.conda-slide-pepito-toggle {
+.conda-slide-songs-toggle {
     border: 0;
     border-radius: 999px;
-    padding: 10px 14px;
-    background: #0f766e;
+    padding: 10px 15px;
+    background: #d97706;
     color: #fff;
-    box-shadow: 0 8px 24px rgba(15, 118, 110, .35);
+    box-shadow: 0 8px 24px rgba(217, 119, 6, .38);
     font-size: 12px;
     font-weight: 950;
+    letter-spacing: .02em;
     cursor: pointer;
     white-space: nowrap;
+    transition: all .15s ease;
 }
-.conda-slide-pepito-toggle.active { background: #16a34a; }
+.conda-slide-songs-toggle:hover {
+    background: #b45309;
+    transform: translateY(-1px);
+}
+.conda-slide-songs-toggle.active {
+    background: #f59e0b;
+    box-shadow: 0 8px 26px rgba(245, 158, 11, .52);
+}
+
+.conda-slide-songs-menu {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 9px);
+    transform: translateX(-50%);
+    display: grid;
+    gap: 6px;
+    width: min(350px, 90vw);
+    max-height: min(50vh, 380px);
+    overflow-y: auto;
+    padding: 10px;
+    border: 2px solid rgba(245, 158, 11, .8);
+    border-radius: 14px;
+    background: rgba(15, 23, 42, .98);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, .6);
+    z-index: 2147483647 !important;
+    pointer-events: auto !important;
+    user-select: none !important;
+}
+.conda-slide-songs-menu-title {
+    font-size: 11px;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: #fcd34d;
+    padding: 2px 4px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    margin-bottom: 2px;
+}
+.conda-slide-songs-menu span {
+    padding: 10px 8px;
+    color: #cbd5e1;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+}
+.conda-song-choice-btn {
+    border: 1px solid rgba(252, 211, 77, .35);
+    border-radius: 10px;
+    padding: 9px 11px;
+    background: #fffbeb;
+    color: #78350f;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: all 0.15s ease;
+    pointer-events: auto !important;
+}
+.conda-song-choice-btn:hover {
+    background: #fde68a;
+    border-color: #f59e0b;
+    transform: translateX(2px);
+}
+.conda-song-choice-btn.is-current {
+    border-color: #f59e0b;
+    background: #fef3c7;
+}
+.conda-song-choice-btn.is-active {
+    background: #f59e0b;
+    border-color: #fbbf24;
+    color: #ffffff;
+}
+.conda-song-choice-btn strong {
+    font-size: 12px;
+    font-weight: 900;
+    line-height: 1.25;
+}
+.conda-song-choice-btn small {
+    font-size: 11px;
+    font-weight: 700;
+    opacity: 0.82;
+}
+
+.conda-slide-suno-modal {
+    position: fixed !important;
+    right: 24px !important;
+    bottom: 84px !important;
+    z-index: 2147483647 !important;
+    width: min(460px, 92vw) !important;
+    border: 2px solid #f59e0b !important;
+    border-radius: 18px !important;
+    background: rgba(15, 23, 42, .98) !important;
+    color: #f8fafc !important;
+    box-shadow: 0 22px 54px rgba(0, 0, 0, .58) !important;
+    overflow: hidden !important;
+    pointer-events: auto !important;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+}
+.conda-slide-suno-modal header {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    padding: 10px 14px !important;
+    background: linear-gradient(90deg, #b45309, #d97706) !important;
+    color: #ffffff !important;
+    font-size: 12px !important;
+    font-weight: 950 !important;
+    cursor: grab !important;
+    user-select: none !important;
+}
+.conda-slide-suno-modal header button {
+    border: 0 !important;
+    border-radius: 999px !important;
+    width: 26px !important;
+    height: 26px !important;
+    background: rgba(255, 255, 255, .22) !important;
+    color: #ffffff !important;
+    font-size: 17px !important;
+    font-weight: 950 !important;
+    line-height: 1 !important;
+    cursor: pointer !important;
+}
+.conda-slide-suno-modal header button:hover {
+    background: rgba(255, 255, 255, .36) !important;
+}
+.conda-suno-player-meta {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    padding: 8px 14px !important;
+    background: rgba(30, 41, 59, .95) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, .08) !important;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+    color: #cbd5e1 !important;
+}
+.conda-suno-ext-link {
+    color: #fcd34d !important;
+    text-decoration: none !important;
+    font-weight: 900 !important;
+    white-space: nowrap !important;
+}
+.conda-suno-ext-link:hover {
+    text-decoration: underline !important;
+}
+.conda-suno-player-body {
+    padding: 10px !important;
+    background: #0f172a !important;
+}
+.conda-suno-player-iframe {
+    display: block !important;
+    width: 100% !important;
+    height: 230px !important;
+    border: 0 !important;
+    border-radius: 12px !important;
+    background: #020617 !important;
+}
+.conda-suno-player-audio {
+    display: block !important;
+    width: 100% !important;
+}
 
 .conda-pepito-widget {
     position: fixed !important;

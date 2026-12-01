@@ -4,11 +4,14 @@ const mongoose = require('mongoose');
 const dotenv = require('dotenv');
 const path = require('path');
 const fetch = require('node-fetch');
+
+// Charger .env AVANT les modules qui initialisent Google Drive / IA au require.
+dotenv.config();
+
 const { getAiGuardStatus } = require('./services/aiGuard.service');
 const AIEngine = require('./core/ai.engine');
 const ProfDrive = require('./prof/core/drive.prof');
 
-dotenv.config();
 const app = express();
 app.set('trust proxy', 1);
 const port = process.env.PORT || 3000;
