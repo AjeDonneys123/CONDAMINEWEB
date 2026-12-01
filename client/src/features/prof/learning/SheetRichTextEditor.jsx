@@ -17,7 +17,7 @@ const COLORS = [
   ['#7c3aed', 'Violet'],
 ];
 
-const QUOTED_EXPECTED_PATTERN = /["“«]([^"”»\n]+)["”»]/g;
+const EXPECTED_PATTERN = /\[\[([^\]\n]+\|[^\]\n]+)\]\]|["“«]([^"”»\n]+)["”»]/g;
 
 const markQuotedTextNodes = (root) => {
   if (!root) return false;
@@ -26,20 +26,23 @@ const markQuotedTextNodes = (root) => {
   let node;
   while ((node = walker.nextNode())) {
     if (node.parentElement?.closest('[data-expected-word="true"]')) continue;
-    if (QUOTED_EXPECTED_PATTERN.test(node.nodeValue || '')) nodes.push(node);
-    QUOTED_EXPECTED_PATTERN.lastIndex = 0;
+    if (EXPECTED_PATTERN.test(node.nodeValue || '')) nodes.push(node);
+    EXPECTED_PATTERN.lastIndex = 0;
   }
   nodes.forEach((textNode) => {
     const source = textNode.nodeValue || '';
     const fragment = document.createDocumentFragment();
     let cursor = 0;
     let match;
-    QUOTED_EXPECTED_PATTERN.lastIndex = 0;
-    while ((match = QUOTED_EXPECTED_PATTERN.exec(source)) !== null) {
+    EXPECTED_PATTERN.lastIndex = 0;
+    while ((match = EXPECTED_PATTERN.exec(source)) !== null) {
       fragment.append(document.createTextNode(source.slice(cursor, match.index)));
       const strong = document.createElement('strong');
       strong.dataset.expectedWord = 'true';
-      strong.textContent = match[1];
+      // La syntaxe bornée reste visible dans l'éditeur professeur : réponse et
+      // placeholder sont ainsi clairement identifiables, tous deux en gras.
+      if (match[1]) strong.dataset.expectedSyntax = 'bounded';
+      strong.textContent = match[1] ? `[[${match[1]}]]` : match[2];
       fragment.append(strong);
       cursor = match.index + match[0].length;
     }
@@ -181,7 +184,11 @@ const serializePlainText = (root) => {
     if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const element = node;
-    if (element.matches('[data-expected-word="true"]')) return `"${element.textContent || ''}"`;
+    if (element.matches('[data-expected-word="true"]')) {
+      return element.dataset.expectedSyntax === 'bounded'
+        ? (element.textContent || '')
+        : `"${element.textContent || ''}"`;
+    }
     if (element.tagName === 'BR') return '\n';
     const content = Array.from(element.childNodes).map(visit).join('');
     return ['DIV', 'P', 'LI'].includes(element.tagName) ? `${content}\n` : content;
@@ -245,23 +252,22 @@ const applySheetHeadingColors = (root, numberedIdeasPlain = false) => {
       text = String(line.textContent || '').replace(/\u00a0/g, ' ').trim();
     }
     if (/^\d{1,2}\s*-\s+.+/.test(text)) {
-      if (numberedIdeasPlain) {
-        // En 5e/6e, les idées 1-, 2-… structurent la leçon mais ne sont pas
-        // des sous-titres : elles restent noires et normales. Les <strong>
-        // internes gardent naturellement le rôle de mots-clés.
-        line.style.color = '#111827';
-        line.style.fontWeight = '400';
-        line.removeAttribute('color');
-        convertUnderlinesToKeywords(line);
-        line.querySelectorAll('strong, b').forEach((keyword) => {
-          keyword.style.textDecoration = '';
-          keyword.style.color = '#111827';
-          keyword.style.fontWeight = '700';
-        });
-        return true;
-      }
-      line.style.color = '#16a34a';
-      line.style.fontWeight = '700';
+      // Les points des sous-superfiches sont toujours noirs. On neutralise
+      // aussi les couleurs héritées des spans collés/générés par l'IA.
+      line.style.color = '#111827';
+      line.style.fontWeight = '400';
+      line.removeAttribute('color');
+      convertUnderlinesToKeywords(line);
+      line.querySelectorAll('*').forEach((child) => {
+        child.style.color = '#111827';
+        child.removeAttribute('color');
+        if (!['STRONG', 'B'].includes(child.tagName)) child.style.fontWeight = '400';
+      });
+      line.querySelectorAll('strong, b, [data-expected-word="true"]').forEach((keyword) => {
+        keyword.style.textDecoration = '';
+        keyword.style.color = '#111827';
+        keyword.style.fontWeight = '700';
+      });
       return true;
     }
     return false;
