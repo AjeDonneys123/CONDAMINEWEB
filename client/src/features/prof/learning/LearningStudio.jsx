@@ -622,8 +622,19 @@ const parseManualQuestionBlocks = (raw = '') => {
 const toEmbedUrl = (rawUrl = '') => {
     const url = String(rawUrl || '').trim();
     if (!url) return '';
-    const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&#?/]+)/i);
-    if (yt?.[1]) return `https://www.youtube.com/embed/${yt[1]}?rel=0`;
+    try {
+        const parsed = new URL(url);
+        const host = parsed.hostname.replace(/^www\.|^m\./i, '');
+        if (host === 'youtu.be') {
+            const id = parsed.pathname.split('/').filter(Boolean)[0];
+            if (id) return `https://www.youtube.com/embed/${id}?rel=0`;
+        }
+        if (['youtube.com', 'youtube-nocookie.com'].includes(host)) {
+            const parts = parsed.pathname.split('/').filter(Boolean);
+            const id = parsed.searchParams.get('v') || (['embed', 'shorts', 'live'].includes(parts[0]) ? parts[1] : '');
+            if (id) return `https://www.youtube.com/embed/${id}?rel=0`;
+        }
+    } catch (_) {}
     const vimeo = url.match(/vimeo\.com\/(\d+)/i);
     if (vimeo?.[1]) return `https://player.vimeo.com/video/${vimeo[1]}`;
     return url;
@@ -5844,12 +5855,16 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         const embeddedUrl = toEmbedUrl(rawUrl);
         const isNotebookLm = /^(?:notebook|notebooklm)\.google\.com$/i.test(parsedUrl.hostname)
             && /\/notebook\/[a-z0-9-]+\/artifact\/[a-z0-9-]+/i.test(parsedUrl.pathname);
-        const isEmbed = isNotebookLm || embeddedUrl !== rawUrl || /(?:youtube\.com|youtu\.be|vimeo\.com)/i.test(rawUrl);
+        if (isNotebookLm) {
+            alert('NotebookLM ne permet pas d’intégrer sa vidéo dans une autre application. Dans NotebookLM, télécharge la vidéo, puis utilise « AJOUTER UNE VIDÉO » pour qu’elle reste lisible directement dans CondaWeb sur portable.');
+            return;
+        }
+        const isEmbed = embeddedUrl !== rawUrl || /(?:youtube\.com|youtu\.be|vimeo\.com)/i.test(rawUrl);
         const existing = Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length
             ? step.sheetMediaItems
             : (step.sheetMediaUrl ? [{ id: uid(), url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType, startSec: step.sheetMediaStartSec || 0, endSec: step.sheetMediaEndSec || 0 }] : []);
         updateStep(activeStep, {
-            sheetMediaItems: [...existing, { id: uid(), url: isNotebookLm ? rawUrl : (isEmbed ? embeddedUrl : rawUrl), name: isNotebookLm ? 'Vidéo NotebookLM' : 'Vidéo de la leçon', type: isNotebookLm ? 'video/notebooklm' : (isEmbed ? 'video/embed' : 'video/url'), startSec: 0, endSec: 0 }],
+            sheetMediaItems: [...existing, { id: uid(), url: isEmbed ? embeddedUrl : rawUrl, name: 'Vidéo de la leçon', type: isEmbed ? 'video/embed' : 'video/url', startSec: 0, endSec: 0 }],
             sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
             sheetMediaInheritedFromGeneral: false
         });
@@ -8365,7 +8380,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 const sunoEmbed = getSunoEmbedUrl(media);
                                                 const isSuno = isSunoEmbedMedia(media) && Boolean(sunoEmbed);
                                                 const isVideo = !isSuno && String(media.type || '').startsWith('video/');
-                                                const isEmbeddedVideo = isVideo && ['video/embed', 'video/notebooklm'].includes(String(media.type || ''));
+                                                const isEmbeddedVideo = isVideo && String(media.type || '') === 'video/embed';
                                                 const isNotebookLm = String(media.type || '') === 'video/notebooklm';
                                                 return (
                                                     <div key={media.id || mediaIndex} className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
@@ -8388,10 +8403,14 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                 className="w-full h-[180px] rounded-xl border border-slate-200 bg-slate-950"
                                                                 allow="autoplay; encrypted-media; clipboard-write"
                                                             />
+                                                        ) : isNotebookLm ? (
+                                                            <div className="rounded-lg bg-slate-50 p-4 text-center">
+                                                                <p className="text-xs font-bold text-slate-600">NotebookLM ne fournit pas de lecteur intégrable. La vidéo s’ouvre sur Google.</p>
+                                                                <a href={media.url} target="_blank" rel="noreferrer" className="mt-3 inline-flex rounded-lg bg-sky-600 px-3 py-2 text-xs font-black text-white">↗ Lire la vidéo dans NotebookLM</a>
+                                                            </div>
                                                         ) : isEmbeddedVideo ? (
                                                             <div>
-                                                                <iframe title={media.name || `Vidéo ${mediaIndex + 1}`} src={media.url} className="aspect-video w-full rounded-lg bg-slate-950" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
-                                                                {isNotebookLm && <a href={media.url} target="_blank" rel="noreferrer" className="mt-2 inline-flex rounded-lg bg-sky-600 px-3 py-2 text-xs font-black text-white">↗ Ouvrir la vidéo NotebookLM</a>}
+                                                                <iframe title={media.name || `Vidéo ${mediaIndex + 1}`} src={toEmbedUrl(media.url)} className="aspect-video w-full rounded-lg bg-slate-950" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
                                                             </div>
                                                         ) : isVideo
                                                             ? <video src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full max-h-56 rounded-lg bg-slate-950" />

@@ -1543,6 +1543,16 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                             <div className="plan-match-actions">
                                 <button className="btn-list-action btn-x" {...scoreHoldProps(s, -0.5)}>-0.5</button>
                                 <button className="btn-list-action btn-v" {...scoreHoldProps(s, 0.5)}>+0.5</button>
+                                <button
+                                    type="button"
+                                    className="btn-list-action btn-c"
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        handleOpenScanCapture(s);
+                                    }}
+                                    title={`Prendre une photo pour ${getDisplayName(s)}`}
+                                    aria-label={`Prendre une photo pour ${getDisplayName(s)}`}
+                                >📷</button>
                                 <button className="btn-list-action btn-c" onClick={() => handleOpenStudent(s)}>📝</button>
                             </div>
                         </div>

@@ -764,8 +764,19 @@ function evaluateQuestionAnswer(step = null, questionItem = null, answerText = '
 function toEmbedUrl(rawUrl = '') {
     const url = String(rawUrl || '').trim();
     if (!url) return '';
-    const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&#?/]+)/i);
-    if (yt?.[1]) return `https://www.youtube.com/embed/${yt[1]}?rel=0`;
+    try {
+        const parsed = new URL(url);
+        const host = parsed.hostname.replace(/^www\.|^m\./i, '');
+        if (host === 'youtu.be') {
+            const id = parsed.pathname.split('/').filter(Boolean)[0];
+            if (id) return `https://www.youtube.com/embed/${id}?rel=0`;
+        }
+        if (['youtube.com', 'youtube-nocookie.com'].includes(host)) {
+            const parts = parsed.pathname.split('/').filter(Boolean);
+            const id = parsed.searchParams.get('v') || (['embed', 'shorts', 'live'].includes(parts[0]) ? parts[1] : '');
+            if (id) return `https://www.youtube.com/embed/${id}?rel=0`;
+        }
+    } catch (_) {}
     const vimeo = url.match(/vimeo\.com\/(\d+)/i);
     if (vimeo?.[1]) return `https://player.vimeo.com/video/${vimeo[1]}`;
     return url;
@@ -3476,7 +3487,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             const sheetVideoUrl = associatedSheetVideo
                                 ? resolveDriveVideoUrl(associatedSheetVideo.url || '')
                                 : sectionVideoStep ? resolveDriveVideoUrl(sectionVideoStep.videoUrl || '') : '';
-                            const isAssociatedEmbed = ['video/embed', 'video/notebooklm'].includes(String(associatedSheetVideo?.type || ''));
+                            const isAssociatedEmbed = String(associatedSheetVideo?.type || '') === 'video/embed';
                             const isNotebookLmVideo = String(associatedSheetVideo?.type || '') === 'video/notebooklm';
                             const isSheetDirectVideo = sheetVideoUrl ? (!isAssociatedEmbed && isProbablyDirectVideo(sheetVideoUrl)) : false;
                             const sheetEmbedUrl = (() => {
@@ -3606,7 +3617,13 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                 <span>🎬 {availableSheetVideo.name || availableSheetVideo.title || 'Vidéo de la leçon'}</span>
                                                 <button type="button" onClick={() => setSheetVideoOpen(false)} className="rounded-lg bg-white/10 px-2 py-0.5 text-white hover:bg-white/20">✕ Fermer</button>
                                             </div>
-                                            {isSheetDirectVideo ? (
+                                            {isNotebookLmVideo ? (
+                                                <div className="space-y-3 bg-slate-50 p-5 text-center">
+                                                    <p className="text-sm font-bold text-slate-700">Cette vidéo est hébergée par NotebookLM et ne peut pas être lue dans CondaWeb.</p>
+                                                    <a href={sheetVideoUrl} target="_blank" rel="noreferrer" className="inline-flex rounded-xl bg-sky-600 px-5 py-3 text-sm font-black text-white">↗ Lire la vidéo dans NotebookLM</a>
+                                                    <p className="text-xs font-semibold text-slate-500">Une connexion Google peut être demandée selon les réglages de partage.</p>
+                                                </div>
+                                            ) : isSheetDirectVideo ? (
                                                 <video
                                                     src={sheetVideoUrl}
                                                     controls
@@ -3626,7 +3643,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                         allow="autoplay; encrypted-media; picture-in-picture"
                                                         allowFullScreen
                                                     />
-                                                    {isNotebookLmVideo && <a href={sheetVideoUrl} target="_blank" rel="noreferrer" className="block bg-sky-600 px-4 py-3 text-center text-sm font-black text-white">↗ Ouvrir la vidéo NotebookLM</a>}
                                                 </>
                                             )}
                                         </div>
