@@ -1375,7 +1375,9 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                         {student ? (
                             <div className={`student-card-drag ${draggingId === student._id ? 'dragging' : ''} ${getStudentStateClass(student)} ${student.hasFrenchVocabulary ? 'has-french-vocabulary' : ''} ${isTrainingStarLeader(student) ? 'has-training-leader' : ''} ${isSwapMode && String(swapSource?._id) === String(student._id) ? 'swap-source' : ''} ${isPlanFinderMatch(student) ? 'finder-hit' : ''} ${frenchMode && frenchStudentIds.includes(String(student._id)) ? 'french-selected' : ''} ${isLowestScorePriority(student) ? 'lowest-score-priority' : ''}`} style={draggingId === student._id && dragPosition ? { position: 'fixed', left: dragPosition.x, top: dragPosition.y, width: dragPosition.width, height: dragPosition.height, transform: 'translate(-50%, -50%) scale(1.08)', zIndex: 9999, pointerEvents: 'none', opacity: 0.92 } : undefined} onPointerDown={(event) => startStudentLongPress(student, event)} onPointerMove={handleStudentPointerMove} onPointerUp={handleStudentPointerUp} onPointerCancel={handleStudentPointerCancel} onPointerLeave={stopStudentLongPress} onClick={(event) => handleStudentCardClick(event, student)} title={isLowestScorePriority(student) ? `Priorité interrogation orale (note : ${formatScore(getStudentEffectiveScore(student))})` : undefined}>
                                 <div className="student-card-summary">
-                                    {getScanAverage(student) != null && <span className="student-scan-average" title="Moyenne des scans">📷 {formatScore(getScanAverage(student))}/5</span>}
+                                    {getScanAverage(student) != null
+                                        ? <span className="student-scan-average" title="Moyenne des scans corrigés">📷 {formatScore(getScanAverage(student))}/5</span>
+                                        : studentIdsWithScans.includes(String(student._id)) && <span className="student-scan-pending" title="Photo de devoir en attente de correction" aria-label="Photo de devoir en attente de correction" />}
                                     {getLearningChapterGrade(student) != null && <span className="student-learning-grade" title="Note d’apprentissage CondaWeb du chapitre">🧠 {formatScore(getLearningChapterGrade(student))}/20</span>}
                                 </div>
                                 {student.myNote && <div className="sc-note-badge">N</div>}
@@ -1383,7 +1385,7 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                                 <div className="sc-avatar-row">
                                     <div className="sc-avatar">{student.gender === 'F' ? '👧' : '👦'}</div>
                                 </div>
-                                <div className={`sc-name ${getMyStats(student).workIncomplete ? 'work-incomplete' : ''} ${studentIdsWithScans.includes(String(student._id)) ? 'has-scanned-homework' : ''}`}>{getDisplayName(student)}</div>
+                                <div className={`sc-name ${getMyStats(student).workIncomplete ? 'work-incomplete' : ''}`}>{getDisplayName(student)}</div>
                                 <div className="sc-lastname-initial">{student.lastName ? `${String(student.lastName).trim().charAt(0)}.` : ''}</div>
                                 <div className="sc-grades">{getStudentGrades(student).map(g => <span key={g.id} className={`sc-score positive ${getGradeStateClass(g)} ${hasScoreDebt(student) && String(g.id) === String(getMyStats(student).forcedSixScoreId || getSelectedGrade(student)?.id) ? 'debt' : ''}`}>{formatScore(g.value)}</span>)}</div>
                             </div>
@@ -1497,7 +1499,9 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                                         title={isLowestScorePriority(student) ? `Priorité interrogation orale (note : ${formatScore(getStudentEffectiveScore(student))})` : undefined}
                                     >
                                         <div className="student-card-summary">
-                                            {getScanAverage(student) != null && <span className="student-scan-average" title="Moyenne des scans">📷 {formatScore(getScanAverage(student))}/5</span>}
+                                            {getScanAverage(student) != null
+                                                ? <span className="student-scan-average" title="Moyenne des scans corrigés">📷 {formatScore(getScanAverage(student))}/5</span>
+                                                : studentIdsWithScans.includes(String(student._id)) && <span className="student-scan-pending" title="Photo de devoir en attente de correction" aria-label="Photo de devoir en attente de correction" />}
                                             {getLearningChapterGrade(student) != null && <span className="student-learning-grade" title="Note d’apprentissage CondaWeb du chapitre">🧠 {formatScore(getLearningChapterGrade(student))}/20</span>}
                                         </div>
                                         <div className="sc-avatar">{student.gender === 'F' ? '👧' : '👦'}</div>

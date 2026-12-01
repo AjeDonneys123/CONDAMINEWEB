@@ -461,18 +461,11 @@
     filter: drop-shadow(0 1px 0 #fff);
 }
 .student-card-drag.has-training-leader .sc-realizations { left: 23px; }
-.sc-name.has-scanned-homework {
-    color: #fff !important;
-    background: #7c3aed;
-    border-radius: 8px;
-    padding: 3px 9px;
-    box-shadow: 0 3px 8px rgba(124, 58, 237, 0.3);
-}
-
 /* --- REALIZATIONS BADGES --- */
 .student-card-summary { position: absolute; inset: 3px 3px auto; z-index: 50; display: flex; align-items: center; justify-content: space-between; gap: 3px; pointer-events: none; }
 .student-card-summary span { max-width: 48%; overflow: hidden; border: 1px solid; border-radius: 999px; padding: 2px 4px; font-size: .47rem; font-weight: 950; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
 .student-scan-average { border-color: #bae6fd !important; background: #f0f9ff; color: #0369a1; }
+.student-card-summary .student-scan-pending { width: 11px; height: 11px; flex: 0 0 11px; padding: 0; border: 2px solid #38bdf8; border-radius: 3px; background: #e0f2fe; box-shadow: 0 1px 3px rgba(3, 105, 161, .25); }
 .student-learning-grade { margin-left: auto; border-color: #c4b5fd !important; background: #f5f3ff; color: #6d28d9; }
 .sc-realizations { 
     position: absolute; 
