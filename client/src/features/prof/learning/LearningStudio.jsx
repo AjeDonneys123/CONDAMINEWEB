@@ -5842,12 +5842,14 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         }
         if (!['http:', 'https:'].includes(parsedUrl.protocol)) return alert('Lien vidéo invalide.');
         const embeddedUrl = toEmbedUrl(rawUrl);
-        const isEmbed = embeddedUrl !== rawUrl || /(?:youtube\.com|youtu\.be|vimeo\.com)/i.test(rawUrl);
+        const isNotebookLm = /^(?:notebook|notebooklm)\.google\.com$/i.test(parsedUrl.hostname)
+            && /\/notebook\/[a-z0-9-]+\/artifact\/[a-z0-9-]+/i.test(parsedUrl.pathname);
+        const isEmbed = isNotebookLm || embeddedUrl !== rawUrl || /(?:youtube\.com|youtu\.be|vimeo\.com)/i.test(rawUrl);
         const existing = Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length
             ? step.sheetMediaItems
             : (step.sheetMediaUrl ? [{ id: uid(), url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType, startSec: step.sheetMediaStartSec || 0, endSec: step.sheetMediaEndSec || 0 }] : []);
         updateStep(activeStep, {
-            sheetMediaItems: [...existing, { id: uid(), url: isEmbed ? embeddedUrl : rawUrl, name: 'Vidéo de la leçon', type: isEmbed ? 'video/embed' : 'video/url', startSec: 0, endSec: 0 }],
+            sheetMediaItems: [...existing, { id: uid(), url: isNotebookLm ? rawUrl : (isEmbed ? embeddedUrl : rawUrl), name: isNotebookLm ? 'Vidéo NotebookLM' : 'Vidéo de la leçon', type: isNotebookLm ? 'video/notebooklm' : (isEmbed ? 'video/embed' : 'video/url'), startSec: 0, endSec: 0 }],
             sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
             sheetMediaInheritedFromGeneral: false
         });
@@ -8363,7 +8365,8 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 const sunoEmbed = getSunoEmbedUrl(media);
                                                 const isSuno = isSunoEmbedMedia(media) && Boolean(sunoEmbed);
                                                 const isVideo = !isSuno && String(media.type || '').startsWith('video/');
-                                                const isEmbeddedVideo = isVideo && String(media.type || '') === 'video/embed';
+                                                const isEmbeddedVideo = isVideo && ['video/embed', 'video/notebooklm'].includes(String(media.type || ''));
+                                                const isNotebookLm = String(media.type || '') === 'video/notebooklm';
                                                 return (
                                                     <div key={media.id || mediaIndex} className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
                                                         <div className="mb-2 flex items-center gap-2">
@@ -8386,7 +8389,10 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                 allow="autoplay; encrypted-media; clipboard-write"
                                                             />
                                                         ) : isEmbeddedVideo ? (
-                                                            <iframe title={media.name || `Vidéo ${mediaIndex + 1}`} src={media.url} className="aspect-video w-full rounded-lg bg-slate-950" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+                                                            <div>
+                                                                <iframe title={media.name || `Vidéo ${mediaIndex + 1}`} src={media.url} className="aspect-video w-full rounded-lg bg-slate-950" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+                                                                {isNotebookLm && <a href={media.url} target="_blank" rel="noreferrer" className="mt-2 inline-flex rounded-lg bg-sky-600 px-3 py-2 text-xs font-black text-white">↗ Ouvrir la vidéo NotebookLM</a>}
+                                                            </div>
                                                         ) : isVideo
                                                             ? <video src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full max-h-56 rounded-lg bg-slate-950" />
                                                             : <audio src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full" />}

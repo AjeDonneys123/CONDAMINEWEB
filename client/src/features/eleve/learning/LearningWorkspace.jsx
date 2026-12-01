@@ -3476,7 +3476,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             const sheetVideoUrl = associatedSheetVideo
                                 ? resolveDriveVideoUrl(associatedSheetVideo.url || '')
                                 : sectionVideoStep ? resolveDriveVideoUrl(sectionVideoStep.videoUrl || '') : '';
-                            const isAssociatedEmbed = String(associatedSheetVideo?.type || '') === 'video/embed';
+                            const isAssociatedEmbed = ['video/embed', 'video/notebooklm'].includes(String(associatedSheetVideo?.type || ''));
+                            const isNotebookLmVideo = String(associatedSheetVideo?.type || '') === 'video/notebooklm';
                             const isSheetDirectVideo = sheetVideoUrl ? (!isAssociatedEmbed && isProbablyDirectVideo(sheetVideoUrl)) : false;
                             const sheetEmbedUrl = (() => {
                                 if (!sheetVideoUrl || isSheetDirectVideo) return '';
@@ -3617,13 +3618,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     }}
                                                 />
                                             ) : (
-                                                <iframe
-                                                    title="video-lecon"
-                                                    src={sheetEmbedUrl}
-                                                    className="w-full aspect-video bg-black"
-                                                    allow="autoplay; encrypted-media; picture-in-picture"
-                                                    allowFullScreen
-                                                />
+                                                <>
+                                                    <iframe
+                                                        title="video-lecon"
+                                                        src={sheetEmbedUrl}
+                                                        className="w-full aspect-video bg-black"
+                                                        allow="autoplay; encrypted-media; picture-in-picture"
+                                                        allowFullScreen
+                                                    />
+                                                    {isNotebookLmVideo && <a href={sheetVideoUrl} target="_blank" rel="noreferrer" className="block bg-sky-600 px-4 py-3 text-center text-sm font-black text-white">↗ Ouvrir la vidéo NotebookLM</a>}
+                                                </>
                                             )}
                                         </div>
                                     )}
