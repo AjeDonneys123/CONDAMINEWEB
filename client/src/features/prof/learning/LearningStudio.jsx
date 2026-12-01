@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../../services/api';
 import StudioDistributionSidebar from '../components/StudioDistributionSidebar';
 import { resolveBackendAssetUrl, resolveDriveAssetUrl } from '../../../utils/driveUrl';
+import { getSunoEmbedUrl, isSunoEmbedMedia, parseSunoUrl } from '../../../utils/sunoUrl';
 import SheetRichTextEditor from './SheetRichTextEditor';
 import CollaborativeSuperfiche from '../../eleve/learning/CollaborativeSuperfiche';
 import { startSpeechRecognitionWithFallback } from '../../../utils/speechRecognitionWithFallback';
@@ -51,20 +52,22 @@ const renderFillBlankDetectionPreview = (value = '', placeholder = '') => {
 
 const extractBlankItem = (raw = '') => {
     const trimmed = String(raw || '').trim();
-    // Syntaxe bornée actuelle : [[Réponse attendue|Indice court]].
-    // Les délimiteurs rendent la fin de la réponse non ambiguë, même avec des espaces.
-    const bounded = trimmed.match(/^\[\[([\s\S]+?)\|([\s\S]+?)\]\]$/);
-    if (bounded) {
-        return {
-            answer: String(bounded[1] || '').trim(),
-            placeholder: String(bounded[2] || '').trim()
-        };
+    if (!trimmed) return { answer: '', placeholder: '' };
+    // Syntaxe bornée [[Réponse attendue|Indice court]] ou directe Réponse attendue|Indice court.
+    const unwrapped = trimmed.replace(/^\[\[\s*/, '').replace(/\s*\]\]$/, '').trim();
+    const pipeIdx = unwrapped.indexOf('|');
+    if (pipeIdx > 0) {
+        const answer = unwrapped.slice(0, pipeIdx).replace(/^[\[\s]+|[\]\s]+$/g, '').trim();
+        const placeholder = unwrapped.slice(pipeIdx + 1).replace(/^[\[\s]+|[\]\s]+$/g, '').trim();
+        if (answer) {
+            return { answer, placeholder };
+        }
     }
     // Priorité au séparateur underscore '_' : motOuExpressionAttendu_PlaceHolderIndice
-    const lastUnderscore = trimmed.lastIndexOf('_');
-    if (lastUnderscore > 0 && lastUnderscore < trimmed.length - 1) {
-        const answer = trimmed.slice(0, lastUnderscore).trim();
-        const placeholder = trimmed.slice(lastUnderscore + 1).trim();
+    const lastUnderscore = unwrapped.lastIndexOf('_');
+    if (lastUnderscore > 0 && lastUnderscore < unwrapped.length - 1) {
+        const answer = unwrapped.slice(0, lastUnderscore).trim();
+        const placeholder = unwrapped.slice(lastUnderscore + 1).trim();
         if (answer && placeholder) {
             return {
                 answer,
@@ -73,12 +76,12 @@ const extractBlankItem = (raw = '') => {
         }
     }
     // Rétrocompatibilité avec le tiret '-' (hors dates et mots composés)
-    const lastDash = trimmed.lastIndexOf('-');
-    if (lastDash > 0 && lastDash < trimmed.length - 1) {
-        const potentialAnswer = trimmed.slice(0, lastDash).trim();
-        const potentialPlaceholder = trimmed.slice(lastDash + 1).trim();
+    const lastDash = unwrapped.lastIndexOf('-');
+    if (lastDash > 0 && lastDash < unwrapped.length - 1) {
+        const potentialAnswer = unwrapped.slice(0, lastDash).trim();
+        const potentialPlaceholder = unwrapped.slice(lastDash + 1).trim();
         const isDateRange = /^\d+$/.test(potentialAnswer) && /^\d+$/.test(potentialPlaceholder);
-        const isCompound = /^(?:états-unis|nord-pas-de-calais|saint-[a-zà-ÿ]+|garde-à-vous)$/i.test(trimmed);
+        const isCompound = /^(?:états-unis|nord-pas-de-calais|saint-[a-zà-ÿ]+|garde-à-vous)$/i.test(unwrapped);
         if (!isDateRange && !isCompound && potentialPlaceholder) {
             return {
                 answer: potentialAnswer,
@@ -87,7 +90,7 @@ const extractBlankItem = (raw = '') => {
         }
     }
     return {
-        answer: trimmed,
+        answer: unwrapped,
         placeholder: ''
     };
 };
@@ -2034,6 +2037,9 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const [showGeneralSheetBuilder, setShowGeneralSheetBuilder] = useState(false);
     const [showCollaborativeModal, setShowCollaborativeModal] = useState(false);
     const [generalSheetMedia, setGeneralSheetMedia] = useState(null);
+    const [generalSheetSunoInput, setGeneralSheetSunoInput] = useState('');
+    const [stepSunoInput, setStepSunoInput] = useState('');
+    const [resolvingSunoMedia, setResolvingSunoMedia] = useState(false);
     const [generalSheetCourses, setGeneralSheetCourses] = useState([]);
     const [generalSheetCoursesLoading, setGeneralSheetCoursesLoading] = useState(false);
     const [generalSheetCourseAutomatic, setGeneralSheetCourseAutomatic] = useState(false);
@@ -5713,6 +5719,72 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             if (event?.target) event.target.value = null;
         }
     };
+    const resolveSunoMediaInput = async (rawInput) => {
+        const cleaned = String(rawInput || '').trim();
+        if (!cleaned) {
+            throw new Error('Colle d’abord un lien Suno (ex: https://suno.com/song/... ou https://suno.com/s/...).');
+        }
+        const parsed = parseSunoUrl(cleaned);
+        if (parsed?.kind === 'embed') {
+            return {
+                url: parsed.embedUrl,
+                name: 'Chanson Suno',
+                type: 'suno/embed',
+                startSec: 0,
+                endSec: 0
+            };
+        }
+        if (parsed?.kind === 'short') {
+            const response = await fetch(`/api/learning/resolve-suno?url=${encodeURIComponent(parsed.url)}`);
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || !result?.embedUrl) {
+                throw new Error(result?.error || 'Impossible de résoudre ce lien court Suno.');
+            }
+            return {
+                url: result.embedUrl,
+                name: result.title || 'Chanson Suno',
+                type: 'suno/embed',
+                startSec: 0,
+                endSec: 0
+            };
+        }
+        throw new Error('Lien Suno non reconnu. Colle une adresse suno.com/song/..., suno.com/embed/..., suno.com/s/... ou le code <iframe> Suno.');
+    };
+    const handleAddStepSuno = async () => {
+        if (!step || step.type !== 'sheet') return;
+        setResolvingSunoMedia(true);
+        try {
+            const sunoMedia = await resolveSunoMediaInput(stepSunoInput);
+            const existing = Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length
+                ? step.sheetMediaItems
+                : (step.sheetMediaUrl ? [{
+                    id: uid(), url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType,
+                    startSec: step.sheetMediaStartSec || 0, endSec: step.sheetMediaEndSec || 0
+                }] : []);
+            updateStep(activeStep, {
+                sheetMediaItems: [...existing, { id: uid(), ...sunoMedia }],
+                sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
+                sheetMediaInheritedFromGeneral: false
+            });
+            setStepSunoInput('');
+        } catch (error) {
+            alert(error.message || 'Impossible d’ajouter ce lien Suno.');
+        } finally {
+            setResolvingSunoMedia(false);
+        }
+    };
+    const handleAddGeneralSheetSuno = async () => {
+        setResolvingSunoMedia(true);
+        try {
+            const sunoMedia = await resolveSunoMediaInput(generalSheetSunoInput);
+            setGeneralSheetMedia(sunoMedia);
+            setGeneralSheetSunoInput('');
+        } catch (error) {
+            alert(error.message || 'Impossible d’ajouter ce lien Suno.');
+        } finally {
+            setResolvingSunoMedia(false);
+        }
+    };
     const handleGeneralSheetMediaFile = async (event) => {
         const file = event?.target?.files?.[0];
         if (!file) return;
@@ -6396,13 +6468,23 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         generalSheetDraftRef.current = { text, html };
         setGeneralSheetText(text);
         setGeneralSheetHtml(html);
-        setGeneralSheetMedia(master?.sheetMediaUrl ? {
-            url: master.sheetMediaUrl,
-            name: master.sheetMediaName,
-            type: master.sheetMediaType,
-            startSec: Number(master.sheetMediaStartSec || 0),
-            endSec: Number(master.sheetMediaEndSec || 0)
+        const masterFirstMedia = (Array.isArray(master?.sheetMediaItems) && master.sheetMediaItems.length > 0)
+            ? master.sheetMediaItems[0]
+            : (master?.sheetMediaUrl ? {
+                url: master.sheetMediaUrl,
+                name: master.sheetMediaName,
+                type: master.sheetMediaType,
+                startSec: Number(master.sheetMediaStartSec || 0),
+                endSec: Number(master.sheetMediaEndSec || 0)
+            } : null);
+        setGeneralSheetMedia(masterFirstMedia ? {
+            url: masterFirstMedia.url,
+            name: masterFirstMedia.name,
+            type: masterFirstMedia.type,
+            startSec: Number(masterFirstMedia.startSec || 0),
+            endSec: Number(masterFirstMedia.endSec || 0)
         } : null);
+        setGeneralSheetSunoInput('');
         setShowGeneralSheetBuilder(true);
     };
 
@@ -7691,19 +7773,72 @@ VÉRIFICATION AVANT DE RÉPONDRE
                             </div>
                             <div className="mb-4 rounded-2xl border-2 border-violet-200 bg-violet-50 p-4">
                                 <div className="font-black text-violet-900">🎵 Chanson / audio de la fiche générale</div>
-                                <div className="mt-1 text-xs font-bold text-violet-700">Sans découpage, la chanson entière sera présente dans toutes les sous-fiches créées.</div>
+                                <div className="mt-1 text-xs font-bold text-violet-700">Importe un MP3 ou colle un lien Suno (`suno.com/song/...`, `suno.com/s/...` ou iframe). Sans découpage, la chanson sera disponible dans toutes les sous-fiches.</div>
                                 <input ref={generalSheetMediaInputRef} type="file" accept=".mp3,audio/mpeg,audio/*" className="hidden" onChange={handleGeneralSheetMediaFile} />
-                                <button type="button" className="v84-res-btn upload mt-3 !bg-violet-600 !text-white !border-violet-700" onClick={() => generalSheetMediaInputRef.current?.click()} disabled={uploadingSheetMedia}>
-                                    {uploadingSheetMedia ? 'Import…' : (generalSheetMedia?.url ? 'Remplacer le MP3 / audio' : 'Ajouter un MP3 / audio')}
-                                </button>
-                                {generalSheetMedia?.url && (
-                                    <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-white p-3 text-sm font-black text-slate-700">
-                                        <span>🎵 {generalSheetMedia.name || 'Média ajouté'}</span>
-                                        <label>Début <input type="number" min="0" className="ml-1 w-20 rounded border p-1" value={generalSheetMedia.startSec || 0} onChange={(e) => setGeneralSheetMedia((value) => ({ ...value, startSec: Math.max(0, Number(e.target.value || 0)) }))} /></label>
-                                        <label>Fin <input type="number" min="0" className="ml-1 w-20 rounded border p-1" value={generalSheetMedia.endSec || 0} onChange={(e) => setGeneralSheetMedia((value) => ({ ...value, endSec: Math.max(0, Number(e.target.value || 0)) }))} /></label>
-                                        <button type="button" className="text-red-600 underline" onClick={() => setGeneralSheetMedia(null)}>Retirer</button>
+                                <div className="mt-3 flex flex-wrap items-center gap-2">
+                                    <button type="button" className="v84-res-btn upload !bg-violet-600 !text-white !border-violet-700" onClick={() => generalSheetMediaInputRef.current?.click()} disabled={uploadingSheetMedia || resolvingSunoMedia}>
+                                        {uploadingSheetMedia ? 'Import…' : (generalSheetMedia?.url ? 'Remplacer par un MP3' : 'Ajouter un MP3 / audio')}
+                                    </button>
+                                    <div className="flex flex-1 min-w-[260px] items-center gap-2">
+                                        <input
+                                            type="text"
+                                            className="v84-ans-input !m-0 flex-1 bg-white text-xs"
+                                            placeholder="Coller un lien Suno (ex: https://suno.com/song/...)"
+                                            value={generalSheetSunoInput}
+                                            onChange={(e) => setGeneralSheetSunoInput(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                    e.preventDefault();
+                                                    handleAddGeneralSheetSuno();
+                                                }
+                                            }}
+                                            disabled={resolvingSunoMedia}
+                                        />
+                                        <button
+                                            type="button"
+                                            className="v84-res-btn upload whitespace-nowrap !border-amber-400 !bg-amber-500 !text-white"
+                                            onClick={handleAddGeneralSheetSuno}
+                                            disabled={resolvingSunoMedia || !generalSheetSunoInput.trim()}
+                                        >
+                                            {resolvingSunoMedia ? 'Chargement…' : '🎵 Lien Suno'}
+                                        </button>
                                     </div>
-                                )}
+                                </div>
+                                {generalSheetMedia?.url && (() => {
+                                    const sunoEmbed = getSunoEmbedUrl(generalSheetMedia);
+                                    const isSuno = isSunoEmbedMedia(generalSheetMedia) && Boolean(sunoEmbed);
+                                    return (
+                                        <div className="mt-3 rounded-xl bg-white p-3 text-sm font-black text-slate-700 space-y-2">
+                                            <div className="flex flex-wrap items-center gap-3">
+                                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">
+                                                    {isSuno ? '🎵 Suno' : '🎵 Audio'}
+                                                </span>
+                                                <input
+                                                    type="text"
+                                                    className="flex-1 min-w-[160px] rounded border border-slate-200 px-2 py-1 text-xs font-bold text-slate-800"
+                                                    value={generalSheetMedia.name || ''}
+                                                    placeholder="Titre de la chanson"
+                                                    onChange={(e) => setGeneralSheetMedia((value) => ({ ...value, name: e.target.value }))}
+                                                />
+                                                {!isSuno && (
+                                                    <>
+                                                        <label className="text-xs">Début <input type="number" min="0" className="ml-1 w-20 rounded border p-1" value={generalSheetMedia.startSec || 0} onChange={(e) => setGeneralSheetMedia((value) => ({ ...value, startSec: Math.max(0, Number(e.target.value || 0)) }))} /></label>
+                                                        <label className="text-xs">Fin <input type="number" min="0" className="ml-1 w-20 rounded border p-1" value={generalSheetMedia.endSec || 0} onChange={(e) => setGeneralSheetMedia((value) => ({ ...value, endSec: Math.max(0, Number(e.target.value || 0)) }))} /></label>
+                                                    </>
+                                                )}
+                                                <button type="button" className="text-xs text-red-600 underline" onClick={() => setGeneralSheetMedia(null)}>Retirer</button>
+                                            </div>
+                                            {isSuno && (
+                                                <iframe
+                                                    title={generalSheetMedia.name || 'Chanson Suno'}
+                                                    src={sunoEmbed}
+                                                    className="w-full h-[180px] rounded-xl border border-slate-200 bg-slate-950"
+                                                    allow="autoplay; encrypted-media; clipboard-write"
+                                                />
+                                            )}
+                                        </div>
+                                    );
+                                })()}
                             </div>
                             <SheetRichTextEditor
                                 html={generalSheetHtml}
@@ -8018,7 +8153,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                     />
                                     <div className="mt-5 rounded-2xl border-2 border-violet-200 bg-violet-50 p-4">
                                         <div className="text-base font-black text-violet-900">🎵 Chanson / audio associé à cette fiche</div>
-                                        <div className="mt-1 text-xs font-bold text-violet-700">Ajoute un MP3. Le découpage début/fin est celui que les élèves écouteront.</div>
+                                        <div className="mt-1 text-xs font-bold text-violet-700">Importe un MP3 ou colle un lien Suno (`suno.com/song/...`, `suno.com/s/...` ou iframe). Pour un MP3, le découpage début/fin est respecté côté élève.</div>
                                         <input
                                             ref={sheetMediaInputRef}
                                             type="file"
@@ -8026,27 +8161,98 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             className="hidden"
                                             onChange={handleSheetMediaFile}
                                         />
-                                        <button
-                                            type="button"
-                                            className="v84-res-btn upload mt-3 bg-violet-600 text-white border-violet-700"
-                                            onClick={() => sheetMediaInputRef.current?.click()}
-                                            disabled={uploadingSheetMedia}
-                                        >
-                                            {uploadingSheetMedia ? 'Import de la chanson…' : 'Ajouter un MP3 / audio'}
-                                        </button>
-                                        {(Array.isArray(step.sheetMediaItems) ? step.sheetMediaItems : (step.sheetMediaUrl ? [{ id: 'legacy', url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType, startSec: step.sheetMediaStartSec, endSec: step.sheetMediaEndSec }] : [])).map((media, mediaIndex) => (
-                                            <div key={media.id || mediaIndex} className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
-                                                <div className="mb-2 text-sm font-black text-slate-700">🎵 {media.name || `Chanson ${mediaIndex + 1}`}</div>
-                                                {String(media.type || '').startsWith('video/')
-                                                    ? <video src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full max-h-56 rounded-lg bg-slate-950" />
-                                                    : <audio src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full" />}
-                                                <div className="mt-3 grid grid-cols-2 gap-3">
-                                                    <label className="text-xs font-black text-slate-600">✂️ Début (sec)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.startSec || 0)} onChange={(e) => updateStep(activeStep, { sheetMediaItems: step.sheetMediaItems.map((item, index) => index === mediaIndex ? { ...item, startSec: Math.max(0, Number(e.target.value || 0)) } : item) })} /></label>
-                                                    <label className="text-xs font-black text-slate-600">✂️ Fin (sec, 0 = entier)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.endSec || 0)} onChange={(e) => updateStep(activeStep, { sheetMediaItems: step.sheetMediaItems.map((item, index) => index === mediaIndex ? { ...item, endSec: Math.max(0, Number(e.target.value || 0)) } : item) })} /></label>
-                                                </div>
-                                                <button type="button" className="mt-3 text-xs font-black text-red-600 underline" onClick={() => updateStep(activeStep, { sheetMediaItems: step.sheetMediaItems.filter((_, index) => index !== mediaIndex) })}>Retirer cette chanson</button>
+                                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                                            <button
+                                                type="button"
+                                                className="v84-res-btn upload bg-violet-600 text-white border-violet-700"
+                                                onClick={() => sheetMediaInputRef.current?.click()}
+                                                disabled={uploadingSheetMedia || resolvingSunoMedia}
+                                            >
+                                                {uploadingSheetMedia ? 'Import de la chanson…' : 'Ajouter un MP3 / audio'}
+                                            </button>
+                                            <div className="flex flex-1 min-w-[240px] items-center gap-2">
+                                                <input
+                                                    type="text"
+                                                    className="v84-ans-input !m-0 flex-1 bg-white text-xs"
+                                                    placeholder="Coller un lien Suno (ex: https://suno.com/song/...)"
+                                                    value={stepSunoInput}
+                                                    onChange={(e) => setStepSunoInput(e.target.value)}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Enter') {
+                                                            e.preventDefault();
+                                                            handleAddStepSuno();
+                                                        }
+                                                    }}
+                                                    disabled={resolvingSunoMedia}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="v84-res-btn upload whitespace-nowrap !border-amber-400 !bg-amber-500 !text-white"
+                                                    onClick={handleAddStepSuno}
+                                                    disabled={resolvingSunoMedia || !stepSunoInput.trim()}
+                                                >
+                                                    {resolvingSunoMedia ? 'Chargement…' : '🎵 Lien Suno'}
+                                                </button>
                                             </div>
-                                        ))}
+                                        </div>
+                                        {(() => {
+                                            const currentMediaItems = (Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length > 0)
+                                                ? step.sheetMediaItems
+                                                : (step.sheetMediaUrl ? [{
+                                                    id: 'legacy',
+                                                    url: step.sheetMediaUrl,
+                                                    name: step.sheetMediaName,
+                                                    type: step.sheetMediaType,
+                                                    startSec: step.sheetMediaStartSec || 0,
+                                                    endSec: step.sheetMediaEndSec || 0
+                                                }] : []);
+                                            const commitMediaItems = (nextItems) => updateStep(activeStep, {
+                                                sheetMediaItems: nextItems,
+                                                sheetMediaUrl: '',
+                                                sheetMediaName: '',
+                                                sheetMediaType: '',
+                                                sheetMediaStartSec: 0,
+                                                sheetMediaEndSec: 0,
+                                                sheetMediaInheritedFromGeneral: false
+                                            });
+                                            return currentMediaItems.map((media, mediaIndex) => {
+                                                const sunoEmbed = getSunoEmbedUrl(media);
+                                                const isSuno = isSunoEmbedMedia(media) && Boolean(sunoEmbed);
+                                                return (
+                                                    <div key={media.id || mediaIndex} className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
+                                                        <div className="mb-2 flex items-center gap-2">
+                                                            <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-black text-amber-800">
+                                                                {isSuno ? '🎵 Suno' : '🎵 Audio'}
+                                                            </span>
+                                                            <input
+                                                                type="text"
+                                                                className="flex-1 rounded border border-slate-200 px-2 py-1 text-xs font-black text-slate-700"
+                                                                value={media.name || ''}
+                                                                placeholder={`Chanson ${mediaIndex + 1}`}
+                                                                onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, name: e.target.value } : item))}
+                                                            />
+                                                        </div>
+                                                        {isSuno ? (
+                                                            <iframe
+                                                                title={media.name || `Chanson Suno ${mediaIndex + 1}`}
+                                                                src={sunoEmbed}
+                                                                className="w-full h-[180px] rounded-xl border border-slate-200 bg-slate-950"
+                                                                allow="autoplay; encrypted-media; clipboard-write"
+                                                            />
+                                                        ) : String(media.type || '').startsWith('video/')
+                                                            ? <video src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full max-h-56 rounded-lg bg-slate-950" />
+                                                            : <audio src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full" />}
+                                                        {!isSuno && (
+                                                            <div className="mt-3 grid grid-cols-2 gap-3">
+                                                                <label className="text-xs font-black text-slate-600">✂️ Début (sec)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.startSec || 0)} onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, startSec: Math.max(0, Number(e.target.value || 0)) } : item))} /></label>
+                                                                <label className="text-xs font-black text-slate-600">✂️ Fin (sec, 0 = entier)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.endSec || 0)} onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, endSec: Math.max(0, Number(e.target.value || 0)) } : item))} /></label>
+                                                            </div>
+                                                        )}
+                                                        <button type="button" className="mt-3 text-xs font-black text-red-600 underline" onClick={() => commitMediaItems(currentMediaItems.filter((_, index) => index !== mediaIndex))}>Retirer cette chanson</button>
+                                                    </div>
+                                                );
+                                            });
+                                        })()}
                                     </div>
                                     <div className="mt-2">
                                         <button

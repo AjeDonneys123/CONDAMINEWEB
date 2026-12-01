@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './LearningWorkspace.css';
 import CollaborativeSuperfiche from './CollaborativeSuperfiche';
 import { resolveBackendAssetUrl, resolveDriveAssetUrl, resolveDriveVideoUrl } from '../../../utils/driveUrl';
+import { getSunoEmbedUrl, getSunoSongUrl, isSunoEmbedMedia } from '../../../utils/sunoUrl';
 import { awardStudentStars } from '../utils/studentStars';
 import { startSpeechRecognitionWithFallback } from '../../../utils/speechRecognitionWithFallback';
 
@@ -18,13 +19,35 @@ const normalize = (txt = '') =>
         .replace(/\s+/g, ' ')
         .trim();
 
-const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKey = '') => {
-    const expected = String(expectedRaw || '').trim();
+const DIFFICULTY_RANK = { easy: 0, medium: 1, hard: 2 };
+
+const stripPlaceholderFromChoice = (val = '') => {
+    const trimmed = String(val || '').trim();
+    if (!trimmed) return '';
+    const unwrapped = trimmed.replace(/^\[\[\s*/, '').replace(/\s*\]\]$/, '').trim();
+    const pipeIdx = unwrapped.indexOf('|');
+    if (pipeIdx > 0) {
+        return unwrapped.slice(0, pipeIdx).replace(/^[\[\s]+|[\]\s]+$/g, '').trim();
+    }
+    return unwrapped;
+};
+
+const classifyTermCategory = (value = '') => {
+    const clean = String(value || '').trim();
+    if (!clean) return 'other';
+    if (/^\d{3,4}$/.test(clean)) return 'year';
+    if (/^\d/.test(clean) || /\d/.test(clean)) return 'number';
+    if (/^(?:[A-ZÀ-ÖØ-Þ]|(?:Le|La|Les|L'|L’)\s+[A-ZÀ-ÖØ-Þ])/.test(clean)) return 'proper';
+    return 'common';
+};
+
+const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKey = '', modulePool = []) => {
+    const expected = stripPlaceholderFromChoice(expectedRaw);
     if (!expected) return [];
     const unique = [];
     const seen = new Set();
     const push = (val) => {
-        const clean = String(val || '').trim();
+        const clean = stripPlaceholderFromChoice(val);
         const k = clean.toLowerCase();
         if (!clean || seen.has(k)) return;
         seen.add(k);
@@ -32,9 +55,11 @@ const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKe
     };
     push(expected);
     (Array.isArray(savedChoices) ? savedChoices : []).forEach(push);
-    // Si la reponse est une annee pure (ex: 610) et qu'il manque des distracteurs,
-    // generer des annees plausibles plutot que de melanger des categories.
-    if (unique.length < 4 && /^\d{3,4}$/.test(expected)) {
+
+    const category = classifyTermCategory(expected);
+    // Compléter uniquement avec des distracteurs de même catégorie si d'anciennes fiches
+    // n'avaient pas encore enregistré leurs 4 choix en base.
+    if (unique.length < 4 && category === 'year') {
         const year = Number.parseInt(expected, 10);
         const offsets = year < 1000 ? [-40, 12, 22, -25, 38] : (year < 1800 ? [-15, 10, 26, -30] : [-12, 6, 15, -6]);
         const maxYear = new Date().getFullYear();
@@ -44,6 +69,29 @@ const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKe
             if (c > 0 && c <= maxYear && c !== year) push(String(c));
         }
     }
+    if (unique.length < 4 && Array.isArray(modulePool) && modulePool.length > 0) {
+        const sameCategory = modulePool
+            .map((entry) => stripPlaceholderFromChoice(entry))
+            .filter((entry) => entry && classifyTermCategory(entry) === category);
+        for (const candidate of sameCategory) {
+            if (unique.length >= 4) break;
+            push(candidate);
+        }
+    }
+    if (unique.length < 4 && category === 'number') {
+        const numMatch = expected.match(/\d+/);
+        if (numMatch) {
+            const base = Number.parseInt(numMatch[0], 10);
+            for (const delta of [1, -1, 2, 5, 10]) {
+                if (unique.length >= 4) break;
+                const next = base + delta;
+                if (next > 0 && next !== base) {
+                    push(expected.replace(numMatch[0], String(next)));
+                }
+            }
+        }
+    }
+
     const list = unique.slice(0, 4);
     if (list.length < 2) return [];
     const seed = String(seedKey || expected).split('').reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) % 997, 7);
@@ -55,7 +103,7 @@ const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKe
 
 const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) => {
     // Reconstruit uniquement la ligne/phrase contenant targetIndex,
-    // avec les autres trous de la meme ligne affiches comme texte normal.
+    // avec les autres trous de la meme ligne affiches comme texte normal (jamais avec |indice).
     let before = '';
     for (let i = targetIndex; i >= 0; i -= 1) {
         const chunk = String(parts[i] || '');
@@ -65,7 +113,7 @@ const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) =>
             break;
         }
         before = chunk + before;
-        if (i > 0) before = String(blanks[i - 1]?.raw || '') + before;
+        if (i > 0) before = stripPlaceholderFromChoice(blanks[i - 1]?.raw || '') + before;
     }
     let after = '';
     for (let i = targetIndex + 1; i < parts.length; i += 1) {
@@ -76,7 +124,7 @@ const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) =>
             break;
         }
         after += chunk;
-        if (i < blanks.length) after += String(blanks[i]?.raw || '');
+        if (i < blanks.length) after += stripPlaceholderFromChoice(blanks[i]?.raw || '');
     }
     const cleanBefore = before
         .replace(/^\s*(?:partie\s+)?(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+)[^\n]*$/i, '')
@@ -130,6 +178,7 @@ const shuffled = (rows = []) => [...rows].sort(() => Math.random() - 0.5);
 
 const cleanLearningPoint = (text = '') => String(text || '')
     .replace(/\[\[([\s\S]+?)\|[\s\S]+?\]\]/g, '$1')
+    .replace(/["“«]([^"”»|]+)\|[^"”»]+["”»]/g, '$1')
     .replace(/_[A-Za-zÀ-ÿ]+/g, '')
     .trim();
 
@@ -277,18 +326,22 @@ const snippetKeywords = (snippets = []) =>
 
 const extractBlankItem = (raw = '') => {
     const trimmed = String(raw || '').trim();
-    const bounded = trimmed.match(/^\[\[([\s\S]+?)\|([\s\S]+?)\]\]$/);
-    if (bounded) {
-        return {
-            answer: String(bounded[1] || '').trim(),
-            placeholder: String(bounded[2] || '').trim()
-        };
+    if (!trimmed) return { answer: '', placeholder: '' };
+    const unwrapped = trimmed.replace(/^\[\[\s*/, '').replace(/\s*\]\]$/, '').trim();
+    // Priorité absolue au séparateur '|' (syntaxe [[Réponse|Indice]] ou Réponse|Indice)
+    const pipeIdx = unwrapped.indexOf('|');
+    if (pipeIdx > 0) {
+        const answer = unwrapped.slice(0, pipeIdx).replace(/^[\[\s]+|[\]\s]+$/g, '').trim();
+        const placeholder = unwrapped.slice(pipeIdx + 1).replace(/^[\[\s]+|[\]\s]+$/g, '').trim();
+        if (answer) {
+            return { answer, placeholder };
+        }
     }
     // Priorité au séparateur underscore '_' : motOuExpressionAttendu_PlaceHolderIndice
-    const lastUnderscore = trimmed.lastIndexOf('_');
-    if (lastUnderscore > 0 && lastUnderscore < trimmed.length - 1) {
-        const answer = trimmed.slice(0, lastUnderscore).trim();
-        const placeholder = trimmed.slice(lastUnderscore + 1).trim();
+    const lastUnderscore = unwrapped.lastIndexOf('_');
+    if (lastUnderscore > 0 && lastUnderscore < unwrapped.length - 1) {
+        const answer = unwrapped.slice(0, lastUnderscore).trim();
+        const placeholder = unwrapped.slice(lastUnderscore + 1).trim();
         if (answer && placeholder) {
             return {
                 answer,
@@ -297,12 +350,12 @@ const extractBlankItem = (raw = '') => {
         }
     }
     // Rétrocompatibilité avec le tiret '-' (hors dates et mots composés)
-    const lastDash = trimmed.lastIndexOf('-');
-    if (lastDash > 0 && lastDash < trimmed.length - 1) {
-        const potentialAnswer = trimmed.slice(0, lastDash).trim();
-        const potentialPlaceholder = trimmed.slice(lastDash + 1).trim();
+    const lastDash = unwrapped.lastIndexOf('-');
+    if (lastDash > 0 && lastDash < unwrapped.length - 1) {
+        const potentialAnswer = unwrapped.slice(0, lastDash).trim();
+        const potentialPlaceholder = unwrapped.slice(lastDash + 1).trim();
         const isDateRange = /^\d+$/.test(potentialAnswer) && /^\d+$/.test(potentialPlaceholder);
-        const isCompound = /^(?:états-unis|nord-pas-de-calais|saint-[a-zà-ÿ]+|garde-à-vous)$/i.test(trimmed);
+        const isCompound = /^(?:états-unis|nord-pas-de-calais|saint-[a-zà-ÿ]+|garde-à-vous)$/i.test(unwrapped);
         if (!isDateRange && !isCompound && potentialPlaceholder) {
             return {
                 answer: potentialAnswer,
@@ -311,7 +364,7 @@ const extractBlankItem = (raw = '') => {
         }
     }
     return {
-        answer: trimmed,
+        answer: unwrapped,
         placeholder: ''
     };
 };
@@ -852,6 +905,8 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [easyQuizCursor, setEasyQuizCursor] = useState({});
     const [easyQuizWrongChoices, setEasyQuizWrongChoices] = useState({});
     const [fillDifficultyOverride, setFillDifficultyOverride] = useState({});
+    const [exerciseMaxDifficulty, setExerciseMaxDifficulty] = useState({});
+    const [sheetChosenDifficulty, setSheetChosenDifficulty] = useState({});
     const [fillCardCursor, setFillCardCursor] = useState({});
     const [fillCardFeedback, setFillCardFeedback] = useState({});
     const [fillCardCompleted, setFillCardCompleted] = useState({});
@@ -3048,10 +3103,61 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             return byTier;
         })()
         : -1;
+    const linkedEasyQuizStepIndex = currentStep?.type === 'sheet' && !isInformationalOnly
+        ? (() => {
+            const byLink = steps.findIndex((s) => s?.type === 'quiz'
+                && String(s?.autoLinkedSheetId || '') === String(currentStep?.id || ''));
+            if (byLink >= 0) return byLink;
+            if (steps[stepIndex + 1]?.type === 'quiz') return stepIndex + 1;
+            return steps.findIndex((s) => s?.type === 'quiz'
+                && String(s?.sectionId || '') === String(currentStep?.sectionId || '')
+                && Number(s?.tierIndex || 0) === Number(currentStep?.tierIndex || 0));
+        })()
+        : -1;
+    const linkedSheetStepIndex = ['question', 'quiz'].includes(String(currentStep?.type || ''))
+        ? (() => {
+            const byId = String(currentStep?.autoLinkedSheetId || '').trim();
+            if (byId) {
+                const idx = steps.findIndex((s) => s?.type === 'sheet' && String(s?.id || '') === byId);
+                if (idx >= 0) return idx;
+            }
+            if (stepIndex > 0 && steps[stepIndex - 1]?.type === 'sheet' && !steps[stepIndex - 1]?.informationalOnly) {
+                return stepIndex - 1;
+            }
+            const bySectionTier = steps.findIndex((s) => s?.type === 'sheet'
+                && !s?.informationalOnly
+                && String(s?.sectionId || '') === String(currentStep?.sectionId || '')
+                && Number(s?.tierIndex || 0) === Number(currentStep?.tierIndex || 0));
+            if (bySectionTier >= 0) return bySectionTier;
+            for (let i = stepIndex - 1; i >= 0; i -= 1) {
+                if (steps[i]?.type === 'sheet' && !steps[i]?.informationalOnly) return i;
+            }
+            return -1;
+        })()
+        : -1;
+    const moduleBlankAnswerPool = useMemo(() => {
+        const pool = [];
+        const seen = new Set();
+        (Array.isArray(steps) ? steps : []).forEach((st) => {
+            if (st?.type !== 'question') return;
+            const pairs = Array.isArray(st?.questionAnswerPairs) ? st.questionAnswerPairs : [];
+            pairs.forEach((pair) => {
+                const parsed = parseFillBlankText(pair?.question || '');
+                parsed.answers.forEach((ans) => {
+                    const clean = stripPlaceholderFromChoice(ans);
+                    const k = clean.toLowerCase();
+                    if (!clean || seen.has(k)) return;
+                    seen.add(k);
+                    pool.push(clean);
+                });
+            });
+        });
+        return pool;
+    }, [steps]);
     const isTieredLessonSheet = currentStep?.type === 'sheet'
         && !isInformationalOnly
         && !showCollaborativeSheet
-        && (linkedQuestionStepIndex >= 0 || Number(currentStep?.tierIndex || 0) > 0);
+        && (linkedQuestionStepIndex >= 0 || linkedEasyQuizStepIndex >= 0 || Number(currentStep?.tierIndex || 0) > 0);
 
     const recordTierLevelPassed = (stepObj, level = 'easy') => {
         const tierKey = String(stepObj?.autoLinkedSheetId || stepObj?.id || '');
@@ -3111,15 +3217,41 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         awardLearningStars(`sheet:${currentStep?.id || stepIndex}`, 3);
         const nextValidated = new Set([...validated, stepIndex]);
         setValidated(nextValidated);
+        const linkedQuestion = linkedQuestionStepIndex >= 0 ? steps[linkedQuestionStepIndex] : null;
+        const linkedQuestionHasEasy = Array.isArray(linkedQuestion?.easyQuizQuestions)
+            && linkedQuestion.easyQuizQuestions.some((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2);
+        if (level === 'easy' && !linkedQuestionHasEasy && linkedEasyQuizStepIndex >= 0) {
+            const quizStep = steps[linkedEasyQuizStepIndex];
+            const quizKey = String(quizStep?.id || linkedEasyQuizStepIndex);
+            setEasyQuizSelections((prev) => ({ ...prev, [quizKey]: {} }));
+            setEasyQuizWrongChoices((prev) => ({ ...prev, [quizKey]: {} }));
+            setEasyQuizCursor((prev) => ({ ...prev, [quizKey]: 0 }));
+            setGateHint('');
+            setStepIndex(linkedEasyQuizStepIndex);
+            return;
+        }
         if (linkedQuestionStepIndex >= 0) {
             const targetStep = steps[linkedQuestionStepIndex];
             const targetKey = String(targetStep?.id || linkedQuestionStepIndex);
-            setFillDifficultyOverride((prev) => ({ ...prev, [targetKey]: level }));
+            const effectiveStart = (level === 'easy' && !linkedQuestionHasEasy) ? 'medium' : level;
+            setFillDifficultyOverride((prev) => ({ ...prev, [targetKey]: effectiveStart }));
+            setExerciseMaxDifficulty((prev) => ({ ...prev, [targetKey]: effectiveStart }));
+            setEasyQuizSelections((prev) => ({ ...prev, [targetKey]: {} }));
+            setEasyQuizWrongChoices((prev) => ({ ...prev, [targetKey]: {} }));
             setEasyQuizCursor((prev) => ({ ...prev, [targetKey]: 0 }));
+            setFillCardCompleted((prev) => ({ ...prev, [targetKey]: {} }));
+            setFillCardFeedback((prev) => ({ ...prev, [targetKey]: {} }));
             setFillCardCursor((prev) => ({ ...prev, [targetKey]: 0 }));
             setGateHint('');
             setStepIndex(linkedQuestionStepIndex);
+            return;
         }
+        if (linkedEasyQuizStepIndex >= 0) {
+            setGateHint('');
+            setStepIndex(linkedEasyQuizStepIndex);
+            return;
+        }
+        void handleValidate();
     };
 
     useEffect(() => {
@@ -3371,7 +3503,13 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             disabled={!availableSheetSong}
                                             onClick={() => {
                                                 setSheetVideoOpen(false);
-                                                setSheetAudioOpen((prev) => !prev);
+                                                setSheetAudioOpen((prev) => {
+                                                    const next = !prev;
+                                                    if (next && availableSheetSong && isSunoEmbedMedia(availableSheetSong)) {
+                                                        awardLearningStars(`media:${currentStep.id || stepIndex}:${availableSheetSong.id}`, 2, 'video');
+                                                    }
+                                                    return next;
+                                                });
                                             }}
                                             title={availableSheetSong ? 'Écouter la chanson de la leçon' : 'Aucune chanson ajoutée'}
                                             className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
@@ -3402,23 +3540,56 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         </button>
                                     </div>
 
-                                    {sheetAudioOpen && availableSheetSong && (
-                                        <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/70 p-3">
-                                            <div className="mb-1.5 flex items-center justify-between text-xs font-black text-amber-900">
-                                                <span>🎵 {availableSheetSong.name || 'Chanson de la leçon'}</span>
-                                                <button type="button" onClick={() => setSheetAudioOpen(false)} className="text-amber-700 hover:text-amber-950">✕</button>
+                                    {sheetAudioOpen && availableSheetSong && (() => {
+                                        const sunoEmbedUrl = getSunoEmbedUrl(availableSheetSong);
+                                        const sunoSongUrl = getSunoSongUrl(availableSheetSong);
+                                        const isSuno = isSunoEmbedMedia(availableSheetSong) && Boolean(sunoEmbedUrl);
+                                        if (isSuno) {
+                                            return (
+                                                <div className="rounded-2xl border-2 border-amber-300 bg-slate-950 overflow-hidden shadow-sm">
+                                                    <div className="flex items-center justify-between gap-2 bg-amber-500 px-3 py-2 text-xs font-black text-white">
+                                                        <span className="truncate">🎵 {availableSheetSong.name || 'Chanson Suno'}</span>
+                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                            {sunoSongUrl && (
+                                                                <a
+                                                                    href={sunoSongUrl}
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="rounded-lg bg-white/20 px-2 py-0.5 text-[11px] font-black text-white hover:bg-white/30"
+                                                                >
+                                                                    ↗ Suno
+                                                                </a>
+                                                            )}
+                                                            <button type="button" onClick={() => setSheetAudioOpen(false)} className="rounded-lg bg-white/20 px-2 py-0.5 text-white hover:bg-white/30">✕</button>
+                                                        </div>
+                                                    </div>
+                                                    <iframe
+                                                        title={availableSheetSong.name || 'Chanson Suno'}
+                                                        src={sunoEmbedUrl}
+                                                        className="block w-full h-[220px] border-0 bg-slate-950"
+                                                        allow="autoplay; encrypted-media; clipboard-write"
+                                                    />
+                                                </div>
+                                            );
+                                        }
+                                        return (
+                                            <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/70 p-3">
+                                                <div className="mb-1.5 flex items-center justify-between text-xs font-black text-amber-900">
+                                                    <span>🎵 {availableSheetSong.name || 'Chanson de la leçon'}</span>
+                                                    <button type="button" onClick={() => setSheetAudioOpen(false)} className="text-amber-700 hover:text-amber-950">✕</button>
+                                                </div>
+                                                <audio
+                                                    src={availableSheetSong.url}
+                                                    controls
+                                                    autoPlay
+                                                    className="w-full"
+                                                    onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${availableSheetSong.id}`, 2, 'video')}
+                                                    onLoadedMetadata={(e) => { if (availableSheetSong.startSec > 0) e.currentTarget.currentTime = availableSheetSong.startSec; }}
+                                                    onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, availableSheetSong)}
+                                                />
                                             </div>
-                                            <audio
-                                                src={availableSheetSong.url}
-                                                controls
-                                                autoPlay
-                                                className="w-full"
-                                                onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${availableSheetSong.id}`, 2, 'video')}
-                                                onLoadedMetadata={(e) => { if (availableSheetSong.startSec > 0) e.currentTarget.currentTime = availableSheetSong.startSec; }}
-                                                onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, availableSheetSong)}
-                                            />
-                                        </div>
-                                    )}
+                                        );
+                                    })()}
 
                                     {sheetVideoOpen && sectionVideoStep && (
                                         <div className="rounded-2xl border-2 border-rose-200 bg-slate-950 overflow-hidden">
@@ -3483,6 +3654,68 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             </div>
                                         )}
                                     </div>
+
+                                    {/* Pied de fiche : choix du niveau avant de lancer les exercices */}
+                                    {(() => {
+                                        const linkedQ = linkedQuestionStepIndex >= 0 ? steps[linkedQuestionStepIndex] : null;
+                                        const hasEasyOnTier = (Array.isArray(linkedQ?.easyQuizQuestions)
+                                            && linkedQ.easyQuizQuestions.some((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2))
+                                            || linkedEasyQuizStepIndex >= 0;
+                                        const availableLevels = [
+                                            ...(hasEasyOnTier ? [{ id: 'easy', dot: '🟢', label: 'Facile', activeCls: 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-xs' }] : []),
+                                            { id: 'medium', dot: '🔵', label: 'Moyen', activeCls: 'border-blue-500 bg-blue-50 text-blue-900 shadow-xs' },
+                                            { id: 'hard', dot: '🟣', label: 'Difficile', activeCls: 'border-violet-500 bg-violet-50 text-violet-900 shadow-xs' }
+                                        ];
+                                        const defaultChoice = (requestedDifficulty && availableLevels.some((l) => l.id === requestedDifficulty))
+                                            ? requestedDifficulty
+                                            : (hasEasyOnTier && !tierLevels.easy
+                                                ? 'easy'
+                                                : (!tierLevels.medium ? 'medium' : 'hard'));
+                                        const selectedChoice = (sheetChosenDifficulty[tierKey] && availableLevels.some((l) => l.id === sheetChosenDifficulty[tierKey]))
+                                            ? sheetChosenDifficulty[tierKey]
+                                            : defaultChoice;
+                                        const selectedMeta = availableLevels.find((l) => l.id === selectedChoice) || availableLevels[0];
+                                        return (
+                                            <div className="rounded-3xl border-2 border-emerald-200 bg-gradient-to-b from-emerald-50/70 to-white p-4 shadow-xs space-y-3">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="text-sm font-black text-emerald-950">
+                                                        🎯 Choisis ton niveau avant de commencer
+                                                    </div>
+                                                    <span className="text-[11px] font-bold text-slate-500">
+                                                        (tu pourras baisser en cours d’exo, pas monter)
+                                                    </span>
+                                                </div>
+                                                <div className={`grid gap-2 ${availableLevels.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                                                    {availableLevels.map((lvl) => {
+                                                        const isSelected = selectedChoice === lvl.id;
+                                                        const isPassed = tierLevels?.[lvl.id] === true;
+                                                        return (
+                                                            <button
+                                                                key={lvl.id}
+                                                                type="button"
+                                                                onClick={() => setSheetChosenDifficulty((prev) => ({ ...prev, [tierKey]: lvl.id }))}
+                                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-2.5 text-xs font-black transition sm:text-sm ${
+                                                                    isSelected
+                                                                        ? lvl.activeCls
+                                                                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                                                }`}
+                                                            >
+                                                                <span>{lvl.dot} {lvl.label}</span>
+                                                                {isPassed && <span className="text-[10px] font-black text-emerald-600">✓ Validé</span>}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => launchTierLevelFromSheet(selectedChoice)}
+                                                    className="w-full rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-black text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.99] sm:text-base"
+                                                >
+                                                    ✅ Leçon apprise · Lancer les exercices ({selectedMeta.dot} {selectedMeta.label}) →
+                                                </button>
+                                            </div>
+                                        );
+                                    })()}
 
                                 </div>
                             );
@@ -3672,20 +3905,40 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             {activeOral && <span className="text-red-600">Question orale en attente</span>}
                         </div>
                         {sheetMediaItems.map((media) => {
-                            const isVideo = String(media.type || '').startsWith('video/') || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(media.url);
+                            const sunoEmbedUrl = getSunoEmbedUrl(media);
+                            const sunoSongUrl = getSunoSongUrl(media);
+                            const isSuno = isSunoEmbedMedia(media) && Boolean(sunoEmbedUrl);
+                            const isVideo = !isSuno && (String(media.type || '').startsWith('video/') || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(media.url));
                             return (
                                 <aside key={media.id} className="learning-sheet-media" aria-label={`Chanson ${media.name || ''}`}>
-                                    <div className="learning-sheet-media-title">🎵 {media.name || 'Chanson / audio'}</div>
-                                    <div className="learning-sheet-media-subtitle">{media.endSec > media.startSec ? `Extrait : ${media.startSec}s à ${media.endSec}s` : 'Écoute complète'}</div>
-                                    {isVideo ? <video src={media.url} controls className="learning-sheet-media-player" onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${media.id}`, 2, 'video')} onLoadedMetadata={(e) => { if (media.startSec > 0) e.currentTarget.currentTime = media.startSec; }} onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, media)} />
+                                    <div className="learning-sheet-media-title">🎵 {media.name || (isSuno ? 'Chanson Suno' : 'Chanson / audio')}</div>
+                                    {!isSuno && (
+                                        <div className="learning-sheet-media-subtitle">{media.endSec > media.startSec ? `Extrait : ${media.startSec}s à ${media.endSec}s` : 'Écoute complète'}</div>
+                                    )}
+                                    {isSuno ? (
+                                        <iframe
+                                            title={media.name || 'Chanson Suno'}
+                                            src={sunoEmbedUrl}
+                                            className="w-full h-[220px] rounded-xl border-0 bg-slate-950"
+                                            allow="autoplay; encrypted-media; clipboard-write"
+                                        />
+                                    ) : isVideo ? <video src={media.url} controls className="learning-sheet-media-player" onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${media.id}`, 2, 'video')} onLoadedMetadata={(e) => { if (media.startSec > 0) e.currentTarget.currentTime = media.startSec; }} onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, media)} />
                                         : <audio src={media.url} controls className="learning-sheet-media-player" onPlay={() => awardLearningStars(`media:${currentStep.id || stepIndex}:${media.id}`, 2, 'video')} onLoadedMetadata={(e) => { if (media.startSec > 0) e.currentTarget.currentTime = media.startSec; }} onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, media)} />}
-                                    <a className="learning-sheet-media-download" href={media.url} download={media.name || 'chanson.mp3'}>
-                                        ⬇ Télécharger la chanson
-                                    </a>
+                                    {isSuno ? (
+                                        sunoSongUrl && (
+                                            <a className="learning-sheet-media-download" href={sunoSongUrl} target="_blank" rel="noreferrer">
+                                                ↗ Ouvrir sur Suno
+                                            </a>
+                                        )
+                                    ) : (
+                                        <a className="learning-sheet-media-download" href={media.url} download={media.name || 'chanson.mp3'}>
+                                            ⬇ Télécharger la chanson
+                                        </a>
+                                    )}
                                 </aside>
                             );
                         })}
-                        {sheetMediaItems.length > 0 && (
+                        {sheetMediaItems.some((media) => !isSunoEmbedMedia(media)) && (
                             <div className="learning-study-toggle-row">
                                 <button className="learning-btn ghost" onClick={() => document.querySelector('.learning-sheet-media-player')?.play?.()}>
                                     🎵 Jouer la chanson
@@ -3824,13 +4077,35 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 ✓ J’ai fini de regarder
                             </button>
                         )}
-                        {moduleSongItems.length > 0 && (
-                            <div className="learning-sheet-media">
-                                <div className="learning-sheet-media-title">🎵 {moduleSongItems[0].name || 'Chanson de la séquence'}</div>
-                                <audio src={moduleSongItems[0].url} controls className="learning-sheet-media-player" onPlay={() => awardLearningStars(`module-song:${moduleSongItems[0].id}`, 2, 'video')} onLoadedMetadata={(e) => { if (moduleSongItems[0].startSec > 0) e.currentTarget.currentTime = moduleSongItems[0].startSec; }} onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, moduleSongItems[0])} />
-                                <a className="learning-sheet-media-download" href={moduleSongItems[0].url} download={moduleSongItems[0].name || 'chanson.mp3'}>⬇ Télécharger la chanson</a>
-                            </div>
-                        )}
+                        {moduleSongItems.length > 0 && (() => {
+                            const song = moduleSongItems[0];
+                            const sunoEmbedUrl = getSunoEmbedUrl(song);
+                            const sunoSongUrl = getSunoSongUrl(song);
+                            const isSuno = isSunoEmbedMedia(song) && Boolean(sunoEmbedUrl);
+                            return (
+                                <div className="learning-sheet-media">
+                                    <div className="learning-sheet-media-title">🎵 {song.name || 'Chanson de la séquence'}</div>
+                                    {isSuno ? (
+                                        <>
+                                            <iframe
+                                                title={song.name || 'Chanson Suno'}
+                                                src={sunoEmbedUrl}
+                                                className="w-full h-[220px] rounded-xl border-0 bg-slate-950"
+                                                allow="autoplay; encrypted-media; clipboard-write"
+                                            />
+                                            {sunoSongUrl && (
+                                                <a className="learning-sheet-media-download" href={sunoSongUrl} target="_blank" rel="noreferrer">↗ Ouvrir sur Suno</a>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <>
+                                            <audio src={song.url} controls className="learning-sheet-media-player" onPlay={() => awardLearningStars(`module-song:${song.id}`, 2, 'video')} onLoadedMetadata={(e) => { if (song.startSec > 0) e.currentTarget.currentTime = song.startSec; }} onTimeUpdate={(e) => enforceSheetMediaBounds(e.currentTarget, song)} />
+                                            <a className="learning-sheet-media-download" href={song.url} download={song.name || 'chanson.mp3'}>⬇ Télécharger la chanson</a>
+                                        </>
+                                    )}
+                                </div>
+                            );
+                        })()}
                     </>
                 )}
 
@@ -3883,10 +4158,24 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
                     return (
                         <div className="mx-auto max-w-2xl">
-                            <div className="mb-3 flex items-center justify-between gap-3">
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-800">
-                                    🟢 Niveau facile
-                                </span>
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                    {linkedSheetStepIndex >= 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setGateHint('');
+                                                setStepIndex(linkedSheetStepIndex);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-black text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
+                                        >
+                                            ← Revenir à la fiche
+                                        </button>
+                                    )}
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-800">
+                                        🟢 Facile
+                                    </span>
+                                </div>
                                 <span className="text-xs font-black text-slate-500">
                                     Question {cursor + 1} / {quizQuestions.length}
                                 </span>
@@ -4021,6 +4310,79 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     ? 'medium'
                                     : stepEasyQuestions.length > 0 ? 'easy' : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
                                 const effectiveMode = fillDifficultyOverride[stepKey] || defaultMode;
+                                const maxAllowedMode = exerciseMaxDifficulty[stepKey] || effectiveMode;
+                                const canSwitchToDifficulty = (targetLevel) => (DIFFICULTY_RANK[targetLevel] ?? 0) <= (DIFFICULTY_RANK[maxAllowedMode] ?? 0);
+                                const switchDifficultyDownOnly = (targetLevel) => {
+                                    if (!canSwitchToDifficulty(targetLevel)) return;
+                                    setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: targetLevel }));
+                                    setExerciseMaxDifficulty((prev) => ({ ...prev, [stepKey]: targetLevel }));
+                                };
+                                const renderExerciseHeader = (questionIndex, totalQuestions, completedCount, accentBarColor) => {
+                                    const pctValue = Math.round((completedCount / Math.max(1, totalQuestions)) * 100);
+                                    const levels = [
+                                        ...(stepEasyQuestions.length > 0 ? [{ id: 'easy', dot: '🟢', label: 'Facile', activeCls: 'border-emerald-500 bg-emerald-50 text-emerald-800' }] : []),
+                                        ...(hasOnlyFillBlanks ? [
+                                            { id: 'medium', dot: '🔵', label: 'Moyen', activeCls: 'border-blue-500 bg-blue-50 text-blue-800' },
+                                            { id: 'hard', dot: '🟣', label: 'Difficile', activeCls: 'border-violet-500 bg-violet-50 text-violet-800' }
+                                        ] : [])
+                                    ];
+                                    return (
+                                        <>
+                                            <div className="mb-2.5 flex items-center justify-between gap-2">
+                                                {linkedSheetStepIndex >= 0 ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setGateHint('');
+                                                            setStepIndex(linkedSheetStepIndex);
+                                                        }}
+                                                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-black text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
+                                                    >
+                                                        ← Revenir à la fiche
+                                                    </button>
+                                                ) : <span />}
+                                                <span className="text-xs font-black text-slate-500">
+                                                    {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {questionIndex + 1} / {totalQuestions}
+                                                </span>
+                                            </div>
+                                            {levels.length > 1 && (
+                                                <div className="mb-3 space-y-1">
+                                                    <div className={`grid gap-1.5 ${levels.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                                                        {levels.map((lvl) => {
+                                                            const isActive = effectiveMode === lvl.id;
+                                                            const allowed = canSwitchToDifficulty(lvl.id);
+                                                            return (
+                                                                <button
+                                                                    key={lvl.id}
+                                                                    type="button"
+                                                                    disabled={!allowed}
+                                                                    onClick={() => switchDifficultyDownOnly(lvl.id)}
+                                                                    title={allowed
+                                                                        ? (isActive ? `Niveau actif : ${lvl.label}` : `Passer en niveau ${lvl.label}`)
+                                                                        : 'Impossible d’augmenter la difficulté pendant l’exercice — reviens à la fiche.'}
+                                                                    className={`flex items-center justify-center gap-1 rounded-full border-2 px-2 py-1.5 text-xs font-black transition ${
+                                                                        isActive
+                                                                            ? lvl.activeCls
+                                                                            : allowed
+                                                                                ? 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                                                                                : 'border-slate-100 bg-slate-50 text-slate-400 opacity-60 cursor-not-allowed'
+                                                                    }`}
+                                                                >
+                                                                    <span>{lvl.dot}</span>
+                                                                    <span className="truncate">{lvl.label}</span>
+                                                                    {!allowed && <span className="text-[10px]">🔒</span>}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            )}
+                                            <div className="mb-4 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                                <div className={`h-full rounded-full transition-all duration-300 ${accentBarColor}`} style={{ width: `${Math.max(8, pctValue)}%` }} />
+                                            </div>
+                                        </>
+                                    );
+                                };
 
                                 if (effectiveMode === 'easy' && stepEasyQuestions.length > 0) {
                                     const selectedMap = easyQuizSelections[stepKey] || {};
@@ -4064,42 +4426,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
                                     return (
                                         <div className="mx-auto max-w-2xl">
-                                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'easy' }))}
-                                                        className="rounded-full border-2 border-emerald-500 bg-emerald-50 px-3 py-1 text-xs font-black text-emerald-800"
-                                                    >
-                                                        🟢 Facile
-                                                    </button>
-                                                    {hasOnlyFillBlanks && (
-                                                        <>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
-                                                                className="rounded-full border-2 border-slate-200 bg-white px-3 py-1 text-xs font-black text-slate-500 hover:border-blue-300"
-                                                            >
-                                                                🔵 Moyen
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
-                                                                className="rounded-full border-2 border-slate-200 bg-white px-3 py-1 text-xs font-black text-slate-500 hover:border-violet-300"
-                                                            >
-                                                                🟣 Difficile
-                                                            </button>
-                                                        </>
-                                                    )}
-                                                </div>
-                                                <span className="text-xs font-black text-slate-500">
-                                                    {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {cursor + 1} / {stepEasyQuestions.length}
-                                                </span>
-                                            </div>
-                                            <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                                                <div className="h-full rounded-full bg-emerald-500 transition-all duration-300" style={{ width: `${Math.max(8, pct)}%` }} />
-                                            </div>
-                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                                            {renderExerciseHeader(cursor, stepEasyQuestions.length, answeredCount, 'bg-emerald-500')}
+                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
                                                 <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
                                                     {quizQuestion.question}
                                                 </div>
@@ -4150,13 +4478,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                 </button>
                                                             ) : (
                                                                 <>
-                                                                    {hasOnlyFillBlanks && (
+                                                                    {linkedSheetStepIndex >= 0 && (
                                                                         <button
                                                                             type="button"
-                                                                            onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
-                                                                            className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-black text-white hover:bg-blue-700"
+                                                                            onClick={() => {
+                                                                                recordTierLevelPassed(currentStep, 'easy');
+                                                                                setStepIndex(linkedSheetStepIndex);
+                                                                            }}
+                                                                            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-black text-slate-700 hover:bg-slate-50"
                                                                         >
-                                                                            Passer au niveau Moyen 🔵
+                                                                            ← Revenir à la fiche
                                                                         </button>
                                                                     )}
                                                                     <button
@@ -4213,14 +4544,14 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         const sentence = extractSingleBlankSentence(parsed.parts, parsed.blanks, bIdx);
                                         const cardId = `${item.id}::${bIdx}`;
                                         const choices = effectiveMode !== 'hard'
-                                            ? buildCoherentStudentChoices(parsed.answers[bIdx], item.blankChoices?.[bIdx], cardId)
+                                            ? buildCoherentStudentChoices(parsed.answers[bIdx], item.blankChoices?.[bIdx], cardId, moduleBlankAnswerPool)
                                             : [];
                                         cards.push({
                                             cardId,
                                             itemId: item.id,
                                             blankIndex: bIdx,
                                             blank,
-                                            expected: parsed.answers[bIdx] || blank.raw || '',
+                                            expected: stripPlaceholderFromChoice(parsed.answers[bIdx] || blank.raw || ''),
                                             placeholder: parsed.placeholders?.[bIdx] || blank.placeholder || '',
                                             before: sentence.before,
                                             after: sentence.after,
@@ -4302,44 +4633,12 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     const wrongValues = Array.isArray(feedback?.wrongValues) ? feedback.wrongValues : [];
                                     return (
                                         <div className="mx-auto max-w-2xl">
-                                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    {stepEasyQuestions.length > 0 && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'easy' }))}
-                                                            className="rounded-full border-2 border-slate-200 bg-white px-3 py-1 text-xs font-black text-slate-500 hover:border-emerald-300"
-                                                        >
-                                                            🟢 Facile
-                                                        </button>
-                                                    )}
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'medium' }))}
-                                                        className={`rounded-full border-2 px-3 py-1 text-xs font-black transition ${effectiveMode === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-500'}`}
-                                                    >
-                                                        🔵 Moyen
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setFillDifficultyOverride((prev) => ({ ...prev, [stepKey]: 'hard' }))}
-                                                        className={`rounded-full border-2 px-3 py-1 text-xs font-black transition ${effectiveMode === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-500'}`}
-                                                    >
-                                                        🟣 Difficile
-                                                    </button>
-                                                </div>
-                                                <span className="text-xs font-black text-slate-500">
-                                                    {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {cursor + 1} / {cards.length}
-                                                </span>
-                                            </div>
-                                            <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                                                <div className={`h-full rounded-full transition-all duration-300 ${effectiveMode === 'hard' ? 'bg-violet-500' : 'bg-blue-500'}`} style={{ width: `${Math.max(8, pct)}%` }} />
-                                            </div>
+                                            {renderExerciseHeader(cursor, cards.length, doneCount, effectiveMode === 'hard' ? 'bg-violet-500' : 'bg-blue-500')}
 
-                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-                                                <div className="mb-5 text-lg font-bold leading-relaxed text-slate-800 sm:text-xl">
+                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                                                <div className="mb-5 text-base font-bold leading-relaxed text-slate-800 break-words sm:text-xl">
                                                     <span>{card.before}</span>
-                                                    <span className={`mx-1.5 inline-block rounded-xl border-2 px-3 py-0.5 font-black align-baseline ${
+                                                    <span className={`mx-1 inline-block max-w-full rounded-xl border-2 px-2.5 py-0.5 font-black align-baseline break-words ${
                                                         cardDone
                                                             ? 'border-emerald-400 bg-emerald-50 text-emerald-800'
                                                             : feedback?.status === 'incorrect'
@@ -4387,14 +4686,14 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                         })}
                                                     </div>
                                                 ) : (
-                                                    <div className="space-y-3">
-                                                        <div className="flex items-center gap-2">
+                                                    <div className="space-y-2.5">
+                                                        <div className="flex w-full items-center gap-2">
                                                             <input
                                                                 type="text"
-                                                                className="flex-1 rounded-2xl border-2 border-violet-300 bg-white px-4 py-3 text-base font-bold text-slate-900 outline-none focus:border-violet-500"
+                                                                className="min-w-0 flex-1 rounded-2xl border-2 border-violet-300 bg-white px-3.5 py-3 text-base font-bold text-slate-900 outline-none focus:border-violet-500"
                                                                 value={currentVal}
                                                                 disabled={cardDone}
-                                                                placeholder={card.placeholder ? `Écris ta réponse (${card.placeholder})…` : 'Écris ta réponse…'}
+                                                                placeholder={card.placeholder ? `Indice : ${card.placeholder}` : 'Écris ta réponse…'}
                                                                 onChange={(e) => updateBlankAnswer(card.itemId, card.blankIndex, e.target.value)}
                                                                 onKeyDown={(e) => {
                                                                     if (e.key === 'Enter' && !cardDone && currentVal.trim()) {
@@ -4407,24 +4706,24 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                             {!cardDone && (
                                                                 <button
                                                                     type="button"
-                                                                    className={`learning-quiz-mic learning-fill-mic ${activeBlankMic === `${card.itemId}:${card.blankIndex}` ? 'is-recording' : ''}`}
+                                                                    className={`learning-quiz-mic learning-fill-mic shrink-0 ${activeBlankMic === `${card.itemId}:${card.blankIndex}` ? 'is-recording' : ''}`}
                                                                     title="Dicter la réponse"
                                                                     onClick={() => dictateBlank(card.itemId, card.blankIndex)}
                                                                 >🎙️</button>
                                                             )}
-                                                            {!cardDone && (
-                                                                <button
-                                                                    type="button"
-                                                                    disabled={!currentVal.trim()}
-                                                                    onClick={() => submitSingleCardAnswer(currentVal)}
-                                                                    className="rounded-2xl bg-violet-600 px-5 py-3 text-sm font-black text-white hover:bg-violet-700 disabled:opacity-40"
-                                                                >
-                                                                    Valider
-                                                                </button>
-                                                            )}
                                                         </div>
+                                                        {!cardDone && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={!currentVal.trim()}
+                                                                onClick={() => submitSingleCardAnswer(currentVal)}
+                                                                className="w-full rounded-2xl bg-violet-600 px-5 py-3 text-sm font-black text-white shadow-xs transition hover:bg-violet-700 disabled:opacity-40"
+                                                            >
+                                                                Valider ma réponse
+                                                            </button>
+                                                        )}
                                                         {feedback?.status === 'incorrect' && !cardDone && (
-                                                            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-bold text-rose-800">
+                                                            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-bold text-rose-800 break-words">
                                                                 Réponse attendue : <strong className="text-emerald-700">{card.expected}</strong> — recopie-la pour la mémoriser.
                                                             </div>
                                                         )}
@@ -4736,7 +5035,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     <button className="learning-btn" disabled={saving} onClick={retryIncorrectAnswers}>
                         Réessayer
                     </button>
-                ) : (
+                ) : !isTieredLessonSheet ? (
                     <button className="learning-btn" disabled={saving} onClick={handleValidate}>
                         {saving
                             ? 'Validation...'
@@ -4748,7 +5047,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         ? 'Continuer'
                                         : (stepIndex >= steps.length - 1 ? 'Valider le module' : 'Valider étape'))))}
                     </button>
-                )}
+                ) : null}
                 {!isInformationalOnly && (
                     <button className="learning-btn ghost" disabled={saving} onClick={goToNextStepWithoutValidation}>
                         {stepIndex >= steps.length - 1 ? 'Voir les étapes manquantes' : 'Suivant sans valider'}
@@ -4908,8 +5207,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         <div className="flex-1 overflow-hidden p-4 flex items-center justify-center bg-black min-h-[360px]">
                             {slidesModalLoading ? (
                                 <div className="text-slate-400 font-bold text-sm">Chargement des slides...</div>
-                            ) : slidesModalError ? (
-                                <div className="text-red-400 font-bold text-sm text-center px-4">{slidesModalError}</div>
                             ) : slidesModalManifest.length > 0 ? (
                                 <div className="relative w-full h-full flex flex-col items-center justify-center">
                                     <img
@@ -4937,9 +5234,25 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         </button>
                                     </div>
                                 </div>
-                            ) : (
-                                <div className="text-slate-400 text-sm">Aucune slide disponible.</div>
-                            )}
+                            ) : (() => {
+                                const presId = String(module?.presentationUrl || '').match(/\/presentation\/d\/([a-zA-Z0-9_-]+)/)?.[1] || '';
+                                const fallbackEmbed = presId && presId !== 'e'
+                                    ? `https://docs.google.com/presentation/d/${encodeURIComponent(presId)}/embed?start=false&loop=false&delayms=60000`
+                                    : '';
+                                return fallbackEmbed ? (
+                                    <iframe
+                                        title={`Slides du cours ${module?.title || ''}`}
+                                        src={fallbackEmbed}
+                                        className="w-full h-[65vh] rounded-xl border-0 bg-slate-950"
+                                        allow="autoplay; fullscreen"
+                                        allowFullScreen
+                                    />
+                                ) : (
+                                    <div className="text-red-400 font-bold text-sm text-center px-4">
+                                        {slidesModalError || 'Aucune slide disponible.'}
+                                    </div>
+                                );
+                            })()}
                         </div>
                     </div>
                 </div>

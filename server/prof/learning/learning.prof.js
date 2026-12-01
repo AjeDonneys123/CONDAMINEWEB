@@ -294,22 +294,39 @@ const timelineSegmentCompare = (a, b) => {
     return String(a?._id || '').localeCompare(String(b?._id || ''));
 };
 
+const SUNO_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+const toSunoEmbedUrl = (rawUrl = '') => {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return '';
+    if (!/suno\.(?:com|ai)/i.test(raw) || /\.(mp3|wav|ogg|m4a|mp4|webm)(?:[?#].*)?$/i.test(raw)) return '';
+    const match = raw.match(/(?:\/(?:song|embed|track))\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+        || raw.match(SUNO_UUID_RE);
+    return match ? `https://suno.com/embed/${(match[1] || match[0]).toLowerCase()}` : '';
+};
+
 const isAudioLearningMedia = (media = {}) => {
     const type = String(media?.type || media?.mimeType || '').toLowerCase();
-    const text = `${String(media?.url || '')} ${String(media?.name || media?.title || '')}`.toLowerCase();
-    return type.startsWith('audio/') || /\.(mp3|m4a|aac|wav|ogg|oga|flac)(?:[?#].*)?$/.test(text);
+    const url = String(media?.url || media?.videoUrl || '').trim();
+    const text = `${url} ${String(media?.name || media?.title || '')}`.toLowerCase();
+    return type.startsWith('audio/')
+        || type === 'suno/embed'
+        || Boolean(toSunoEmbedUrl(url))
+        || /\.(mp3|m4a|aac|wav|ogg|oga|flac)(?:[?#].*)?$/.test(text);
 };
 
 const presentationSequenceFromMedia = (media = {}, index = 0) => {
-    const url = String(media?.url || media?.videoUrl || '').trim();
+    const rawUrl = String(media?.url || media?.videoUrl || '').trim();
+    const sunoEmbed = toSunoEmbedUrl(rawUrl);
+    const url = sunoEmbed || rawUrl;
     const audio = isAudioLearningMedia(media);
     const isYoutube = /(?:youtu\.be|youtube\.com)\//i.test(url);
     return {
         id: String(media?.id || `learning_media_${index}_${url}`).slice(0, 180),
-        name: String(media?.name || media?.title || (audio ? `Chanson ${index + 1}` : `Vidéo NotebookLM ${index + 1}`)).trim().slice(0, 160),
+        name: String(media?.name || media?.title || (sunoEmbed ? `Chanson Suno ${index + 1}` : (audio ? `Chanson ${index + 1}` : `Vidéo NotebookLM ${index + 1}`))).trim().slice(0, 160),
         url,
-        sourceType: audio ? 'audio' : (isYoutube ? 'youtube' : 'mp4'),
-        mimeType: String(media?.type || media?.mimeType || (audio ? 'audio/mpeg' : 'video/mp4')).slice(0, 100),
+        sourceType: sunoEmbed ? 'suno' : (audio ? 'audio' : (isYoutube ? 'youtube' : 'mp4')),
+        mimeType: String(media?.type || media?.mimeType || (sunoEmbed ? 'suno/embed' : (audio ? 'audio/mpeg' : 'video/mp4'))).slice(0, 100),
         mergeWithNext: false,
         closeAfterSequence: false,
         startSec: Math.max(0, Number(media?.startSec || 0)),
@@ -2019,6 +2036,99 @@ router.get('/game-question-bank', async (req, res) => {
         res.json({ ok: true, count: questions.length, questions });
     } catch (e) {
         res.status(500).json({ error: e.message });
+    }
+});
+
+// Résout un lien Suno (y compris les liens courts https://suno.com/s/...) vers son URL iframe officielle https://suno.com/embed/<uuid>
+router.get('/resolve-suno', async (req, res) => {
+    try {
+        const rawInput = String(req.query?.url || '').trim();
+        if (!rawInput) return res.status(400).json({ error: 'Lien Suno requis.' });
+        const iframeSrc = rawInput.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+        let candidate = String(iframeSrc?.[1] || rawInput).trim();
+        if (/^(?:www\.|app\.)?suno\.(?:com|ai)\//i.test(candidate)) {
+            candidate = `https://${candidate}`;
+        }
+        const SUNO_HOST_RE = /^(?:www\.|app\.)?suno\.(?:com|ai)$/i;
+        const SUNO_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+        let currentUrl;
+        try {
+            currentUrl = new URL(candidate);
+        } catch (_) {
+            return res.status(400).json({ error: 'URL Suno invalide.' });
+        }
+        if (!/^https?:$/i.test(currentUrl.protocol) || !SUNO_HOST_RE.test(currentUrl.hostname)) {
+            return res.status(400).json({ error: 'Seuls les liens suno.com / suno.ai sont acceptés.' });
+        }
+
+        const extractSongIdFromUrl = (urlObj) => {
+            const p = String(urlObj?.pathname || '');
+            const m = p.match(/(?:\/(?:song|embed|track))\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+                || p.match(SUNO_UUID_RE);
+            return m ? (m[1] || m[0]).toLowerCase() : '';
+        };
+
+        let songId = extractSongIdFromUrl(currentUrl);
+        let title = '';
+
+        if (!songId) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 7000);
+            try {
+                let target = currentUrl;
+                let finalResp = null;
+                for (let hop = 0; hop < 5; hop += 1) {
+                    const resp = await fetch(target.toString(), {
+                        method: 'GET',
+                        redirect: 'manual',
+                        signal: controller.signal,
+                        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CondaWeb/1.0)' }
+                    });
+                    const loc = resp.headers.get('location');
+                    if (resp.status >= 300 && resp.status < 400 && loc) {
+                        const nextUrl = new URL(loc, target);
+                        if (!/^https?:$/i.test(nextUrl.protocol) || !SUNO_HOST_RE.test(nextUrl.hostname)) {
+                            break;
+                        }
+                        target = nextUrl;
+                        const found = extractSongIdFromUrl(target);
+                        if (found) {
+                            songId = found;
+                            break;
+                        }
+                        continue;
+                    }
+                    finalResp = resp;
+                    break;
+                }
+                if (!songId && finalResp && finalResp.ok) {
+                    const html = (await finalResp.text()).slice(0, 120000);
+                    const htmlId = html.match(/suno\.(?:com|ai)\/(?:song|embed)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+                        || html.match(/"id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
+                    if (htmlId?.[1]) songId = htmlId[1].toLowerCase();
+                    const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+                        || html.match(/<title[^>]*>([^<]+)<\/title>/i);
+                    if (ogTitle?.[1]) {
+                        title = String(ogTitle[1]).replace(/\s*\|\s*Suno.*$/i, '').trim().slice(0, 120);
+                    }
+                }
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        if (!songId) {
+            return res.status(422).json({ error: 'Impossible d’identifier la chanson Suno depuis ce lien. Colle le lien de la page suno.com/song/...' });
+        }
+        return res.json({
+            ok: true,
+            songId,
+            embedUrl: `https://suno.com/embed/${songId}`,
+            songUrl: `https://suno.com/song/${songId}`,
+            title: title || 'Chanson Suno'
+        });
+    } catch (e) {
+        return res.status(500).json({ error: e?.name === 'AbortError' ? 'Suno met trop de temps à répondre.' : (e.message || 'Erreur résolution Suno') });
     }
 });
 
