@@ -3080,7 +3080,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         }
     }, [stepIndex]);
 
-    const availableSheetSong = sheetMediaItems[0] || moduleSongItems[0] || null;
+    const isLessonVideoMedia = (media) => String(media?.type || '').startsWith('video/')
+        || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(String(media?.url || ''));
+    const availableSheetSong = sheetMediaItems.find((media) => !isLessonVideoMedia(media))
+        || moduleSongItems.find((media) => !isLessonVideoMedia(media)) || null;
+    const associatedSheetVideo = sheetMediaItems.find(isLessonVideoMedia) || moduleSongItems.find(isLessonVideoMedia) || null;
     const sectionVideoStepIndex = currentStep?.type === 'sheet'
         ? (() => {
             const sameSec = steps.findIndex((s) => s?.type === 'video'
@@ -3091,6 +3095,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         })()
         : -1;
     const sectionVideoStep = sectionVideoStepIndex >= 0 ? steps[sectionVideoStepIndex] : null;
+    const availableSheetVideo = associatedSheetVideo || sectionVideoStep;
     const linkedQuestionStepIndex = currentStep?.type === 'sheet' && !isInformationalOnly
         ? (() => {
             const byLink = steps.findIndex((s) => s?.type === 'question'
@@ -3468,13 +3473,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         ) : isTieredLessonSheet ? (() => {
                             const tierKey = String(currentStep.id || '');
                             const tierLevels = masteryPath.tierLevels?.[tierKey] || {};
-                            const sheetVideoUrl = sectionVideoStep ? resolveDriveVideoUrl(sectionVideoStep.videoUrl || '') : '';
-                            const isSheetDirectVideo = sheetVideoUrl ? isProbablyDirectVideo(sheetVideoUrl) : false;
+                            const sheetVideoUrl = associatedSheetVideo
+                                ? resolveDriveVideoUrl(associatedSheetVideo.url || '')
+                                : sectionVideoStep ? resolveDriveVideoUrl(sectionVideoStep.videoUrl || '') : '';
+                            const isAssociatedEmbed = String(associatedSheetVideo?.type || '') === 'video/embed';
+                            const isSheetDirectVideo = sheetVideoUrl ? (!isAssociatedEmbed && isProbablyDirectVideo(sheetVideoUrl)) : false;
                             const sheetEmbedUrl = (() => {
                                 if (!sheetVideoUrl || isSheetDirectVideo) return '';
                                 const base = toEmbedUrl(sheetVideoUrl);
-                                const start = Math.max(0, Math.floor(Number(sectionVideoStep?.startSec || 0)));
-                                const end = Math.max(0, Math.floor(Number(sectionVideoStep?.endSec || 0)));
+                                const start = Math.max(0, Math.floor(Number(availableSheetVideo?.startSec || 0)));
+                                const end = Math.max(0, Math.floor(Number(availableSheetVideo?.endSec || 0)));
                                 if (!start && !end) return base;
                                 const sep = base.includes('?') ? '&' : '?';
                                 const params = [];
@@ -3523,12 +3531,12 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         </button>
                                         <button
                                             type="button"
-                                            disabled={!sectionVideoStep}
+                                            disabled={!availableSheetVideo}
                                             onClick={() => {
                                                 setSheetAudioOpen(false);
                                                 setSheetVideoOpen((prev) => !prev);
                                             }}
-                                            title={sectionVideoStep ? 'Regarder la vidéo de cette leçon' : 'Aucune vidéo ajoutée'}
+                                            title={availableSheetVideo ? 'Regarder la vidéo de cette leçon' : 'Aucune vidéo ajoutée'}
                                             className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 px-2.5 py-2.5 text-xs font-black transition sm:text-sm ${
                                                 sheetVideoOpen
                                                     ? 'border-rose-500 bg-rose-600 text-white shadow-sm'
@@ -3591,10 +3599,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         );
                                     })()}
 
-                                    {sheetVideoOpen && sectionVideoStep && (
+                                    {sheetVideoOpen && availableSheetVideo && (
                                         <div className="rounded-2xl border-2 border-rose-200 bg-slate-950 overflow-hidden">
                                             <div className="flex items-center justify-between bg-slate-900 px-3 py-2 text-xs font-black text-white">
-                                                <span>🎬 {sectionVideoStep.title || 'Vidéo de la leçon'}</span>
+                                                <span>🎬 {availableSheetVideo.name || availableSheetVideo.title || 'Vidéo de la leçon'}</span>
                                                 <button type="button" onClick={() => setSheetVideoOpen(false)} className="rounded-lg bg-white/10 px-2 py-0.5 text-white hover:bg-white/20">✕ Fermer</button>
                                             </div>
                                             {isSheetDirectVideo ? (
@@ -3604,7 +3612,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     playsInline
                                                     className="w-full max-h-[280px] bg-black"
                                                     onLoadedMetadata={(e) => {
-                                                        const start = Number(sectionVideoStep.startSec || 0);
+                                                        const start = Number(availableSheetVideo.startSec || 0);
                                                         if (start > 0) e.currentTarget.currentTime = start;
                                                     }}
                                                 />
@@ -3904,7 +3912,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             <span>Scroll: {Math.round(sheetScrollRatio * 100)}%</span>
                             {activeOral && <span className="text-red-600">Question orale en attente</span>}
                         </div>
-                        {sheetMediaItems.map((media) => {
+                        {sheetMediaItems.filter((media) => !isLessonVideoMedia(media)).map((media) => {
                             const sunoEmbedUrl = getSunoEmbedUrl(media);
                             const sunoSongUrl = getSunoSongUrl(media);
                             const isSuno = isSunoEmbedMedia(media) && Boolean(sunoEmbedUrl);
@@ -3938,7 +3946,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 </aside>
                             );
                         })}
-                        {sheetMediaItems.some((media) => !isSunoEmbedMedia(media)) && (
+                        {sheetMediaItems.some((media) => !isLessonVideoMedia(media) && !isSunoEmbedMedia(media)) && (
                             <div className="learning-study-toggle-row">
                                 <button className="learning-btn ghost" onClick={() => document.querySelector('.learning-sheet-media-player')?.play?.()}>
                                     🎵 Jouer la chanson

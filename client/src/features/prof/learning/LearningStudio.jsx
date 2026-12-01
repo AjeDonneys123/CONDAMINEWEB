@@ -904,6 +904,44 @@ const escapeGeneralSheetHtml = (value = '') => String(value || '')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
+const buildStudentSheetPreviewHtml = (sheet = null) => {
+    if (typeof DOMParser === 'undefined') return '';
+    const rawHtml = String(sheet?.sheetTextHtml || '').trim()
+        || String(sheet?.sheetText || '').split(/\r?\n/).filter(Boolean)
+            .map((line) => `<div>${escapeGeneralSheetHtml(line)}</div>`).join('');
+    const doc = new DOMParser().parseFromString(`<div id="student-sheet-preview">${rawHtml}</div>`, 'text/html');
+    const root = doc.getElementById('student-sheet-preview');
+    if (!root) return '';
+    root.querySelectorAll('script,style,iframe,object').forEach((node) => node.remove());
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let node;
+    while ((node = walker.nextNode())) {
+        if (/\[\[[^|\]]+\|[^\]]+\]\]/.test(String(node.nodeValue || ''))) nodes.push(node);
+    }
+    nodes.forEach((textNode) => {
+        const source = String(textNode.nodeValue || '');
+        const fragment = doc.createDocumentFragment();
+        let cursor = 0;
+        const pattern = /\[\[([^|\]]+)\|[^\]]+\]\]/g;
+        let match;
+        while ((match = pattern.exec(source)) !== null) {
+            fragment.append(doc.createTextNode(source.slice(cursor, match.index)));
+            const strong = doc.createElement('strong');
+            strong.textContent = String(match[1] || '').trim();
+            fragment.append(strong);
+            cursor = match.index + match[0].length;
+        }
+        fragment.append(doc.createTextNode(source.slice(cursor)));
+        textNode.replaceWith(fragment);
+    });
+    root.querySelectorAll('[data-expected-word="true"]').forEach((element) => {
+        element.removeAttribute('data-expected-word');
+        element.removeAttribute('data-expected-syntax');
+    });
+    return root.innerHTML;
+};
+
 // Les titres sont mis en forme par leur bloc, et non avec un <strong> autour
 // de toute la ligne : sinon chaque mot d'un titre deviendrait une réponse du
 // texte à trous. Cette fonction est également utilisée pendant la découpe en
@@ -2053,9 +2091,11 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const [sourcePickerVideoName, setSourcePickerVideoName] = useState('');
     const [showGeneralSheetBuilder, setShowGeneralSheetBuilder] = useState(false);
     const [showCollaborativeModal, setShowCollaborativeModal] = useState(false);
+    const [studentSheetPreviewId, setStudentSheetPreviewId] = useState('');
     const [generalSheetMedia, setGeneralSheetMedia] = useState(null);
     const [generalSheetSunoInput, setGeneralSheetSunoInput] = useState('');
     const [stepSunoInput, setStepSunoInput] = useState('');
+    const [stepVideoInput, setStepVideoInput] = useState('');
     const [resolvingSunoMedia, setResolvingSunoMedia] = useState(false);
     const [generalSheetCourses, setGeneralSheetCourses] = useState([]);
     const [generalSheetCoursesLoading, setGeneralSheetCoursesLoading] = useState(false);
@@ -2093,6 +2133,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const videoPreviewRef = useRef(null);
     const sheetImportInputRef = useRef(null);
     const sheetMediaInputRef = useRef(null);
+    const sheetVideoInputRef = useRef(null);
     const generalSheetMediaInputRef = useRef(null);
     const keywordSelectionRef = useRef(null);
     const slidesManifestCacheRef = useRef(new Map());
@@ -5707,7 +5748,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         const file = event?.target?.files?.[0];
         if (!file || !step || step.type !== 'sheet') return;
         if (!/^(audio|video)\//.test(String(file.type || ''))) {
-            alert('Choisis un MP3 ou un fichier audio.');
+            alert('Choisis un fichier audio ou vidéo.');
             if (event?.target) event.target.value = null;
             return;
         }
@@ -5789,6 +5830,28 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         } finally {
             setResolvingSunoMedia(false);
         }
+    };
+    const handleAddStepVideo = () => {
+        if (!step || step.type !== 'sheet') return;
+        const rawUrl = String(stepVideoInput || '').trim();
+        if (!rawUrl) return;
+        let parsedUrl;
+        try { parsedUrl = new URL(rawUrl); } catch (_) {
+            alert('Colle un lien vidéo complet (YouTube, Vimeo ou fichier vidéo).');
+            return;
+        }
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) return alert('Lien vidéo invalide.');
+        const embeddedUrl = toEmbedUrl(rawUrl);
+        const isEmbed = embeddedUrl !== rawUrl || /(?:youtube\.com|youtu\.be|vimeo\.com)/i.test(rawUrl);
+        const existing = Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length
+            ? step.sheetMediaItems
+            : (step.sheetMediaUrl ? [{ id: uid(), url: step.sheetMediaUrl, name: step.sheetMediaName, type: step.sheetMediaType, startSec: step.sheetMediaStartSec || 0, endSec: step.sheetMediaEndSec || 0 }] : []);
+        updateStep(activeStep, {
+            sheetMediaItems: [...existing, { id: uid(), url: isEmbed ? embeddedUrl : rawUrl, name: 'Vidéo de la leçon', type: isEmbed ? 'video/embed' : 'video/url', startSec: 0, endSec: 0 }],
+            sheetMediaUrl: '', sheetMediaName: '', sheetMediaType: '', sheetMediaStartSec: 0, sheetMediaEndSec: 0,
+            sheetMediaInheritedFromGeneral: false
+        });
+        setStepVideoInput('');
     };
     const handleAddGeneralSheetSuno = async () => {
         setResolvingSunoMedia(true);
@@ -7237,17 +7300,28 @@ VÉRIFICATION AVANT DE RÉPONDRE
     const openStudentSheetPreview = (sheetIndex) => {
         const sheet = formData.steps?.[sheetIndex];
         if (sheet?.type !== 'sheet') return;
-        const clean = String(sheet.sheetText || '')
-            .replace(/\[\[([^|\]]+)\|[^\]]+\]\]/g, '$1')
-            .replace(/_[^\s.,;:!?)"”»]+/g, '');
-        const escape = (value = '') => String(value).replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char]));
-        const rows = clean.split(/\r?\n/).filter(Boolean);
-        const title = rows.find((line) => /^\s*(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.\s]/i.test(line)) || sheet.title || 'Fiche';
-        const points = rows.filter((line) => /^\s*\d+\s*[-.)]/.test(line));
-        const preview = window.open('', '_blank');
-        if (!preview) return alert("Le navigateur a bloqué l'aperçu.");
-        preview.document.write(`<!doctype html><html lang="fr"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rendu élève</title><style>body{margin:0;background:#f5f7fb;color:#172033;font-family:Inter,Arial,sans-serif}.phone{max-width:430px;margin:auto;min-height:100vh;background:white;padding:28px 18px}.title{color:#087f5b;font-size:27px;font-weight:900;line-height:1.25;margin:18px 0 26px}.point{color:#172033;background:#f8fafc;border:1px solid #e2e8f0;border-radius:22px;padding:22px;margin:14px 0;font-size:21px;font-weight:750;line-height:1.45}</style><main class="phone"><div class="title">${escape(title)}</div>${points.map((point) => `<div class="point">${escape(point)}</div>`).join('')}</main></html>`);
-        preview.document.close();
+        const id = String(sheet.id || sheetIndex);
+        setStudentSheetPreviewId((current) => current === id ? '' : id);
+    };
+
+    const copyStudentSheetForVideo = async (sheet) => {
+        const html = buildStudentSheetPreviewHtml(sheet);
+        const holder = document.createElement('div');
+        holder.innerHTML = html;
+        const text = String(holder.innerText || holder.textContent || '').trim();
+        try {
+            if (window.ClipboardItem && navigator.clipboard?.write) {
+                await navigator.clipboard.write([new ClipboardItem({
+                    'text/html': new Blob([html], { type: 'text/html' }),
+                    'text/plain': new Blob([text], { type: 'text/plain' })
+                })]);
+            } else {
+                await navigator.clipboard.writeText(text);
+            }
+            alert('Fiche copiée pour la vidéo : mots importants conservés en gras, placeholders masqués.');
+        } catch (_) {
+            alert('Sélectionne directement le texte de l’aperçu puis copie-le.');
+        }
     };
 
     const removeStep = (idx) => {
@@ -8253,6 +8327,18 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 </button>
                                             </div>
                                         </div>
+                                        <div className="mt-4 rounded-xl border-2 border-sky-200 bg-sky-50 p-3">
+                                            <div className="text-sm font-black text-sky-900">🎬 Vidéo associée à cette leçon</div>
+                                            <div className="mt-1 text-xs font-bold text-sky-700">Ajoute un fichier vidéo ou colle un lien YouTube, Vimeo ou une URL vidéo.</div>
+                                            <input ref={sheetVideoInputRef} type="file" accept="video/mp4,video/webm,video/ogg,video/*" className="hidden" onChange={handleSheetMediaFile} />
+                                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                                                <button type="button" className="v84-res-btn upload !border-sky-700 !bg-sky-600 !text-white" onClick={() => sheetVideoInputRef.current?.click()} disabled={uploadingSheetMedia}>
+                                                    {uploadingSheetMedia ? 'Import de la vidéo…' : '🎬 Ajouter une vidéo'}
+                                                </button>
+                                                <input type="url" className="v84-ans-input !m-0 min-w-[240px] flex-1 bg-white text-xs" placeholder="https://youtube.com/... ou URL vidéo" value={stepVideoInput} onChange={(event) => setStepVideoInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); handleAddStepVideo(); } }} />
+                                                <button type="button" className="v84-res-btn upload whitespace-nowrap !border-rose-600 !bg-rose-500 !text-white" onClick={handleAddStepVideo} disabled={!stepVideoInput.trim()}>Ajouter le lien</button>
+                                            </div>
+                                        </div>
                                         {(() => {
                                             const currentMediaItems = (Array.isArray(step.sheetMediaItems) && step.sheetMediaItems.length > 0)
                                                 ? step.sheetMediaItems
@@ -8276,17 +8362,19 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             return currentMediaItems.map((media, mediaIndex) => {
                                                 const sunoEmbed = getSunoEmbedUrl(media);
                                                 const isSuno = isSunoEmbedMedia(media) && Boolean(sunoEmbed);
+                                                const isVideo = !isSuno && String(media.type || '').startsWith('video/');
+                                                const isEmbeddedVideo = isVideo && String(media.type || '') === 'video/embed';
                                                 return (
                                                     <div key={media.id || mediaIndex} className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
                                                         <div className="mb-2 flex items-center gap-2">
                                                             <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-black text-amber-800">
-                                                                {isSuno ? '🎵 Suno' : '🎵 Audio'}
+                                                                {isSuno ? '🎵 Suno' : isVideo ? '🎬 Vidéo' : '🎵 Audio'}
                                                             </span>
                                                             <input
                                                                 type="text"
                                                                 className="flex-1 rounded border border-slate-200 px-2 py-1 text-xs font-black text-slate-700"
                                                                 value={media.name || ''}
-                                                                placeholder={`Chanson ${mediaIndex + 1}`}
+                                                                placeholder={`${isVideo ? 'Vidéo' : 'Chanson'} ${mediaIndex + 1}`}
                                                                 onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, name: e.target.value } : item))}
                                                             />
                                                         </div>
@@ -8297,16 +8385,18 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                 className="w-full h-[180px] rounded-xl border border-slate-200 bg-slate-950"
                                                                 allow="autoplay; encrypted-media; clipboard-write"
                                                             />
-                                                        ) : String(media.type || '').startsWith('video/')
+                                                        ) : isEmbeddedVideo ? (
+                                                            <iframe title={media.name || `Vidéo ${mediaIndex + 1}`} src={media.url} className="aspect-video w-full rounded-lg bg-slate-950" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+                                                        ) : isVideo
                                                             ? <video src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full max-h-56 rounded-lg bg-slate-950" />
                                                             : <audio src={resolveBackendAssetUrl(resolveDriveAssetUrl(media.url))} controls className="w-full" />}
-                                                        {!isSuno && (
+                                                        {!isSuno && !isEmbeddedVideo && (
                                                             <div className="mt-3 grid grid-cols-2 gap-3">
                                                                 <label className="text-xs font-black text-slate-600">✂️ Début (sec)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.startSec || 0)} onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, startSec: Math.max(0, Number(e.target.value || 0)) } : item))} /></label>
                                                                 <label className="text-xs font-black text-slate-600">✂️ Fin (sec, 0 = entier)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.endSec || 0)} onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, endSec: Math.max(0, Number(e.target.value || 0)) } : item))} /></label>
                                                             </div>
                                                         )}
-                                                        <button type="button" className="mt-3 text-xs font-black text-red-600 underline" onClick={() => commitMediaItems(currentMediaItems.filter((_, index) => index !== mediaIndex))}>Retirer cette chanson</button>
+                                                        <button type="button" className="mt-3 text-xs font-black text-red-600 underline" onClick={() => commitMediaItems(currentMediaItems.filter((_, index) => index !== mediaIndex))}>Retirer {isVideo ? 'cette vidéo' : 'cette chanson'}</button>
                                                     </div>
                                                 );
                                             });
@@ -8368,8 +8458,23 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                         </div>
                                         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                                             <button type="button" className="rounded-xl border-2 border-slate-300 bg-white px-4 py-3 text-sm font-black text-slate-700" onClick={() => splitSheetAtPoint(activeStep)}>✂ Ajouter une coupure</button>
-                                            <button type="button" className="rounded-xl border-2 border-blue-300 bg-blue-50 px-4 py-3 text-sm font-black text-blue-800" onClick={() => openStudentSheetPreview(activeStep)}>📱 Rendu côté élève</button>
+                                            <button type="button" className="rounded-xl border-2 border-blue-300 bg-blue-50 px-4 py-3 text-sm font-black text-blue-800" onClick={() => openStudentSheetPreview(activeStep)}>{studentSheetPreviewId === String(step.id || activeStep) ? '✕ Fermer le rendu' : '📱 Rendu côté élève'}</button>
                                         </div>
+                                        {studentSheetPreviewId === String(step.id || activeStep) && (
+                                            <div className="mt-4 rounded-2xl border-2 border-blue-200 bg-blue-50/60 p-4 shadow-inner">
+                                                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                                    <div>
+                                                        <div className="text-sm font-black uppercase text-blue-900">Rendu élève · prêt pour la vidéo</div>
+                                                        <div className="text-xs font-bold text-blue-700">Les placeholders sont masqués ; les réponses importantes restent en gras.</div>
+                                                    </div>
+                                                    <button type="button" className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-black text-white shadow" onClick={() => copyStudentSheetForVideo(step)}>📋 Copier la fiche</button>
+                                                </div>
+                                                <div
+                                                    className="select-text space-y-2 rounded-xl border border-slate-200 bg-white p-5 text-base leading-8 text-slate-900 [&_div]:mb-2 [&_strong]:font-black"
+                                                    dangerouslySetInnerHTML={{ __html: buildStudentSheetPreviewHtml(step) }}
+                                                />
+                                            </div>
+                                        )}
                                         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
                                             {[
                                                 { mode: 'full', label: 'Fiche', icon: '📄' }
