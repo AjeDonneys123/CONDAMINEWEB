@@ -4488,65 +4488,35 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         )}
                                     </div>
 
-                                    {/* Pied de fiche : choix du niveau avant de lancer les exercices */}
+                                    {/* Pied de fiche : bouton Jouer direct (niveau déjà choisi) */}
                                     {(() => {
                                         const linkedQ = linkedQuestionStepIndex >= 0 ? steps[linkedQuestionStepIndex] : null;
                                         const hasEasyOnTier = (Array.isArray(linkedQ?.easyQuizQuestions)
                                             && linkedQ.easyQuizQuestions.some((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2))
                                             || linkedEasyQuizStepIndex >= 0;
-                                        const availableLevels = [
-                                            ...(hasEasyOnTier ? [{ id: 'easy', dot: '🟢', label: 'Facile', activeCls: 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-xs' }] : []),
-                                            { id: 'medium', dot: '🔵', label: 'Moyen', activeCls: 'border-blue-500 bg-blue-50 text-blue-900 shadow-xs' },
-                                            { id: 'hard', dot: '🟣', label: 'Difficile', activeCls: 'border-violet-500 bg-violet-50 text-violet-900 shadow-xs' }
+                                        const availableIds = [
+                                            ...(hasEasyOnTier ? ['easy'] : []),
+                                            'medium',
+                                            'hard'
                                         ];
-                                        const defaultChoice = (requestedDifficulty && availableLevels.some((l) => l.id === requestedDifficulty))
+                                        const targetLevel = (requestedDifficulty && availableIds.includes(requestedDifficulty))
                                             ? requestedDifficulty
                                             : (hasEasyOnTier && !tierLevels.easy
                                                 ? 'easy'
                                                 : (!tierLevels.medium ? 'medium' : 'hard'));
-                                        const selectedChoice = (sheetChosenDifficulty[tierKey] && availableLevels.some((l) => l.id === sheetChosenDifficulty[tierKey]))
-                                            ? sheetChosenDifficulty[tierKey]
-                                            : defaultChoice;
-                                        const selectedMeta = availableLevels.find((l) => l.id === selectedChoice) || availableLevels[0];
+                                        const btnColor = targetLevel === 'hard'
+                                            ? 'bg-violet-600 hover:bg-violet-700'
+                                            : targetLevel === 'medium'
+                                                ? 'bg-blue-600 hover:bg-blue-700'
+                                                : 'bg-emerald-600 hover:bg-emerald-700';
                                         return (
-                                            <div className="rounded-3xl border-2 border-emerald-200 bg-gradient-to-b from-emerald-50/70 to-white p-4 shadow-xs space-y-3">
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <div className="text-sm font-black text-emerald-950">
-                                                        🎯 Choisis ton niveau avant de commencer
-                                                    </div>
-                                                    <span className="text-[11px] font-bold text-slate-500">
-                                                        (tu pourras baisser en cours d’exo, pas monter)
-                                                    </span>
-                                                </div>
-                                                <div className={`grid gap-2 ${availableLevels.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                                                    {availableLevels.map((lvl) => {
-                                                        const isSelected = selectedChoice === lvl.id;
-                                                        const isPassed = tierLevels?.[lvl.id] === true;
-                                                        return (
-                                                            <button
-                                                                key={lvl.id}
-                                                                type="button"
-                                                                onClick={() => setSheetChosenDifficulty((prev) => ({ ...prev, [tierKey]: lvl.id }))}
-                                                                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-2.5 text-xs font-black transition sm:text-sm ${
-                                                                    isSelected
-                                                                        ? lvl.activeCls
-                                                                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                                                                }`}
-                                                            >
-                                                                <span>{lvl.dot} {lvl.label}</span>
-                                                                {isPassed && <span className="text-[10px] font-black text-emerald-600">✓ Validé</span>}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => launchTierLevelFromSheet(selectedChoice)}
-                                                    className="w-full rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-black text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.99] sm:text-base"
-                                                >
-                                                    ✅ Leçon apprise · Lancer les exercices ({selectedMeta.dot} {selectedMeta.label}) →
-                                                </button>
-                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => launchTierLevelFromSheet(targetLevel)}
+                                                className={`w-full rounded-2xl ${btnColor} px-6 py-4 text-lg font-black uppercase tracking-wide text-white shadow-md transition active:scale-[0.98]`}
+                                            >
+                                                Jouer
+                                            </button>
                                         );
                                     })()}
 

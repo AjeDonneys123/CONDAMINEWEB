@@ -58,6 +58,8 @@ const STATIC_FR_ES = {
   'Oui, quitter': 'Sí, salir',
   'Oui, revenir à la fiche': 'Sí, volver a la ficha',
   '← Revenir à la fiche': '← Volver a la ficha',
+  'Jouer': 'Jugar',
+  'JOUER': 'JUGAR',
   'Correction': 'Corrección',
   'Lire': 'Leer',
   'Stop': 'Parar',
