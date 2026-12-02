@@ -46,52 +46,33 @@ const mergeCompletionMastery = (serverMp, localMp) => {
     Object.entries(localMp.tierLevels || {}).forEach(([k, v]) => {
         mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
     });
-    const mergedProgress = { ...(s.modeProgress || {}) };
-    Object.entries(localMp.modeProgress || {}).forEach(([k, v]) => {
-        const base = { ...(mergedProgress[k] || {}) };
-        Object.entries(v || {}).forEach(([m, ratio]) => {
-            base[m] = Math.max(Number(base[m] || 0), Number(ratio || 0));
-        });
-        mergedProgress[k] = base;
-    });
     return {
         ...s,
         ...localMp,
-        tierLevels: mergedLevels,
-        modeProgress: mergedProgress,
-        partialAnswers: {
-            easySelections: { ...(s.partialAnswers?.easySelections || {}), ...(localMp.partialAnswers?.easySelections || {}) },
-            fillCompleted: { ...(s.partialAnswers?.fillCompleted || {}), ...(localMp.partialAnswers?.fillCompleted || {}) }
-        }
+        tierLevels: mergedLevels
     };
 };
 
 const getLessonModeStats = (module) => {
     const masteryPath = module?.completion?.masteryPath || {};
     const tierLevels = masteryPath?.tierLevels && typeof masteryPath.tierLevels === 'object' ? masteryPath.tierLevels : {};
-    const modeProgress = masteryPath?.modeProgress && typeof masteryPath.modeProgress === 'object' ? masteryPath.modeProgress : {};
     const tierKeys = Array.isArray(module?._lessonTierKeys) && module._lessonTierKeys.length > 0
         ? module._lessonTierKeys
         : (module?._lessonSheetId ? [String(module._lessonSheetId)] : []);
 
     const hasTrackedData = tierKeys.some((key) => {
         const lvl = tierLevels[key];
-        const prg = modeProgress[key];
-        return (lvl && typeof lvl === 'object' && Object.keys(lvl).length > 0)
-            || (prg && typeof prg === 'object' && Object.keys(prg).length > 0);
+        return lvl && typeof lvl === 'object' && Object.keys(lvl).length > 0;
     });
 
+    // La progression est sauvegardée uniquement à la fin d'un bloc complet (tierLevels[key][mode] === true).
     const computeMode = (modeKey, legacyDone) => {
         if (tierKeys.length > 0 && hasTrackedData) {
-            const done = tierKeys.every((key) => tierLevels[key]?.[modeKey] === true);
+            const completedBlocks = tierKeys.filter((key) => tierLevels[key]?.[modeKey] === true).length;
+            const done = completedBlocks >= tierKeys.length;
             if (done) return { pct: 100, done: true, points: 1 };
-            const totalRatio = tierKeys.reduce((sum, key) => {
-                if (tierLevels[key]?.[modeKey] === true) return sum + 1;
-                const raw = Number(modeProgress[key]?.[modeKey] || 0);
-                return sum + Math.max(0, Math.min(0.99, Number.isFinite(raw) ? raw : 0));
-            }, 0);
             return {
-                pct: Math.max(0, Math.min(99, Math.round((totalRatio / tierKeys.length) * 100))),
+                pct: Math.max(0, Math.min(99, Math.round((completedBlocks / tierKeys.length) * 100))),
                 done: false,
                 points: 0
             };

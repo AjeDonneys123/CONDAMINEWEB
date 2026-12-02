@@ -972,6 +972,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const heartLossTimerRef = useRef(null);
     const [learningGameOver, setLearningGameOver] = useState(false);
     const [learningVictory, setLearningVictory] = useState(null);
+    const [leaveConfirmModal, setLeaveConfirmModal] = useState(null);
     const [pepitoMood, setPepitoMood] = useState('');
     const pepitoTimerRef = useRef(null);
     const [fillDifficultyOverride, setFillDifficultyOverride] = useState({});
@@ -1049,25 +1050,11 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
         Object.entries(l.tierLevels || {}).forEach(([k, v]) => {
             mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
         });
-        const mergedProgress = { ...(s.modeProgress || {}) };
-        Object.entries(l.modeProgress || {}).forEach(([k, v]) => {
-            const base = { ...(mergedProgress[k] || {}) };
-            Object.entries(v || {}).forEach(([m, ratio]) => {
-                base[m] = Math.max(Number(base[m] || 0), Number(ratio || 0));
-            });
-            mergedProgress[k] = base;
-        });
-        const mergedPartial = {
-            easySelections: { ...(s.partialAnswers?.easySelections || {}), ...(l.partialAnswers?.easySelections || {}) },
-            fillCompleted: { ...(s.partialAnswers?.fillCompleted || {}), ...(l.partialAnswers?.fillCompleted || {}) }
-        };
         return {
             learned: {}, validated: {}, errors: {}, halfGames: {}, finalPassed: {}, attempts: 0,
             ...s,
             ...l,
-            tierLevels: mergedLevels,
-            modeProgress: mergedProgress,
-            partialAnswers: mergedPartial
+            tierLevels: mergedLevels
         };
     };
 
@@ -1089,20 +1076,22 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
         );
         masteryPathRef.current = nextMp;
         setMasteryPath(nextMp);
-        if (nextMp?.partialAnswers?.easySelections) {
-            setEasyQuizSelections(nextMp.partialAnswers.easySelections);
-        }
-        if (nextMp?.partialAnswers?.fillCompleted) {
-            setFillCardCompleted(nextMp.partialAnswers.fillCompleted);
-        }
+        setEasyQuizSelections({});
+        setEasyQuizWrongChoices({});
+        setEasyQuizCursor({});
+        setFillCardCompleted({});
+        setFillCardFeedback({});
+        setFillCardCursor({});
         setMasteryRun(null);
         setMasteryAnswer('');
         setMasteryFeedback('');
         setLearningVictory(null);
+        setLeaveConfirmModal(null);
     }, [module?._id]);
 
     useEffect(() => {
         setLearningVictory(null);
+        setLeaveConfirmModal(null);
     }, [stepIndex]);
 
     // Lycée (Seconde, Première, Terminale) Trace Écrite States
@@ -2633,6 +2622,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         setHeartLossIndex(null);
         setLearningGameOver(false);
         setLearningVictory(null);
+        setLeaveConfirmModal(null);
         learningHeartsRef.current = 3;
         setLearningHearts(3);
         setValidated(new Set());
@@ -3525,53 +3515,20 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         return String(stepObj?.id || '');
     };
 
-    const recordTierModeProgress = (stepObj, level = 'easy', ratio = 0, partialPatch = null) => {
+    const recordTierLevelPassed = (stepObj, level = 'easy') => {
         const tierKey = resolveTierKeyForStep(stepObj);
         if (!tierKey) return;
-        const clamped = Math.max(0, Math.min(1, Number(ratio || 0)));
         const currentMp = masteryPathRef.current && typeof masteryPathRef.current === 'object' ? masteryPathRef.current : {};
         const prevLevelsAll = currentMp.tierLevels && typeof currentMp.tierLevels === 'object' ? currentMp.tierLevels : {};
         const prevTierLevels = prevLevelsAll[tierKey] && typeof prevLevelsAll[tierKey] === 'object' ? prevLevelsAll[tierKey] : {};
-        const prevProgAll = currentMp.modeProgress && typeof currentMp.modeProgress === 'object' ? currentMp.modeProgress : {};
-        const prevTierProg = prevProgAll[tierKey] && typeof prevProgAll[tierKey] === 'object' ? prevProgAll[tierKey] : {};
-        const prevRatio = prevTierLevels[level] === true ? 1 : Math.max(0, Math.min(1, Number(prevTierProg[level] || 0)));
-        const nextRatio = Math.max(prevRatio, clamped);
-        const nowPassed = prevTierLevels[level] === true || nextRatio >= 1;
-        const prevPartial = currentMp.partialAnswers && typeof currentMp.partialAnswers === 'object'
-            ? currentMp.partialAnswers
-            : { easySelections: {}, fillCompleted: {} };
-        let nextPartial = prevPartial;
-        if (partialPatch && typeof partialPatch === 'object') {
-            nextPartial = {
-                easySelections: { ...(prevPartial.easySelections || {}) },
-                fillCompleted: { ...(prevPartial.fillCompleted || {}) }
-            };
-            if (partialPatch.easyStepKey) {
-                if (clamped >= 1) delete nextPartial.easySelections[partialPatch.easyStepKey];
-                else nextPartial.easySelections[partialPatch.easyStepKey] = partialPatch.easySelections || {};
-            }
-            if (partialPatch.fillStepKey) {
-                if (clamped >= 1) delete nextPartial.fillCompleted[partialPatch.fillStepKey];
-                else nextPartial.fillCompleted[partialPatch.fillStepKey] = partialPatch.fillCompleted || {};
-            }
-        }
-        if (!partialPatch && nextRatio <= prevRatio && nowPassed === (prevTierLevels[level] === true)) return;
+        if (prevTierLevels[level] === true) return;
         void persistMasteryPath({
             ...currentMp,
             tierLevels: {
                 ...prevLevelsAll,
-                [tierKey]: { ...prevTierLevels, ...(nowPassed ? { [level]: true } : {}) }
-            },
-            modeProgress: {
-                ...prevProgAll,
-                [tierKey]: { ...prevTierProg, [level]: nowPassed ? 1 : Number(nextRatio.toFixed(3)) }
-            },
-            partialAnswers: nextPartial
+                [tierKey]: { ...prevTierLevels, [level]: true }
+            }
         });
-    };
-
-    const recordTierLevelPassed = (stepObj, level = 'easy') => {
-        recordTierModeProgress(stepObj, level, 1);
     };
 
     const toggleReadSheetAloud = async () => {
@@ -3816,8 +3773,83 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         return out;
     };
 
+    const isQuizOrQuestionStep = ['quiz', 'question'].includes(String(currentStep?.type || ''));
+    const isActiveUnfinishedQuiz = isQuizOrQuestionStep && !learningVictory && !learningGameOver;
+
+    const resetCurrentQuizStepProgress = () => {
+        const sKey = String(currentStep?.id || stepIndex);
+        setEasyQuizSelections((prev) => { const n = { ...prev }; delete n[sKey]; return n; });
+        setEasyQuizWrongChoices((prev) => { const n = { ...prev }; delete n[sKey]; return n; });
+        setEasyQuizCursor((prev) => { const n = { ...prev }; delete n[sKey]; return n; });
+        setFillCardCompleted((prev) => { const n = { ...prev }; delete n[sKey]; return n; });
+        setFillCardFeedback((prev) => { const n = { ...prev }; delete n[sKey]; return n; });
+        setFillCardCursor((prev) => { const n = { ...prev }; delete n[sKey]; return n; });
+        setQuizStates((prev) => { const n = { ...prev }; delete n[currentQuizKey]; return n; });
+        setGateHint('');
+    };
+
+    const requestHeaderQuit = () => {
+        if (isActiveUnfinishedQuiz) {
+            setLeaveConfirmModal({ action: 'quit' });
+            return;
+        }
+        onQuit();
+    };
+
+    const requestHeaderBackToSheet = () => {
+        if (linkedSheetStepIndex < 0) return;
+        if (isActiveUnfinishedQuiz) {
+            setLeaveConfirmModal({ action: 'sheet', targetStepIndex: linkedSheetStepIndex });
+            return;
+        }
+        setGateHint('');
+        setStepIndex(linkedSheetStepIndex);
+    };
+
+    const confirmLeaveActiveQuiz = () => {
+        const modal = leaveConfirmModal;
+        resetCurrentQuizStepProgress();
+        learningHeartsRef.current = 3;
+        setLearningHearts(3);
+        setLeaveConfirmModal(null);
+        if (modal?.action === 'sheet' && Number.isInteger(modal?.targetStepIndex) && modal.targetStepIndex >= 0) {
+            setStepIndex(modal.targetStepIndex);
+            return;
+        }
+        onQuit();
+    };
+
     return (
         <div className="learning-wrap">
+            {leaveConfirmModal && (
+                <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/70 px-5 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="learning-leave-title">
+                    <div className="w-full max-w-sm rounded-[2rem] border-4 border-amber-300 bg-white p-7 text-center shadow-2xl">
+                        <div className="mb-3 text-6xl" aria-hidden="true">⚠️</div>
+                        <h2 id="learning-leave-title" className="text-3xl font-black uppercase tracking-tight text-amber-600">
+                            {leaveConfirmModal.action === 'sheet' ? 'Revenir à la fiche ?' : 'Quitter l’activité ?'}
+                        </h2>
+                        <p className="mt-3 text-base font-bold text-slate-600">
+                            La sauvegarde ne se fait qu’à la fin d’un bloc. Si tu quittes maintenant, ta progression en cours sera perdue.
+                        </p>
+                        <div className="mt-6 flex flex-col gap-3">
+                            <button
+                                type="button"
+                                onClick={() => setLeaveConfirmModal(null)}
+                                className="w-full rounded-2xl bg-emerald-600 px-6 py-4 text-lg font-black uppercase text-white shadow-lg transition hover:bg-emerald-700 active:scale-95"
+                            >
+                                Continuer l’exercice
+                            </button>
+                            <button
+                                type="button"
+                                onClick={confirmLeaveActiveQuiz}
+                                className="w-full rounded-2xl border-2 border-rose-200 bg-rose-50 px-6 py-3.5 text-base font-black uppercase text-rose-700 transition hover:bg-rose-100 active:scale-95"
+                            >
+                                {leaveConfirmModal.action === 'sheet' ? 'Oui, revenir à la fiche' : 'Oui, quitter'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
             {learningGameOver && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 px-5 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="learning-game-over-title">
                     <div className="w-full max-w-sm rounded-[2rem] border-4 border-rose-300 bg-white p-7 text-center shadow-2xl">
@@ -3886,36 +3918,75 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     </div>
                 );
             })()}
-            <div className="learning-top">
-                <button className="learning-btn ghost" onClick={onQuit}>✕ Quitter</button>
-                <div className="learning-title">{module.title}</div>
-                <div className="learning-step">
-                    <span className={`learning-hearts learning-hearts-large whitespace-nowrap ${heartLossIndex !== null ? 'is-losing' : ''}`} title={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
-                        {Array.from({ length: 3 }, (_, index) => (
-                            <span
-                                key={index}
-                                className={index === heartLossIndex ? 'learning-heart is-breaking' : (index < learningHearts ? 'learning-heart' : 'learning-heart grayscale opacity-25')}
+            {isQuizOrQuestionStep ? (
+                <div className="mb-3 space-y-2.5">
+                    <div className={`grid gap-2.5 ${linkedSheetStepIndex >= 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                        <button
+                            type="button"
+                            onClick={requestHeaderQuit}
+                            className="flex items-center justify-center gap-2 rounded-2xl border-2 border-slate-200 bg-white px-4 py-3.5 text-sm font-black uppercase text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98] sm:text-base"
+                        >
+                            ✕ Quitter
+                        </button>
+                        {linkedSheetStepIndex >= 0 && (
+                            <button
+                                type="button"
+                                onClick={requestHeaderBackToSheet}
+                                className="flex items-center justify-center gap-2 rounded-2xl border-2 border-indigo-200 bg-indigo-50 px-4 py-3.5 text-sm font-black uppercase text-indigo-800 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-100 active:scale-[0.98] sm:text-base"
                             >
-                                {index === heartLossIndex || index < learningHearts ? '❤️' : '🖤'}
-                            </span>
-                        ))}
-                    </span>
+                                ← Revenir à la fiche
+                            </button>
+                        )}
+                    </div>
+                    <div className="flex items-center justify-center">
+                        <span className={`learning-hearts learning-hearts-large whitespace-nowrap ${heartLossIndex !== null ? 'is-losing' : ''}`} title={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
+                            {Array.from({ length: 3 }, (_, index) => (
+                                <span
+                                    key={index}
+                                    className={index === heartLossIndex ? 'learning-heart is-breaking' : (index < learningHearts ? 'learning-heart' : 'learning-heart grayscale opacity-25')}
+                                >
+                                    {index === heartLossIndex || index < learningHearts ? '❤️' : '🖤'}
+                                </span>
+                            ))}
+                        </span>
+                    </div>
                 </div>
-            </div>
+            ) : (
+                <>
+                    <div className="learning-top">
+                        <button className="learning-btn ghost" onClick={requestHeaderQuit}>✕ Quitter</button>
+                        <div className="learning-title">{module.title}</div>
+                        <div className="learning-step">
+                            <span className={`learning-hearts learning-hearts-large whitespace-nowrap ${heartLossIndex !== null ? 'is-losing' : ''}`} title={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
+                                {Array.from({ length: 3 }, (_, index) => (
+                                    <span
+                                        key={index}
+                                        className={index === heartLossIndex ? 'learning-heart is-breaking' : (index < learningHearts ? 'learning-heart' : 'learning-heart grayscale opacity-25')}
+                                    >
+                                        {index === heartLossIndex || index < learningHearts ? '❤️' : '🖤'}
+                                    </span>
+                                ))}
+                            </span>
+                        </div>
+                    </div>
 
-            <div className="learning-progress">
-                <div className="learning-progress-bar" style={{ width: `${progressPct}%` }} />
-            </div>
+                    <div className="learning-progress">
+                        <div className="learning-progress-bar" style={{ width: `${progressPct}%` }} />
+                    </div>
+                </>
+            )}
 
             <div className="learning-card">
-                <div className="learning-step-title">
-                    <span>{currentStep.type === 'sheet' ? '📄' : currentStep.type === 'video' ? '🎬' : currentStep.type === 'quiz' ? '🟢' : '❓'} {currentStep.title || 'Étape'}</span>
-                    {currentStep.type === 'sheet' && !isTieredLessonSheet && learningPoints.length > 0 && !masteryRun && (
-                        <button type="button" className="mastery-test-selected" disabled={selectedLearningPoints.length === 0} onClick={() => startMasteryRun('selection', null, selectedLearningPoints)}>
-                            🧠 Tester{selectedLearningPoints.length > 0 ? ` (${selectedLearningPoints.length})` : ''}
-                        </button>
-                    )}
-                </div>
+                {!isQuizOrQuestionStep && (
+                    <div className="learning-step-title">
+                        <span>{currentStep.type === 'sheet' ? '📄' : currentStep.type === 'video' ? '🎬' : '❓'} {currentStep.title || 'Étape'}</span>
+                        {currentStep.type === 'sheet' && !isTieredLessonSheet && learningPoints.length > 0 && !masteryRun && (
+                            <button type="button" className="mastery-test-selected" disabled={selectedLearningPoints.length === 0} onClick={() => startMasteryRun('selection', null, selectedLearningPoints)}>
+                                🧠 Tester{selectedLearningPoints.length > 0 ? ` (${selectedLearningPoints.length})` : ''}
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 {currentStep.type === 'sheet' && (
                     <>
@@ -4917,10 +4988,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: false }));
                             awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
                             const nextAnsweredCount = quizQuestions.filter((q, idx) => isQuizQuestionAnswered(q, idx, nextSelections)).length;
-                            recordTierModeProgress(currentStep, 'easy', nextAnsweredCount / Math.max(1, quizQuestions.length), {
-                                easyStepKey: stepKey,
-                                easySelections: nextSelections
-                            });
                             const nextIdx = findNextUnansweredQuizIdx(nextSelections, cursor);
                             if (nextAnsweredCount >= quizQuestions.length) {
                                 recordTierLevelPassed(currentStep, 'easy');
@@ -4959,23 +5026,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     return (
                         <div className="mx-auto max-w-2xl">
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                    {linkedSheetStepIndex >= 0 && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setGateHint('');
-                                                setStepIndex(linkedSheetStepIndex);
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-black text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
-                                        >
-                                            ← Revenir à la fiche
-                                        </button>
-                                    )}
-                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-800">
-                                        🟢 Facile
-                                    </span>
-                                </div>
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-800">
+                                    🟢 Facile
+                                </span>
                                 <span className="text-xs font-black text-slate-500">
                                     Question {cursor + 1} / {quizQuestions.length}
                                 </span>
@@ -5148,21 +5201,17 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 };
                                 const renderExerciseHeader = (questionIndex, totalQuestions, completedCount, accentBarColor) => {
                                     const pctValue = Math.round((completedCount / Math.max(1, totalQuestions)) * 100);
+                                    const modeChip = effectiveMode === 'hard'
+                                        ? { label: '🟣 Difficile', cls: 'bg-violet-100 text-violet-800' }
+                                        : effectiveMode === 'medium'
+                                            ? { label: '🔵 Moyen', cls: 'bg-blue-100 text-blue-800' }
+                                            : { label: '🟢 Facile', cls: 'bg-emerald-100 text-emerald-800' };
                                     return (
                                         <>
                                             <div className="mb-2.5 flex items-center justify-between gap-2">
-                                                {linkedSheetStepIndex >= 0 ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setGateHint('');
-                                                            setStepIndex(linkedSheetStepIndex);
-                                                        }}
-                                                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-black text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
-                                                    >
-                                                        ← Revenir à la fiche
-                                                    </button>
-                                                ) : <span />}
+                                                <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-black ${modeChip.cls}`}>
+                                                    {modeChip.label}
+                                                </span>
                                                 <span className="text-xs font-black text-slate-500">
                                                     {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {questionIndex + 1} / {totalQuestions}
                                                 </span>
@@ -5216,10 +5265,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             }));
                                             awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
                                             const nextAnsweredCount = stepEasyQuestions.filter((q, idx) => isEasyQuestionAnswered(q, idx, nextSelections)).length;
-                                            recordTierModeProgress(currentStep, 'easy', nextAnsweredCount / Math.max(1, stepEasyQuestions.length), {
-                                                easyStepKey: stepKey,
-                                                easySelections: nextSelections
-                                            });
                                             const nextIdx = findNextUnansweredEasyIdx(nextSelections, cursor);
                                             if (nextAnsweredCount >= stepEasyQuestions.length) {
                                                 recordTierLevelPassed(currentStep, 'easy');
@@ -5413,11 +5458,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                 [stepKey]: { ...(prev[stepKey] || {}), [card.cardId]: { status: 'correct', wrongValues: [] } }
                                             }));
                                             awardLearningStars(`fill-card:${stepKey}:${card.cardId}`, 4);
-                                            const nextDoneCount = cards.filter((c) => nextCompleted[c.cardId] === true).length;
-                                            recordTierModeProgress(currentStep, effectiveMode === 'hard' ? 'hard' : 'medium', nextDoneCount / Math.max(1, cards.length), {
-                                                fillStepKey: stepKey,
-                                                fillCompleted: nextCompleted
-                                            });
                                             setGateHint('');
                                             advanceOrFinishCard(nextCompleted);
                                         } else {
