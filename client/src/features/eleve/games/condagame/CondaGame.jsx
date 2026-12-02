@@ -8,6 +8,7 @@ export default function CondaGame({ onExit, learningContext = {} }) {
   const iframeRef = useRef(null);
   const chooseRef = useRef(null);
   const quizIndexRef = useRef(0);
+  const heldMarioKeysRef = useRef(new Set());
   const lessons = useMemo(() => (learningContext.lessons || []).map((lesson) => ({
     id: lesson.id || lesson._id || lesson.title,
     title: lesson.title || lesson.name || 'Leçon',
@@ -111,6 +112,29 @@ export default function CondaGame({ onExit, learningContext = {} }) {
   };
   chooseRef.current = choose;
 
+  const setMarioKey = (keyCode, pressed) => {
+    iframeRef.current?.contentWindow?.postMessage({ type: 'condagame:key-state', keyCode, pressed }, '*');
+    if (pressed) heldMarioKeysRef.current.add(keyCode);
+    else heldMarioKeysRef.current.delete(keyCode);
+  };
+  const pressMarioKey = (event, keyCode) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    setMarioKey(keyCode, true);
+    iframeRef.current?.focus();
+  };
+  const releaseMarioKey = (event, keyCode) => {
+    event?.preventDefault();
+    setMarioKey(keyCode, false);
+  };
+
+  useEffect(() => () => {
+    heldMarioKeysRef.current.forEach((keyCode) => {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'condagame:key-state', keyCode, pressed: false }, '*');
+    });
+    heldMarioKeysRef.current.clear();
+  }, []);
+
   return <ProtectedGameSurface><main className="conda-game"><style>{`.conda-game-jump{position:absolute;z-index:5;left:var(--jump-x);bottom:10%;font-size:clamp(2rem,5vw,4rem);filter:drop-shadow(0 5px 3px #0007);animation:conda-auto-jump .68s cubic-bezier(.2,.75,.3,1) both}.conda-game-pipes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}.conda-game-pipes button{width:100%}.conda-game-pipes button.selected i{transform:translateY(-9px);filter:brightness(1.25)}.conda-game-pipes button:disabled{cursor:default}@keyframes conda-auto-jump{0%{transform:translate(-50%,0) scale(.8)}45%{transform:translate(-50%,-105px) scale(1.08)}100%{transform:translate(-50%,-35px) scale(.72);opacity:.2}}`}</style>
     <header className="conda-game-header"><div><small>CONDAGAME · BLOCS BONUS À GEMMES</small><h1>Le saut des savoirs</h1></div><button onClick={onExit}>Quitter</button></header>
     <section className="conda-game-stage"><iframe ref={iframeRef} title="Jeu de plateforme CondaGame" src="/condagame/infinite-mario/main.html?v=quiz-contact-1" onLoad={() => { if (progressReady) sendLessonConfig(); }} />
@@ -118,6 +142,17 @@ export default function CondaGame({ onExit, learningContext = {} }) {
       {!questions.length && <div className="conda-game-hint">Sélectionne une leçon avec des QCM pour pouvoir gagner des gemmes.</div>}
       {feedback && !quiz && <div className="conda-game-feedback">{feedback}</div>}
     </section>
+    <div className="conda-game-mobile-controls" aria-label="Contrôles tactiles de Mario">
+      <div className="conda-game-dpad">
+        <button type="button" className="left" onPointerDown={(event) => pressMarioKey(event, 37)} onPointerUp={(event) => releaseMarioKey(event, 37)} onPointerCancel={(event) => releaseMarioKey(event, 37)}>◀</button>
+        <button type="button" className="down" onPointerDown={(event) => pressMarioKey(event, 40)} onPointerUp={(event) => releaseMarioKey(event, 40)} onPointerCancel={(event) => releaseMarioKey(event, 40)}>▼</button>
+        <button type="button" className="right" onPointerDown={(event) => pressMarioKey(event, 39)} onPointerUp={(event) => releaseMarioKey(event, 39)} onPointerCancel={(event) => releaseMarioKey(event, 39)}>▶</button>
+      </div>
+      <div className="conda-game-actions">
+        <button type="button" className="run" onPointerDown={(event) => pressMarioKey(event, 65)} onPointerUp={(event) => releaseMarioKey(event, 65)} onPointerCancel={(event) => releaseMarioKey(event, 65)}>A<small>OBJET</small></button>
+        <button type="button" className="jump" onPointerDown={(event) => pressMarioKey(event, 83)} onPointerUp={(event) => releaseMarioKey(event, 83)} onPointerCancel={(event) => releaseMarioKey(event, 83)}>S<small>SAUTER</small></button>
+      </div>
+    </div>
     <footer>Leçon « {lesson?.title || '—'} » · touche les blocs gems pour répondre · une mauvaise réponse permet de réessayer.</footer>
   </main></ProtectedGameSurface>;
 }
