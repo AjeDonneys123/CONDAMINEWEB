@@ -2,10 +2,11 @@
 <html>
 	<head>
 		<title>Infinite Mario - JavaScript</title>
-		<style>html,body{width:100%;height:100%;margin:0;background:#000;display:grid;place-items:center;overflow:hidden}canvas{width:100vw;height:100vh;image-rendering:pixelated}#start-game{position:fixed;z-index:10;left:50%;top:68%;transform:translate(-50%,-50%);display:none;min-width:190px;padding:16px 24px;border:4px solid #fff;border-radius:16px;background:#ef4444;color:#fff;font:900 18px Arial,sans-serif;box-shadow:0 8px 0 #991b1b;touch-action:manipulation;cursor:pointer}#start-game.visible{display:block}#start-game:active{transform:translate(-50%,calc(-50% + 5px));box-shadow:0 3px 0 #991b1b}</style>
+		<style>html,body{width:100%;height:100%;margin:0;background:#000;display:grid;place-items:center;overflow:hidden;overscroll-behavior:none}canvas{width:100vw;height:100vh;image-rendering:pixelated}#start-game{position:fixed;z-index:10;left:50%;top:68%;transform:translate(-50%,-50%);display:none;min-width:190px;padding:16px 24px;border:4px solid #fff;border-radius:16px;background:#ef4444;color:#fff;font:900 18px Arial,sans-serif;box-shadow:0 8px 0 #991b1b;touch-action:manipulation;cursor:pointer}#start-game.visible{display:block}#start-game:active{transform:translate(-50%,calc(-50% + 5px));box-shadow:0 3px 0 #991b1b}</style>
+		<style>html,body,body *,canvas,button{touch-action:none!important;user-select:none!important;-webkit-user-select:none!important;-webkit-touch-callout:none!important;-webkit-user-drag:none!important;-webkit-tap-highlight-color:transparent!important}#start-game{touch-action:manipulation!important}</style>
 	</head>
 	<body>
-		<canvas id="canvas" width="640" height="480" tabindex="0">
+		<canvas id="canvas" width="640" height="480" tabindex="0" draggable="false">
 			<p>Your browser does not support the canvas element.</p>
 		</canvas>
 		<button id="start-game" type="button">▶ DÉMARRER</button>
@@ -58,7 +59,24 @@
         <script src="code/levelState.js?v=quiz-contact-1"></script>
 
         <script src="code/music.js"></script>
+		<script>
+		(function() {
+			var clearSel = function() { try { document.getSelection && document.getSelection().removeAllRanges(); } catch (_) {} };
+			var block = function(event) { event.preventDefault(); clearSel(); };
+			["contextmenu","selectstart","dragstart","copy","cut","dblclick"].forEach(function(type) {
+				document.addEventListener(type, block, { capture: true });
+			});
+			["touchstart","touchmove","touchend","touchcancel"].forEach(function(type) {
+				document.addEventListener(type, function(event) {
+					var target = event.target;
+					if (target && target.id === "start-game") { clearSel(); return; }
+					event.preventDefault();
+					clearSel();
+				}, { capture: true, passive: false });
+			});
+		})();
+		</script>
 
-		<script>window.addEventListener("message", function(event) { if (!event.data) return; if (event.data.type === "condagame:question-answer" && window.condaAnswerQuestion) window.condaAnswerQuestion(event.data); if (event.data.type === "condagame:key-state") Enjine.KeyboardInput.Pressed[Number(event.data.keyCode)] = !!event.data.pressed; }); document.addEventListener("keydown", function(event) { var index = Number(event.key) - 1; if (window.condaQuizActive && index >= 0 && index < 4) { event.preventDefault(); window.parent.postMessage({ type: "condagame:keyboard-answer", index: index }, "*"); } }); window.addEventListener("DOMContentLoaded", function() { var app = new Enjine.Application(); var startButton = document.getElementById("start-game"); var canvas = document.getElementById("canvas"); window.condaMarioApplication = app; app.Initialize(new Mario.LoadingState(), 320, 240); var startGame = function(event) { if (event) event.preventDefault(); if (!(app.stateContext && app.stateContext.State instanceof Mario.TitleState) || !Mario.GlobalMapState) return; startButton.classList.remove("visible"); app.stateContext.ChangeState(Mario.GlobalMapState); canvas.focus(); }; startButton.addEventListener("click", startGame); startButton.addEventListener("touchend", startGame, { passive: false }); canvas.addEventListener("click", startGame); window.setInterval(function() { startButton.classList.toggle("visible", !!(app.stateContext && app.stateContext.State instanceof Mario.TitleState)); }, 120); });</script>
+		<script>window.addEventListener("message", function(event) { if (!event.data) return; if (event.data.type === "condagame:question-answer" && window.condaAnswerQuestion) window.condaAnswerQuestion(event.data); if (event.data.type === "condagame:key-state") Enjine.KeyboardInput.Pressed[Number(event.data.keyCode)] = !!event.data.pressed; if (event.data.type === "condagame:release-all-keys" && Enjine && Enjine.KeyboardInput && Enjine.KeyboardInput.Pressed) { Object.keys(Enjine.KeyboardInput.Pressed).forEach(function(k) { Enjine.KeyboardInput.Pressed[k] = false; }); } if (event.data.type === "condagame:start-game" && window.condaStartMarioGame) window.condaStartMarioGame(); }); document.addEventListener("keydown", function(event) { var index = Number(event.key) - 1; if (window.condaQuizActive && index >= 0 && index < 4) { event.preventDefault(); window.parent.postMessage({ type: "condagame:keyboard-answer", index: index }, "*"); } }); window.addEventListener("DOMContentLoaded", function() { var app = new Enjine.Application(); var startButton = document.getElementById("start-game"); var canvas = document.getElementById("canvas"); window.condaMarioApplication = app; app.Initialize(new Mario.LoadingState(), 320, 240); var startGame = function(event) { if (event) event.preventDefault(); if (!(app.stateContext && app.stateContext.State instanceof Mario.TitleState) || !Mario.GlobalMapState) return; startButton.classList.remove("visible"); app.stateContext.ChangeState(Mario.GlobalMapState); canvas.focus(); }; window.condaStartMarioGame = startGame; startButton.addEventListener("click", startGame); startButton.addEventListener("touchend", startGame, { passive: false }); canvas.addEventListener("click", startGame); window.setInterval(function() { startButton.classList.toggle("visible", !!(app.stateContext && app.stateContext.State instanceof Mario.TitleState)); }, 120); });</script>
 	</body>
 </html>
