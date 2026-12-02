@@ -10,6 +10,7 @@
 .conda-game {
   position: fixed;
   inset: 0;
+  height: 100dvh;
   z-index: 12000;
   display: flex;
   flex-direction: column;
@@ -21,7 +22,8 @@
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
 .conda-game-header {
-  height: 86px;
+  height: 76px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -35,13 +37,13 @@
 }
 .conda-game-header h1 {
   margin: 2px 0;
-  font-size: clamp(1.25rem, 3vw, 2rem);
+  font-size: clamp(1.15rem, 3vw, 1.9rem);
   font-weight: 1000;
 }
 .conda-game-header button {
   border: 0;
   border-radius: 12px;
-  padding: 11px 17px;
+  padding: 10px 16px;
   background: #facc15;
   color: #183b2c;
   font-weight: 950;
@@ -56,19 +58,21 @@
 .conda-game-hearts span { color: #365247; }
 .conda-game-stage {
   position: relative;
-  flex: 1;
-  min-height: 240px;
-  display: grid;
-  place-items: center;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   border: 4px solid #bef264;
   border-radius: 20px;
-  background: #5c94fc;
+  background: #000;
 }
 .conda-game-stage iframe {
-  width: min(100%, 960px);
-  height: min(100%, 720px);
-  aspect-ratio: 4/3;
+  display: block;
+  width: 100%;
+  height: 100%;
   border: 0;
   background: #000;
   touch-action: none;
@@ -88,19 +92,19 @@
 .conda-game-quiz {
   position: absolute;
   inset: 0;
-  z-index: 4;
+  z-index: 8;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 20px;
-  background: #0c2012a8;
+  padding: 16px;
+  background: #0c2012c4;
 }
 .conda-game-question {
   width: min(740px, 100%);
   align-self: center;
   display: grid;
-  gap: 8px;
-  padding: 14px 20px;
+  gap: 6px;
+  padding: 12px 18px;
   border: 3px solid #fff;
   border-radius: 16px;
   background: #142a22f5;
@@ -109,17 +113,17 @@
 }
 .conda-game-question small {
   color: #fde047;
-  font-size: .7rem;
+  font-size: .68rem;
   font-weight: 950;
   letter-spacing: .14em;
 }
-.conda-game-question strong { font-size: clamp(1rem, 2.2vw, 1.5rem); }
+.conda-game-question strong { font-size: clamp(.92rem, 2.2vw, 1.45rem); }
 .conda-game-pipes {
   display: flex;
   justify-content: center;
   align-items: flex-end;
-  gap: clamp(12px, 5vw, 54px);
-  height: 43%;
+  gap: clamp(10px, 4vw, 48px);
+  height: 44%;
   padding: 0 3%;
 }
 .conda-game-pipes button {
@@ -162,11 +166,11 @@
 .conda-game-pipes button span {
   position: absolute;
   z-index: 2;
-  bottom: 12px;
-  max-width: 85%;
+  bottom: 10px;
+  max-width: 88%;
   padding: 5px 7px;
   border-radius: 7px;
-  background: #111c;
+  background: #111d;
   color: #fff;
   font-size: clamp(.65rem, 1.3vw, .95rem);
   font-weight: 950;
@@ -184,12 +188,12 @@
   top: 50%;
   transform: translate(-50%, -50%);
   max-width: 90%;
-  padding: 14px 22px;
+  padding: 12px 20px;
   border: 3px solid #fff;
   border-radius: 16px;
   background: #16a34a;
   color: #fff;
-  font-size: clamp(1rem, 2.5vw, 1.8rem);
+  font-size: clamp(.95rem, 2.4vw, 1.65rem);
   font-weight: 1000;
   text-align: center;
   box-shadow: 0 7px 25px #0007;
@@ -199,7 +203,7 @@
   top: auto;
   bottom: 10px;
   background: #142a22e8;
-  font-size: .9rem;
+  font-size: .85rem;
 }
 .conda-game-mobile-controls,
 .conda-game-mobile-controls * {
@@ -213,70 +217,167 @@
 }
 .conda-game-mobile-controls {
   display: none;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 4px max(4px, env(safe-area-inset-bottom));
+  padding: 8px 6px max(6px, env(safe-area-inset-bottom));
   contain: layout style;
 }
-.conda-game-dpad,
+.conda-game-mobile-controls.is-hidden {
+  display: none !important;
+}
+.conda-game-dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 52px);
+  grid-template-rows: repeat(2, 46px);
+  grid-template-areas: '. up .' 'left down right';
+  gap: 5px;
+}
+.conda-game-dpad .up { grid-area: up; }
+.conda-game-dpad .left { grid-area: left; }
+.conda-game-dpad .down { grid-area: down; }
+.conda-game-dpad .right { grid-area: right; }
 .conda-game-actions {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 .conda-game-mobile-controls button {
-  width: 58px;
-  height: 54px;
-  border: 2px solid #ffffff66;
+  width: 52px;
+  height: 46px;
+  border: 2px solid #ffffff77;
   border-radius: 14px;
-  background: #1e293b;
+  background: rgba(30, 41, 59, .88);
   color: #fff;
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 1000;
-  box-shadow: 0 5px 0 #020617;
+  box-shadow: 0 4px 0 #020617;
   cursor: default;
 }
 .conda-game-mobile-controls button:active {
   transform: translateY(3px);
-  box-shadow: 0 2px 0 #020617;
+  box-shadow: 0 1px 0 #020617;
 }
 .conda-game-actions button {
-  width: 68px;
+  width: 66px;
+  height: 62px;
   display: grid;
   place-content: center;
+  border-radius: 16px;
 }
 .conda-game-actions small {
   display: block;
-  margin-top: 3px;
+  margin-top: 2px;
   font-size: 8px;
 }
-.conda-game-actions .run { background: #2563eb; }
-.conda-game-actions .jump { background: #dc2626; }
+.conda-game-actions .run { background: rgba(37, 99, 235, .92); }
+.conda-game-actions .jump { background: rgba(220, 38, 38, .92); }
 .conda-game footer {
-  padding: 9px 4px 0;
+  flex-shrink: 0;
+  padding: 8px 4px 0;
   color: #d9f99d;
   text-align: center;
   font-size: .75rem;
   font-weight: 800;
 }
-@media (pointer: coarse), (max-width: 900px) {
+
+@media (pointer: coarse), (max-width: 960px) {
   .conda-game-mobile-controls { display: flex; }
   .conda-game footer { display: none; }
 }
-@media (max-width: 640px) {
-  .conda-game { padding: 0 7px 5px; }
-  .conda-game-header { height: 66px; gap: 8px; }
+
+/* Portrait compact sur téléphone */
+@media (max-width: 640px) and (orientation: portrait) {
+  .conda-game { padding: 0 7px 6px; }
+  .conda-game-header { height: 58px; gap: 8px; }
   .conda-game-header small { font-size: .52rem; letter-spacing: .08em; }
-  .conda-game-header button { padding: 8px 10px; }
+  .conda-game-header button { padding: 8px 11px; font-size: .78rem; }
   .conda-game-stage { border-width: 2px; border-radius: 12px; }
-  .conda-game-stage iframe { width: 100%; height: 100%; object-fit: contain; }
   .conda-game-quiz { padding: 10px; }
   .conda-game-pipes { height: 38%; gap: 8px; padding: 0; }
-  .conda-game-pipes button { width: 32%; }
   .conda-game-pipes button i { width: 84%; }
   .conda-game-question { padding: 9px; }
-  .conda-game-mobile-controls button { width: 50px; height: 48px; }
-  .conda-game-actions button { width: 60px; }
-  .conda-game footer { font-size: .58rem; }
+  .conda-game-dpad {
+    grid-template-columns: repeat(3, 46px);
+    grid-template-rows: repeat(2, 42px);
+    gap: 4px;
+  }
+  .conda-game-mobile-controls button { width: 46px; height: 42px; font-size: 18px; }
+  .conda-game-actions button { width: 58px; height: 56px; }
+}
+
+/* Mode HORIZONTAL (paysage mobile/tablette) :
+   header ultra-compact + scène 4:3 plein écran centrée + commandes en superposition gauche/droite */
+@media (orientation: landscape) and (max-height: 580px) {
+  .conda-game {
+    padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));
+  }
+  .conda-game-header {
+    height: 36px;
+    gap: 8px;
+    padding: 0 2px;
+  }
+  .conda-game-header small { display: none; }
+  .conda-game-header h1 {
+    margin: 0;
+    font-size: .95rem;
+    line-height: 1;
+  }
+  .conda-game-header button {
+    padding: 6px 12px;
+    border-radius: 10px;
+    font-size: .75rem;
+  }
+  .conda-game-stage {
+    border-width: 2px;
+    border-radius: 12px;
+  }
+  .conda-game-mobile-controls {
+    display: block;
+    position: fixed;
+    z-index: 12010;
+    inset: 40px 0 0 0;
+    padding: 0;
+    pointer-events: none;
+  }
+  .conda-game-dpad {
+    position: absolute;
+    left: max(10px, env(safe-area-inset-left));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    pointer-events: auto;
+    grid-template-columns: repeat(3, 48px);
+    grid-template-rows: repeat(2, 44px);
+    gap: 5px;
+    padding: 4px;
+  }
+  .conda-game-actions {
+    position: absolute;
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    pointer-events: auto;
+    gap: 8px;
+    padding: 4px;
+  }
+  .conda-game-mobile-controls button {
+    width: 48px;
+    height: 44px;
+    font-size: 18px;
+    background: rgba(15, 23, 42, .72);
+    border-color: rgba(255, 255, 255, .6);
+  }
+  .conda-game-actions button {
+    width: 60px;
+    height: 58px;
+    font-size: 20px;
+  }
+  .conda-game-actions .run { background: rgba(37, 99, 235, .82); }
+  .conda-game-actions .jump { background: rgba(220, 38, 38, .84); }
+  .conda-game-quiz { padding: 8px 12px; }
+  .conda-game-question { padding: 8px 12px; gap: 3px; }
+  .conda-game-question small { font-size: .58rem; }
+  .conda-game-question strong { font-size: .92rem; line-height: 1.2; }
+  .conda-game-pipes { height: 50%; gap: 10px; padding: 0 2%; }
+  .conda-game-pipes button span { font-size: .72rem; bottom: 6px; padding: 4px 6px; }
+  .conda-game footer { display: none; }
 }
