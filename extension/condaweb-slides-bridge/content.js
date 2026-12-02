@@ -1233,26 +1233,57 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
             : `PÉPITO · ${activeClassName || '5e'} · cases de déplacement · +/−0,5 pour la classe`;
     }
 
+    let dockResizeBound = false;
+    function fitControlDockToViewport(bottomBar) {
+        if (!bottomBar || !bottomBar.isConnected) return;
+        if (bottomBar.classList.contains('is-collapsed')) {
+            bottomBar.style.setProperty('--conda-dock-scale', '1');
+            return;
+        }
+        bottomBar.style.setProperty('--conda-dock-scale', '1');
+        const naturalWidth = Math.ceil(bottomBar.scrollWidth || bottomBar.getBoundingClientRect().width || 0);
+        const availableWidth = Math.max(300, (window.innerWidth || 1280) - 20);
+        if (naturalWidth > availableWidth && naturalWidth > 0) {
+            const scale = Math.max(0.52, Math.min(1, availableWidth / naturalWidth));
+            bottomBar.style.setProperty('--conda-dock-scale', scale.toFixed(3));
+        } else {
+            bottomBar.style.setProperty('--conda-dock-scale', '1');
+        }
+    }
+
     function renderGoogleControlTools(root) {
         const existingControlCard = root.querySelector('.conda-slide-control-card');
         existingControlCard?.remove();
 
-        let dock = root.querySelector('.conda-slide-control-dock');
-        if (!dock) {
-            dock = document.createElement('div');
-            dock.className = 'conda-slide-control-dock';
-            root.appendChild(dock);
+        let bottomBar = root.querySelector('.conda-slide-bottom-bar');
+        if (!bottomBar) {
+            bottomBar = document.createElement('div');
+            bottomBar.className = 'conda-slide-bottom-bar';
+            root.appendChild(bottomBar);
         }
-        dock.classList.toggle('is-hidden', !controlDockVisible);
+        bottomBar.classList.toggle('is-collapsed', !controlDockVisible);
 
         let visibilityButton = root.querySelector('.conda-slide-dock-visibility-toggle');
         if (!visibilityButton) {
             visibilityButton = document.createElement('button');
             visibilityButton.type = 'button';
             visibilityButton.className = 'conda-slide-dock-visibility-toggle';
-            root.appendChild(visibilityButton);
         }
-        visibilityButton.textContent = controlDockVisible ? '◀ CACHER LA BARRE' : '▶ AFFICHER LA BARRE';
+        if (visibilityButton.parentElement !== bottomBar) {
+            bottomBar.insertBefore(visibilityButton, bottomBar.firstChild);
+        }
+
+        let dock = root.querySelector('.conda-slide-control-dock');
+        if (!dock) {
+            dock = document.createElement('div');
+            dock.className = 'conda-slide-control-dock';
+        }
+        if (dock.parentElement !== bottomBar) {
+            bottomBar.appendChild(dock);
+        }
+        dock.classList.toggle('is-hidden', !controlDockVisible);
+
+        visibilityButton.textContent = controlDockVisible ? '◀ CACHER' : '▶ AFFICHER LA BARRE';
         visibilityButton.title = controlDockVisible ? 'Masquer les boutons CondaWeb' : 'Afficher les boutons CondaWeb';
         visibilityButton.setAttribute('aria-expanded', controlDockVisible ? 'true' : 'false');
         visibilityButton.onclick = (event) => {
@@ -1261,10 +1292,20 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
             controlDockVisible = !controlDockVisible;
             try { localStorage.setItem('condaControlDockVisible', String(controlDockVisible)); } catch (_) {}
             dock.classList.toggle('is-hidden', !controlDockVisible);
-            visibilityButton.textContent = controlDockVisible ? '◀ CACHER LA BARRE' : '▶ AFFICHER LA BARRE';
+            bottomBar.classList.toggle('is-collapsed', !controlDockVisible);
+            visibilityButton.textContent = controlDockVisible ? '◀ CACHER' : '▶ AFFICHER LA BARRE';
             visibilityButton.title = controlDockVisible ? 'Masquer les boutons CondaWeb' : 'Afficher les boutons CondaWeb';
             visibilityButton.setAttribute('aria-expanded', controlDockVisible ? 'true' : 'false');
+            fitControlDockToViewport(bottomBar);
         };
+
+        if (!dockResizeBound) {
+            dockResizeBound = true;
+            window.addEventListener('resize', () => {
+                const bar = document.querySelector('#condaweb-overlay-root .conda-slide-bottom-bar');
+                if (bar) fitControlDockToViewport(bar);
+            }, { passive: true });
+        }
 
         let planButton = dock.querySelector('.conda-slide-plan-toggle');
         if (!planButton) {
@@ -1511,6 +1552,8 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         } else if (classMenu) {
             classMenu.remove();
         }
+
+        fitControlDockToViewport(bottomBar);
     }
 
     // ==========================================

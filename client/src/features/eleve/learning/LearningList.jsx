@@ -48,7 +48,7 @@ const expandModuleLessons = (module) => {
 
 const lessonProgress = (module) => {
     if (module?.completion?.completedAt) return 100;
-    const total = Math.max(1, (module?.steps || []).filter((step) => step?.hiddenFromLearning !== true && String(step?.type || '') !== 'quiz').length);
+    const total = Math.max(1, (module?.steps || []).filter((step) => step?.hiddenFromLearning !== true && String(step?.type || '') !== 'quiz' && String(step?.type || '') !== 'video').length);
     const done = new Set(module?.completion?.validatedStepIndexes || []).size;
     return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
 };
@@ -56,6 +56,7 @@ const lessonProgress = (module) => {
 export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const [modules, setModules] = useState([]);
     const [selected, setSelected] = useState(null);
+    const [lastOpenedLessonId, setLastOpenedLessonId] = useState('');
     const [loading, setLoading] = useState(true);
 
     const loadData = async () => {
@@ -144,7 +145,12 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                     {chapter.lessons.map((lesson, lessonIndex) => {
                                         const score = lessonScore(lesson);
                                         const progress = lessonProgress(lesson);
-                                        const openMode = (mode) => setSelected({ ...lesson, requestedDifficulty: mode });
+                                        const openMode = (mode) => {
+                                            const lessonId = String(lesson._virtualLessonId || lesson._id || '');
+                                            if (lastOpenedLessonId && lastOpenedLessonId !== lessonId && !window.confirm('Veux-tu changer de fiche ?')) return;
+                                            setLastOpenedLessonId(lessonId);
+                                            setSelected({ ...lesson, requestedDifficulty: mode });
+                                        };
                                         return <article key={lesson._virtualLessonId || lesson._id} className="learning-mobile-lesson">
                                             <button type="button" className="learning-mobile-lesson-main" onClick={() => openMode(score >= 2 ? 'hard' : score >= 1 ? 'medium' : 'easy')}>
                                                 <span className="learning-mobile-lesson-index">{lesson._lessonNumber || lessonIndex + 1}</span>

@@ -87,7 +87,11 @@
     top: auto !important;
     left: auto !important;
     z-index: 1 !important;
-    max-width: min(300px, 36vw) !important;
+    flex: 0 1 auto !important;
+    max-width: clamp(115px, 18vw, 240px) !important;
+    padding: clamp(5px, 0.55vw, 8px) clamp(7px, 0.8vw, 10px) !important;
+    font-size: clamp(9.5px, 0.82vw, 12px) !important;
+    gap: 6px !important;
 }
 .conda-bridge-badge.is-connected .conda-bridge-drag-handle,
 .conda-bridge-badge.is-connected .conda-bridge-dismiss,
@@ -122,36 +126,59 @@
     box-shadow: 0 0 10px #ef4444;
 }
 
-/* Outils que Google Slides ne propose pas nativement : attacher un contrôle
-   CondaWeb à la diapositive actuellement affichée. */
+/* Barre unifiée en bas d'écran : contient le bouton Cacher + tous les boutons
+   sur une seule ligne fluide qui s'adapte automatiquement à la largeur d'écran. */
+.conda-slide-bottom-bar {
+    position: fixed !important;
+    left: 50% !important;
+    bottom: 12px !important;
+    transform: translateX(-50%) scale(var(--conda-dock-scale, 1)) !important;
+    transform-origin: bottom center !important;
+    z-index: 2147483646 !important;
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
+    gap: clamp(4px, 0.5vw, 8px) !important;
+    width: max-content !important;
+    max-width: none !important;
+    pointer-events: none !important;
+}
+.conda-slide-bottom-bar.is-collapsed {
+    left: 14px !important;
+    transform: none !important;
+    transform-origin: bottom left !important;
+}
+
 .conda-slide-control-dock {
-    position: fixed;
-    left: 50%;
-    bottom: 18px;
-    transform: translateX(-50%);
-    z-index: 2147483646;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    max-width: min(96vw, 980px);
-    pointer-events: auto;
+    position: relative !important;
+    left: auto !important;
+    bottom: auto !important;
+    transform: none !important;
+    z-index: 1 !important;
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
+    gap: clamp(4px, 0.5vw, 8px) !important;
+    max-width: none !important;
+    pointer-events: auto !important;
 }
 .conda-slide-control-dock.is-hidden {
     display: none !important;
 }
 .conda-slide-dock-visibility-toggle {
-    position: fixed !important;
-    left: 14px !important;
-    bottom: 14px !important;
-    z-index: 2147483647 !important;
+    position: static !important;
+    left: auto !important;
+    bottom: auto !important;
+    flex: 0 0 auto !important;
+    z-index: 2 !important;
     pointer-events: auto !important;
     border: 1px solid rgba(255, 255, 255, .22) !important;
     border-radius: 999px !important;
-    padding: 9px 13px !important;
+    padding: clamp(6px, 0.6vw, 9px) clamp(8px, 0.9vw, 13px) !important;
     background: rgba(15, 23, 42, .94) !important;
     color: #fff !important;
     box-shadow: 0 8px 24px rgba(0, 0, 0, .4) !important;
-    font-size: 11px !important;
+    font-size: clamp(9.5px, 0.8vw, 11px) !important;
     font-weight: 950 !important;
     cursor: pointer !important;
     white-space: nowrap !important;
@@ -163,13 +190,14 @@
 .conda-slide-plan-toggle,
 .conda-slide-control-add,
 .conda-slide-class-toggle {
+    flex: 0 0 auto;
     border: 0;
     border-radius: 999px;
-    padding: 10px 16px;
+    padding: clamp(6px, 0.65vw, 10px) clamp(8px, 1vw, 15px);
     background: #15803d;
     color: #fff;
     box-shadow: 0 8px 24px rgba(21, 128, 61, .4);
-    font-size: 12px;
+    font-size: clamp(9.5px, 0.85vw, 12px);
     font-weight: 950;
     letter-spacing: .02em;
     cursor: pointer;
@@ -178,13 +206,14 @@
 .conda-slide-class-toggle { background: #0891b2; box-shadow: 0 8px 24px rgba(8, 145, 178, .35); }
 .conda-slide-class-toggle:hover { background: #0e7490; transform: translateY(-1px); }
 .conda-slide-plan-toggle {
+    flex: 0 0 auto;
     border: 0;
     border-radius: 999px;
-    padding: 10px 15px;
+    padding: clamp(6px, 0.65vw, 10px) clamp(8px, 1vw, 15px);
     background: #1d4ed8;
     color: #fff;
     box-shadow: 0 8px 24px rgba(29, 78, 216, .34);
-    font-size: 12px;
+    font-size: clamp(9.5px, 0.85vw, 12px);
     font-weight: 950;
     letter-spacing: .02em;
     cursor: pointer;
@@ -199,13 +228,14 @@
 
 /* Bouton Minuteur dans la barre inférieure */
 .conda-slide-timer-toggle {
+    flex: 0 0 auto;
     border: 0;
     border-radius: 999px;
-    padding: 10px 15px;
+    padding: clamp(6px, 0.65vw, 10px) clamp(8px, 1vw, 15px);
     background: #7c3aed;
     color: #fff;
     box-shadow: 0 8px 24px rgba(124, 58, 237, .38);
-    font-size: 12px;
+    font-size: clamp(9.5px, 0.85vw, 12px);
     font-weight: 950;
     letter-spacing: .02em;
     cursor: pointer;
@@ -228,13 +258,14 @@
 
 /* Bouton Notes (afficher / masquer les évolutions de notes) */
 .conda-slide-notes-toggle {
+    flex: 0 0 auto;
     border: 0;
     border-radius: 999px;
-    padding: 10px 15px;
+    padding: clamp(6px, 0.65vw, 10px) clamp(8px, 1vw, 15px);
     background: #0d9488;
     color: #fff;
     box-shadow: 0 8px 24px rgba(13, 148, 136, .35);
-    font-size: 12px;
+    font-size: clamp(9.5px, 0.85vw, 12px);
     font-weight: 950;
     letter-spacing: .02em;
     cursor: pointer;
@@ -257,13 +288,14 @@
 }
 
 .conda-slide-songs-toggle {
+    flex: 0 0 auto;
     border: 0;
     border-radius: 999px;
-    padding: 10px 15px;
+    padding: clamp(6px, 0.65vw, 10px) clamp(8px, 1vw, 15px);
     background: #d97706;
     color: #fff;
     box-shadow: 0 8px 24px rgba(217, 119, 6, .38);
-    font-size: 12px;
+    font-size: clamp(9.5px, 0.85vw, 12px);
     font-weight: 950;
     letter-spacing: .02em;
     cursor: pointer;

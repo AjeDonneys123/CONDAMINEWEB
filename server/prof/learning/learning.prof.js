@@ -2584,6 +2584,7 @@ router.post('/media/upload', learningMediaUpload.single('file'), async (req, res
         try { fs.unlinkSync(req.file.path); } catch (_) {}
         return res.status(400).json({ error: 'Seuls les fichiers audio et vidéo sont acceptés.' });
     }
+    let keepLocalFile = false;
     try {
         // Le disque de Render est éphémère : les médias pédagogiques doivent
         // rester dans Drive, puis être diffusés par le proxy qui gère le Range.
@@ -2598,11 +2599,17 @@ router.post('/media/upload', learningMediaUpload.single('file'), async (req, res
         });
     } catch (error) {
         console.error('[LEARNING MEDIA] Upload Drive impossible:', error.message);
-        return res.status(503).json({
-            error: `Stockage durable impossible : ${error.message || 'Drive indisponible'}. Le fichier n’a pas été enregistré.`
+        keepLocalFile = true;
+        return res.json({
+            url: `/uploads/learning-media/${encodeURIComponent(path.basename(req.file.path))}`,
+            name: displayName,
+            mimeType,
+            persistent: false,
+            storage: 'condaweb',
+            warning: 'Drive non connecté : fichier conservé sur le stockage CondaWeb.'
         });
     } finally {
-        try { if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch (_) {}
+        try { if (!keepLocalFile && req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch (_) {}
     }
 });
 

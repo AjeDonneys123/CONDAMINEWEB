@@ -176,6 +176,29 @@ const extractLearningPoints = (text = '') => {
 
 const shuffled = (rows = []) => [...rows].sort(() => Math.random() - 0.5);
 
+const stabilizeQuizChoiceOrder = (question = {}) => {
+    const choices = (Array.isArray(question?.choices) ? question.choices : []).slice(0, 4);
+    if (choices.length < 2) return question;
+    const correctIndex = Math.max(0, Math.min(choices.length - 1, Number(question?.correctIndex || 0)));
+    const seedText = `${question?.id || ''}|${question?.question || ''}|${choices.join('|')}`;
+    let seed = 2166136261;
+    for (let index = 0; index < seedText.length; index += 1) {
+        seed ^= seedText.charCodeAt(index);
+        seed = Math.imul(seed, 16777619) >>> 0;
+    }
+    const entries = choices.map((text, originalIndex) => ({ text, originalIndex }));
+    for (let index = entries.length - 1; index > 0; index -= 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const target = seed % (index + 1);
+        [entries[index], entries[target]] = [entries[target], entries[index]];
+    }
+    return {
+        ...question,
+        choices: entries.map((entry) => entry.text),
+        correctIndex: entries.findIndex((entry) => entry.originalIndex === correctIndex)
+    };
+};
+
 const cleanLearningPoint = (text = '') => String(text || '')
     .replace(/\[\[([\s\S]+?)\|[\s\S]+?\]\]/g, '$1')
     .replace(/["“«]([^"”»|]+)\|[^"”»]+["”»]/g, '$1')
@@ -815,10 +838,33 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
                 });
                 const fresh = await response.json().catch(() => null);
                 if (!cancelled && response.ok && fresh?._id) {
-                    setModule((previous) => ({
-                        ...fresh,
-                        completion: previous?.completion || initialModule?.completion || null
-                    }));
+                    setModule((previous) => {
+                        const lessonSectionId = String(previous?._lessonSectionId || initialModule?._lessonSectionId || '').trim();
+                        const lessonSteps = lessonSectionId
+                            ? (Array.isArray(fresh.steps) ? fresh.steps : [])
+                                .filter((candidate) => String(candidate?.sectionId || '') === lessonSectionId)
+                                .map((candidate) => candidate?.type === 'quiz'
+                                    ? { ...candidate, hiddenFromLearning: false, gameQuestionBank: false, learningDifficulty: 'easy' }
+                                    : candidate)
+                            : fresh.steps;
+                        const lessonSections = lessonSectionId
+                            ? (Array.isArray(fresh.sections) ? fresh.sections : []).filter((candidate) => String(candidate?.id || '') === lessonSectionId)
+                            : fresh.sections;
+                        return {
+                            ...fresh,
+                            ...(lessonSectionId ? {
+                                steps: lessonSteps,
+                                sections: lessonSections,
+                                _virtualLessonId: previous?._virtualLessonId || initialModule?._virtualLessonId,
+                                _lessonSectionId: lessonSectionId,
+                                _lessonSheetId: previous?._lessonSheetId || initialModule?._lessonSheetId,
+                                _lessonNumber: previous?._lessonNumber || initialModule?._lessonNumber,
+                                title: previous?.title || initialModule?.title,
+                                requestedDifficulty: previous?.requestedDifficulty || initialModule?.requestedDifficulty
+                            } : {}),
+                            completion: previous?.completion || initialModule?.completion || null
+                        };
+                    });
                 }
             } catch (_) {}
         };
@@ -847,11 +893,15 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
                 .filter(Boolean)
         );
     }, [module?.sections]);
+    const allModuleSteps = useMemo(() => (Array.isArray(module?.steps) ? module.steps : []), [module?.steps]);
     const steps = useMemo(() => {
-        const raw = Array.isArray(module?.steps) ? module.steps : [];
+        const raw = allModuleSteps;
         return [...raw]
             .filter((s) => {
                 if (s?.hiddenFromLearning === true || (String(s?.type || '') === 'quiz' && s?.gameQuestionBank === true)) return false;
+                // Retirer les étapes vidéo autonomes (dont la vidéo générale d'introduction) :
+                // l'activité d'apprentissage s'ouvre directement sur les fiches et leurs boutons Vidéo / Chanson / Lire.
+                if (String(s?.type || '') === 'video') return false;
                 if (isCoursePlanLearningStep(s)) return false;
                 const sid = String(s?.sectionId || '').trim();
                 if (!sid) return true;
@@ -871,7 +921,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
             if (bOk) return 1;
             return 0;
         });
-    }, [module?.steps, visibleSectionIds]);
+    }, [allModuleSteps, visibleSectionIds]);
     const requestedDifficulty = String(module?.requestedDifficulty || '').trim();
     const requestedStepIndex = requestedDifficulty === 'easy'
         ? steps.findIndex((candidate) => candidate?.type === 'quiz' || candidate?.learningDifficulty === 'easy')
@@ -2446,7 +2496,15 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         } else {
             setMasteryFeedback(failed.length ? `${failed.length} point(s) à revoir : ils portent maintenant une croix rouge.` : '✅ Tous les points de ce test sont validés.');
         }
-        setMasteryRun(null);
+        if (failed.length > 0 && registerLearningMistakes(failed.length)) return;
+        const failedPoints = masteryRun.queue.filter((point) => failed.includes(point.id));
+        setMasteryRun(failedPoints.length > 0 ? {
+            ...masteryRun,
+            queue: failedPoints,
+            cursor: 0,
+            correct: 0,
+            failed: []
+        } : null);
         setMasteryBlankAnswers({});
         await persistMasteryPath(next);
     };
@@ -3142,10 +3200,33 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
     const isLessonSongMedia = (media) => !isLessonVideoMedia(media) && !isLessonReadingMedia(media);
 
     const sectionMediaStep = currentStep?.type === 'sheet'
-        ? (steps.find((s) => s?.type === 'video' && String(s?.sectionId || '') === String(currentStep?.sectionId || ''))
-            || steps.find((s) => s?.type === 'video' && (s?.lessonSongMedia?.url || s?.lessonReadingMedia?.url))
+        ? (allModuleSteps.find((s) => s?.type === 'video' && String(s?.sectionId || '') === String(currentStep?.sectionId || ''))
             || null)
         : null;
+    const introSectionIds = useMemo(() => new Set(
+        (Array.isArray(module?.sections) ? module.sections : [])
+            .filter((sec) => /^(?:introduction|plan\s+du\s+cours|g[ée]n[ée]ral)/i.test(String(sec?.name || '').trim()))
+            .map((sec) => String(sec?.id || '').trim())
+            .filter(Boolean)
+    ), [module?.sections]);
+    const normalizeVideoKey = (rawUrl = '') => String(rawUrl || '')
+        .trim()
+        .replace(/[&?]t=\d+s?/gi, '')
+        .toLowerCase();
+    const generalIntroVideoKeys = useMemo(() => {
+        const keys = new Set();
+        allModuleSteps.forEach((s) => {
+            if (s?.type !== 'video') return;
+            const url = normalizeVideoKey(s?.videoUrl || '');
+            if (!url) return;
+            const isGeneralTitle = /^(?:vid[ée]o\s+g[ée]n[ée]rale|introduction)/i.test(String(s?.title || '').trim());
+            const isIntroSection = introSectionIds.has(String(s?.sectionId || '').trim());
+            if (isGeneralTitle || isIntroSection || s?.isGeneralVideo === true) {
+                keys.add(url);
+            }
+        });
+        return keys;
+    }, [allModuleSteps, introSectionIds]);
     const normalizeAuxMedia = (media, fallbackId) => {
         if (!media || !String(media.url || '').trim()) return null;
         return {
@@ -3179,20 +3260,21 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         ...(lessonGeneralReading ? [lessonGeneralReading] : [])
     ]);
     const associatedSheetVideos = sheetMediaItems.filter(isLessonVideoMedia);
-    const sectionVideoStepIndex = currentStep?.type === 'sheet'
-        ? (() => {
-            const sameSec = steps.findIndex((s) => s?.type === 'video'
-                && String(s?.sectionId || '') === String(currentStep?.sectionId || '')
-                && String(s?.videoUrl || '').trim());
-            if (sameSec >= 0) return sameSec;
-            return steps.findIndex((s) => s?.type === 'video' && String(s?.videoUrl || '').trim());
-        })()
-        : -1;
-    const sectionVideoStep = sectionVideoStepIndex >= 0 ? steps[sectionVideoStepIndex] : null;
-    const availableSheetVideos = [
-        ...(sectionVideoStep ? [{ ...sectionVideoStep, url: sectionVideoStep.videoUrl, type: 'video/url' }] : []),
-        ...associatedSheetVideos
-    ];
+    // Ne jamais injecter la vidéo générale d'introduction dans le bouton Vidéo de la fiche :
+    // seules les vidéos ajoutées à cette fiche / ce bloc (ou dédiées à cette leçon) sont affichées.
+    const sameSectionDedicatedVideo = (() => {
+        if (!sectionMediaStep || !String(sectionMediaStep.videoUrl || '').trim()) return null;
+        if (introSectionIds.has(String(sectionMediaStep.sectionId || '').trim())) return null;
+        const key = normalizeVideoKey(sectionMediaStep.videoUrl);
+        if (!key || generalIntroVideoKeys.has(key)) return null;
+        // N'afficher que les vidéos réellement ajoutées à cette leçon (et non une vidéo générale YouTube recyclée)
+        if (!isProbablyDirectVideo(sectionMediaStep.videoUrl) && associatedSheetVideos.length > 0) return null;
+        return { ...sectionMediaStep, url: sectionMediaStep.videoUrl, type: 'video/url' };
+    })();
+    const availableSheetVideos = dedupeByMediaUrl([
+        ...associatedSheetVideos,
+        ...(sameSectionDedicatedVideo ? [sameSectionDedicatedVideo] : [])
+    ]);
     const availableSheetVideo = availableSheetVideos[0] || null;
     const linkedQuestionStepIndex = currentStep?.type === 'sheet' && !isInformationalOnly
         ? (() => {
@@ -4004,9 +4086,28 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         {learningPoints.length > 0 ? (
                                             <div className="space-y-3">
                                                 {!!sheetIntro && (
-                                                    <h3 className="text-base font-black leading-snug text-emerald-700 sm:text-lg">
-                                                        {sheetIntro}
-                                                    </h3>
+                                                    (() => {
+                                                        const intro = String(sheetIntro).trim();
+                                                        const combined = intro.match(/^((?:[IVXLCDM]+|\d+)[.):\-]?\s+.+?)\s+([A-Z]\)\s+.+)$/i);
+                                                        const isLessonTitle = /^(?:[IVXLCDM]+|\d+)[.):\-]?\s+/i.test(intro);
+                                                        const lessonTitle = combined?.[1] || (isLessonTitle ? intro : '');
+                                                        const subsectionTitle = combined?.[2] || (isLessonTitle ? '' : intro);
+
+                                                        return (
+                                                            <div className="space-y-1">
+                                                                {!!lessonTitle && (
+                                                                    <h3 className="text-base font-black leading-snug text-red-600 sm:text-lg">
+                                                                        {lessonTitle}
+                                                                    </h3>
+                                                                )}
+                                                                {!!subsectionTitle && (
+                                                                    <h4 className="text-base font-black leading-snug text-emerald-700 sm:text-lg">
+                                                                        {subsectionTitle}
+                                                                    </h4>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })()
                                                 )}
                                                 {learningPoints.map((point, pointIndex) => (
                                                     <div key={point.id} className="rounded-2xl border border-slate-100 bg-slate-50/70 px-4 py-3 text-[15px] font-semibold leading-relaxed text-slate-900 sm:text-base">
@@ -4491,7 +4592,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 {currentStep.type === 'quiz' && (() => {
                     const stepKey = String(currentStep.id || stepIndex);
                     const quizQuestions = (Array.isArray(currentStep.quizQuestions) ? currentStep.quizQuestions : [])
-                        .filter((q) => String(q?.question || '').trim() || (Array.isArray(q?.choices) && q.choices.some((c) => String(c || '').trim())));
+                        .filter((q) => String(q?.question || '').trim() || (Array.isArray(q?.choices) && q.choices.some((c) => String(c || '').trim())))
+                        .map(stabilizeQuizChoiceOrder);
                     if (quizQuestions.length === 0) {
                         return <div className="learning-missing">Aucune question QCM configurée pour cette étape.</div>;
                     }
@@ -4686,7 +4788,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         {!isHardRecitation && (() => {
                             const hasOnlyFillBlanks = questionItems.length > 0 && questionItems.every((item) => item.validationType === 'fill_blanks');
                             const stepEasyQuestions = (Array.isArray(currentStep?.easyQuizQuestions) ? currentStep.easyQuizQuestions : [])
-                                .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2);
+                                .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2)
+                                .map(stabilizeQuizChoiceOrder);
                             if (hasOnlyFillBlanks || stepEasyQuestions.length > 0) {
                                 const stepKey = String(currentStep.id || stepIndex);
                             const defaultMode = requestedDifficulty === 'hard'
@@ -4992,6 +5095,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             setGateHint('');
                                             advanceOrFinishCard(nextCompleted);
                                         } else {
+                                            if (registerLearningMistakes(1)) return;
                                             const prevWrong = Array.isArray(feedback?.wrongValues) ? feedback.wrongValues : [];
                                             setFillCardFeedback((prev) => ({
                                                 ...prev,
@@ -5016,6 +5120,17 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                         }
                                                     };
                                                     persistMasteryPath({ ...masteryPath, wordsToLearn: nextWords });
+                                                }
+                                            }
+                                            if (cards.length > 1) {
+                                                const nextIdx = cards.findIndex((candidate, index) => index > cursor && completedMap[candidate.cardId] !== true);
+                                                const retryIdx = nextIdx >= 0
+                                                    ? nextIdx
+                                                    : cards.findIndex((candidate, index) => index !== cursor && completedMap[candidate.cardId] !== true);
+                                                if (retryIdx >= 0) {
+                                                    window.setTimeout(() => {
+                                                        setFillCardCursor((prev) => ({ ...prev, [stepKey]: retryIdx }));
+                                                    }, 650);
                                                 }
                                             }
                                         }

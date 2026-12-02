@@ -2054,6 +2054,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const [annotDraft, setAnnotDraft] = useState(null);
     const [aiTesting, setAiTesting] = useState(false);
     const [showVideoEditor, setShowVideoEditor] = useState(false);
+    const [showGeneralSheetReadMode, setShowGeneralSheetReadMode] = useState(false);
     const [videoSequencePreviewStepId, setVideoSequencePreviewStepId] = useState('');
     const [localVideoPreviewUrl, setLocalVideoPreviewUrl] = useState('');
     const [localVideoStepId, setLocalVideoStepId] = useState('');
@@ -8182,7 +8183,12 @@ VÉRIFICATION AVANT DE RÉPONDRE
                             </div>
                             <button
                                 type="button"
-                                className="v84-res-btn upload ml-auto !border-violet-300 !bg-violet-50 !text-violet-800"
+                                className="v84-res-btn upload ml-auto !border-emerald-300 !bg-emerald-50 !text-emerald-800"
+                                onClick={() => setShowGeneralSheetReadMode((visible) => !visible)}
+                            >{showGeneralSheetReadMode ? '✏️ Modifier la fiche' : '📖 Mode lecture'}</button>
+                            <button
+                                type="button"
+                                className="v84-res-btn upload !border-violet-300 !bg-violet-50 !text-violet-800"
                                 onClick={copyGeminiSuperSheetPrompt}
                             >📋 Copier le prompt fiche + Google Docs et ouvrir Gemini</button>
                             <button className="v84-close-btn" onClick={() => setShowGeneralSheetBuilder(false)}>✕</button>
@@ -8260,16 +8266,35 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                     );
                                 })()}
                             </div>
-                            <SheetRichTextEditor
-                                html={generalSheetHtml}
-                                plainText={generalSheetText}
-                                numberedIdeasPlain={usesPlainNumberedIdeas}
-                                onChange={({ html, text }) => {
-                                    generalSheetDraftRef.current = { html, text };
-                                    setGeneralSheetHtml(html);
-                                    setGeneralSheetText(text);
-                                }}
-                            />
+                            {showGeneralSheetReadMode ? (() => {
+                                const baseHtml = buildStudentSheetPreviewHtml({ sheetText: generalSheetText, sheetTextHtml: generalSheetHtml });
+                                const readingHtml = baseHtml.replace(/(<(?:div|p)[^>]*>\s*(?:<[^>]+>\s*)*)([A-Z]\))([\s\S]*?)(<\/(?:div|p)>)/gi, '$1<span style="color:#16a34a;font-weight:800">$2$3</span>$4');
+                                return (
+                                    <div className="rounded-2xl border-2 border-emerald-200 bg-white p-5 shadow-inner">
+                                        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 pb-3">
+                                            <div><div className="font-black text-emerald-900">📖 Fiche en mode lecture</div><div className="text-xs font-bold text-slate-500">Placeholders masqués, notions en gras, sous-titres en vert.</div></div>
+                                            <button type="button" className="v84-res-btn upload !border-emerald-300 !bg-emerald-600 !text-white" onClick={async () => {
+                                                const holder = document.createElement('div');
+                                                holder.innerHTML = readingHtml;
+                                                const text = String(holder.innerText || holder.textContent || '').trim();
+                                                try { await navigator.clipboard.writeText(text); alert('Fiche de lecture copiée.'); } catch (_) { alert('Sélectionne la fiche puis copie-la.'); }
+                                            }}>📋 Copier pour vidéo / chanson</button>
+                                        </div>
+                                        <div className="prose max-w-none whitespace-pre-wrap text-slate-900 [&_strong]:font-black" dangerouslySetInnerHTML={{ __html: readingHtml }} />
+                                    </div>
+                                );
+                            })() : (
+                                <SheetRichTextEditor
+                                    html={generalSheetHtml}
+                                    plainText={generalSheetText}
+                                    numberedIdeasPlain={usesPlainNumberedIdeas}
+                                    onChange={({ html, text }) => {
+                                        generalSheetDraftRef.current = { html, text };
+                                        setGeneralSheetHtml(html);
+                                        setGeneralSheetText(text);
+                                    }}
+                                />
+                            )}
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
                             <div className="flex gap-2">
