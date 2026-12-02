@@ -6,7 +6,7 @@
   -webkit-user-drag: none !important;
   -webkit-tap-highlight-color: transparent !important;
 }
-.protected-game-surface { position: fixed; inset: 0; z-index: 9998; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
+.protected-game-surface { position: fixed; inset: 0; z-index: 25000; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
 .protected-game-surface img,
 .protected-game-surface canvas,
 .protected-game-surface iframe,

@@ -34,7 +34,8 @@ export function installCoordinateTouchRouter(root, { selector = '[data-game-code
   let layoutLockedUntil = 0;
   const resolve = (touch, continuousOnly = false, preferTouchedElement = false) => {
     if (!touch) return '';
-    const touchedButton = touch.target?.closest?.(selector);
+    const targetEl = touch.target?.nodeType === 1 ? touch.target : touch.target?.parentElement;
+    const touchedButton = targetEl?.closest?.(selector);
     if (preferTouchedElement && touchedButton && root.contains(touchedButton)) return touchedButton.dataset.gameCode || '';
     const buttons = [...root.querySelectorAll(selector)].filter((button) => !continuousOnly || continuousCodes.includes(button.dataset.gameCode));
     let nearest = '';

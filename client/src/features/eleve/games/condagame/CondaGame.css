@@ -222,7 +222,6 @@
   justify-content: space-between;
   gap: 12px;
   padding: 8px 6px max(6px, env(safe-area-inset-bottom));
-  contain: layout style;
 }
 .conda-game-mobile-controls.is-hidden {
   display: none !important;
@@ -255,9 +254,11 @@
   box-shadow: 0 4px 0 #020617;
   cursor: default;
 }
-.conda-game-mobile-controls button:active {
+.conda-game-mobile-controls button:active,
+.conda-game-mobile-controls button.is-pressed {
   transform: translateY(3px);
   box-shadow: 0 1px 0 #020617;
+  filter: brightness(1.18);
 }
 .conda-game-actions button {
   width: 66px;
@@ -309,7 +310,7 @@
 
 /* Mode HORIZONTAL (paysage mobile/tablette) :
    header ultra-compact + scène 4:3 plein écran centrée + commandes en superposition gauche/droite */
-@media (orientation: landscape) and (max-height: 580px) {
+@media (orientation: landscape) and (max-height: 620px) {
   .conda-game {
     padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));
   }
@@ -336,28 +337,32 @@
   .conda-game-mobile-controls {
     display: block;
     position: fixed;
-    z-index: 12010;
+    z-index: 25010;
     inset: 40px 0 0 0;
     padding: 0;
     pointer-events: none;
   }
   .conda-game-dpad {
     position: absolute;
+    z-index: 25011;
     left: max(10px, env(safe-area-inset-left));
     bottom: max(12px, env(safe-area-inset-bottom));
     pointer-events: auto;
     grid-template-columns: repeat(3, 48px);
     grid-template-rows: repeat(2, 44px);
     gap: 5px;
-    padding: 4px;
+    padding: 6px;
   }
   .conda-game-actions {
     position: absolute;
+    z-index: 25011;
     right: max(10px, env(safe-area-inset-right));
     bottom: max(12px, env(safe-area-inset-bottom));
     pointer-events: auto;
+    display: flex;
+    align-items: center;
     gap: 8px;
-    padding: 4px;
+    padding: 6px;
   }
   .conda-game-mobile-controls button {
     width: 48px;
