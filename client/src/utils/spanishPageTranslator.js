@@ -60,6 +60,7 @@ const STATIC_FR_ES = {
   '← Revenir à la fiche': '← Volver a la ficha',
   'Jouer': 'Jugar',
   'JOUER': 'JUGAR',
+  'Termine Facile pour débloquer': 'Completa Fácil para desbloquear',
   'Termine Difficile pour débloquer': 'Completa Difícil para desbloquear',
   '← Retour aux leçons': '← Volver a las lecciones',
   '🎮 Niveau Jeux débloqué': '🎮 Nivel Juegos desbloqueado',

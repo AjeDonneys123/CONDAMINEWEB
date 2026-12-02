@@ -252,12 +252,12 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                 } else {
                     startPcts[lid] = targetPcts[lid];
                 }
-                if (stats.easy.done && !prev.easyDone) newLit[`${lid}:easy`] = true;
-                if (stats.medium.done && !prev.mediumDone) newLit[`${lid}:medium`] = true;
-                if (stats.hard.done && !prev.hardDone) {
-                    newLit[`${lid}:hard`] = true;
+                if (stats.easy.done && !prev.easyDone) {
+                    newLit[`${lid}:easy`] = true;
                     newUnlockedGames[lid] = true;
                 }
+                if (stats.medium.done && !prev.mediumDone) newLit[`${lid}:medium`] = true;
+                if (stats.hard.done && !prev.hardDone) newLit[`${lid}:hard`] = true;
                 if (prev.hardLocked === true && !hardLocked) newUnlocked[lid] = true;
                 if ((prev.total || 0) < 3 && stats.total === 3) newConfetti[lid] = true;
             } else {
@@ -415,7 +415,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                         const shown = displayPcts[lid] || { easy: modes.easy.pct, medium: modes.medium.pct, hard: modes.hard.pct };
                                         const score = modes.total;
                                         const hardLocked = score < 1 && !modes.hard.done;
-                                        const gamesUnlocked = modes.hard.done;
+                                        const gamesUnlocked = modes.easy.done;
                                         const isHardJustUnlocked = Boolean(justUnlocked[lid]);
                                         const isGamesJustUnlocked = Boolean(justUnlockedGames[lid]);
                                         const showConfetti = Boolean(confettiLessons[lid]);
@@ -502,7 +502,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                                 >
                                                     <span aria-hidden="true">{gamesUnlocked ? (isGamesJustUnlocked ? '🔓' : '🎮') : '🔒'}</span>
                                                     <strong>Jeux</strong>
-                                                    <small>{gamesUnlocked ? 'Mario · Starship · Forêt · Zombie →' : 'Termine Difficile pour débloquer'}</small>
+                                                    <small>{gamesUnlocked ? 'Mario · Starship · Forêt · Zombie →' : 'Termine Facile pour débloquer'}</small>
                                                 </button>
                                             </div>
                                         </article>;
