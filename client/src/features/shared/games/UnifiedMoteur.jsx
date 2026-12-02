@@ -362,11 +362,15 @@ export default function UnifiedMoteur({ gameData, onExit, isStudioTest = false, 
         const code = String(gameData?.generatedCode || "").toLowerCase();
         if (type.includes('starship') || title.includes('starship') || code.includes('starship')) return 'starship';
         if (type.includes('jumper') || title.includes('jumper') || code.includes('jumper')) return 'jumper';
+        if (
+            type.includes('mario') || title.includes('mario') || code.includes('mario')
+            || type.includes('platform') || title.includes('platform') || code.includes('platformer')
+        ) return 'platformer';
         return 'other';
     };
     const supportsMobilePad = () => {
         const family = getGameFamily();
-        return family === 'starship' || family === 'jumper';
+        return family === 'starship' || family === 'jumper' || family === 'platformer';
     };
 
     const mobileActionToCodes = (action) => {
@@ -374,7 +378,7 @@ export default function UnifiedMoteur({ gameData, onExit, isStudioTest = false, 
         if (action === 'left') return ['ArrowLeft', 'KeyA'];
         if (action === 'right') return ['ArrowRight', 'KeyD'];
         if (action === 'jump') {
-            if (family === 'jumper') return ['ArrowUp', 'Space', 'KeyW'];
+            if (family === 'jumper' || family === 'platformer') return ['ArrowUp', 'Space', 'KeyW'];
             return ['ArrowUp', 'KeyW'];
         }
         if (action === 'shoot') {
@@ -1195,12 +1199,14 @@ export default function UnifiedMoteur({ gameData, onExit, isStudioTest = false, 
                         <div className="absolute inset-x-0 bottom-2 z-40 px-3 pointer-events-none">
                             <div className="w-full flex items-end justify-between">
                                 <div className="flex gap-2 pointer-events-auto">
-                                    <button {...bindControlPress('left')} className="w-16 h-16 rounded-2xl border-2 border-white/30 bg-slate-900/75 text-white text-2xl font-black active:scale-95 select-none">◀</button>
-                                    <button {...bindControlPress('right')} className="w-16 h-16 rounded-2xl border-2 border-white/30 bg-slate-900/75 text-white text-2xl font-black active:scale-95 select-none">▶</button>
+                                    <button aria-label="Aller à gauche" {...bindControlPress('left')} className="w-20 h-20 rounded-full border-4 border-white/50 bg-slate-950/85 text-white text-3xl font-black shadow-2xl active:scale-90 select-none touch-none">◀</button>
+                                    <button aria-label="Aller à droite" {...bindControlPress('right')} className="w-20 h-20 rounded-full border-4 border-white/50 bg-slate-950/85 text-white text-3xl font-black shadow-2xl active:scale-90 select-none touch-none">▶</button>
                                 </div>
                                 <div className="flex gap-2 pointer-events-auto">
-                                    <button {...bindControlPress('shoot')} className="w-16 h-16 rounded-2xl border-2 border-red-300/70 bg-red-600/80 text-white text-xs font-black uppercase tracking-wider active:scale-95 select-none">TIR</button>
-                                    <button {...bindControlPress('jump')} className="w-16 h-16 rounded-2xl border-2 border-emerald-300/70 bg-emerald-600/80 text-white text-xs font-black uppercase tracking-wider active:scale-95 select-none">SAUT</button>
+                                    {getGameFamily() === 'starship' && (
+                                        <button aria-label="Tirer" {...bindControlPress('shoot')} className="w-20 h-20 rounded-full border-4 border-red-200/70 bg-red-600/90 text-white text-sm font-black uppercase tracking-wider shadow-2xl active:scale-90 select-none touch-none">TIR</button>
+                                    )}
+                                    <button aria-label="Sauter" {...bindControlPress('jump')} className="w-20 h-20 rounded-full border-4 border-emerald-200/70 bg-emerald-600/90 text-white text-sm font-black uppercase tracking-wider shadow-2xl active:scale-90 select-none touch-none">SAUT</button>
                                 </div>
                             </div>
                         </div>
