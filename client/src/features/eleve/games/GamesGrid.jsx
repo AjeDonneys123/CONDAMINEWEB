@@ -13,7 +13,7 @@ import { buildGameLearningContext } from './rpg/gameLearningContext';
  * - Fixed fallback levels check (length > 0).
  * - Correctly passing generatedCode for univers choice.
  */
-export default function GamesGrid({ user }) {
+export default function GamesGrid({ user, lockedLesson = null, allowedGames = null, onBack = null }) {
   const [skins, setSkins] = useState([]);
   const [builtInGameSettings, setBuiltInGameSettings] = useState({});
   const [playingGame, setPlayingGame] = useState(null);
@@ -27,9 +27,23 @@ export default function GamesGrid({ user }) {
   const [selectedLearningContext, setSelectedLearningContext] = useState(null);
   const [expandedChapterId, setExpandedChapterId] = useState('');
 
+  const scopedModules = useMemo(() => {
+      if (!lockedLesson) return learningModules;
+      return [{
+          ...lockedLesson,
+          chapterIsActive: true,
+          steps: Array.isArray(lockedLesson.steps) ? lockedLesson.steps : []
+      }];
+  }, [lockedLesson, learningModules]);
+
   const learningContext = useMemo(
-      () => buildGameLearningContext(learningModules, user),
-      [learningModules, user]
+      () => buildGameLearningContext(scopedModules, user),
+      [scopedModules, user]
+  );
+
+  const lockedLessonQuestionsCount = useMemo(
+      () => (learningContext.lessons || []).reduce((sum, l) => sum + (Array.isArray(l?.quiz) ? l.quiz.length : 0), 0),
+      [learningContext]
   );
 
   const chapterGroups = useMemo(() => {
@@ -43,7 +57,48 @@ export default function GamesGrid({ user }) {
       return groups;
   }, [learningContext]);
 
+  const executeLaunch = (launch, chapter, selectedLesson = null) => {
+      const selectedLessons = selectedLesson
+          ? (chapter.lessons || []).filter((lesson) => String(lesson.id) === String(selectedLesson.id))
+          : (Array.isArray(chapter?.lessons) ? chapter.lessons : []);
+      const selectedChapter = chapter ? { ...chapter, lessons: selectedLessons } : { id: String(lockedLesson?._id || 'lesson'), title: String(lockedLesson?.chapterTitle || lockedLesson?.title || 'Leçon'), lessons: selectedLessons };
+      const context = {
+          ...learningContext,
+          activeChapterId: selectedChapter.id,
+          activeChapterTitle: selectedChapter.title,
+          activeLessonId: selectedLesson ? String(selectedLesson.id) : String(selectedLessons[0]?.id || ''),
+          activeLessonTitle: selectedLesson ? String(selectedLesson.title || '') : String(lockedLesson?._displayTitle || selectedLessons[0]?.title || ''),
+          chapters: [selectedChapter],
+          lessons: selectedLessons,
+          resources: Object.fromEntries(Object.entries(learningContext.resources || {}).map(([key, rows]) => [key, (rows || []).filter((row) => {
+              if (row.chapterId !== selectedChapter.id) return false;
+              if (!selectedLesson || key === 'generalSheets' || key === 'generalVideos') return true;
+              return !row.sectionId || String(row.sectionId) === String(selectedLesson.sectionId);
+          })]))
+      };
+      setSelectedLearningContext(context);
+      setPendingLaunch(null);
+      if (launch?.type === 'monster') setPlayingMonsterTamer(true);
+      if (launch?.type === 'condagame') setPlayingCondaGame(true);
+      if (launch?.type === 'wispguard') setPlayingWispguard(true);
+      if (launch?.type === 'multiplication') setPlayingMultiplicationRpg(true);
+      if (launch?.type === 'game') setPlayingGame({ ...launch.payload, learningContext: context, selectedChapter });
+      if (launch?.type === 'learning-game') {
+          const skin = (skins || []).find((item) => String(item?.title || '').toLowerCase().includes(launch.payload));
+          setPlayingGame({ ...buildLearningGame(skin || {}, selectedChapter, launch.payload), learningContext: context });
+      }
+  };
+
   const requestLaunch = (type, payload = null) => {
+      if (lockedLesson) {
+          const lockedChapter = (learningContext.chapters || [])[0] || {
+              id: String(lockedLesson.chapterId || lockedLesson._id || 'lesson'),
+              title: String(lockedLesson.chapterTitle || lockedLesson.title || 'Leçon'),
+              lessons: learningContext.lessons || []
+          };
+          executeLaunch({ type, payload }, lockedChapter, null);
+          return;
+      }
       setExpandedChapterId('');
       setPendingLaunch({ type, payload });
   };
@@ -80,36 +135,7 @@ export default function GamesGrid({ user }) {
   };
 
   const launchWithChapter = (chapter, selectedLesson = null) => {
-      const selectedLessons = selectedLesson
-          ? (chapter.lessons || []).filter((lesson) => String(lesson.id) === String(selectedLesson.id))
-          : (Array.isArray(chapter.lessons) ? chapter.lessons : []);
-      const selectedChapter = { ...chapter, lessons: selectedLessons };
-      const context = {
-          ...learningContext,
-          activeChapterId: chapter.id,
-          activeChapterTitle: chapter.title,
-          activeLessonId: selectedLesson ? String(selectedLesson.id) : '',
-          activeLessonTitle: selectedLesson ? String(selectedLesson.title || '') : '',
-          chapters: [selectedChapter],
-          lessons: selectedLessons,
-          resources: Object.fromEntries(Object.entries(learningContext.resources || {}).map(([key, rows]) => [key, (rows || []).filter((row) => {
-              if (row.chapterId !== chapter.id) return false;
-              if (!selectedLesson || key === 'generalSheets' || key === 'generalVideos') return true;
-              return !row.sectionId || String(row.sectionId) === String(selectedLesson.sectionId);
-          })]))
-      };
-      setSelectedLearningContext(context);
-      const launch = pendingLaunch;
-      setPendingLaunch(null);
-      if (launch?.type === 'monster') setPlayingMonsterTamer(true);
-      if (launch?.type === 'condagame') setPlayingCondaGame(true);
-      if (launch?.type === 'wispguard') setPlayingWispguard(true);
-      if (launch?.type === 'multiplication') setPlayingMultiplicationRpg(true);
-      if (launch?.type === 'game') setPlayingGame({ ...launch.payload, learningContext: context, selectedChapter });
-      if (launch?.type === 'learning-game') {
-          const skin = (skins || []).find((item) => String(item?.title || '').toLowerCase().includes(launch.payload));
-          setPlayingGame({ ...buildLearningGame(skin || {}, selectedChapter, launch.payload), learningContext: context });
-      }
+      executeLaunch(pendingLaunch, chapter, selectedLesson);
   };
 
   const loadData = async () => {
@@ -117,20 +143,27 @@ export default function GamesGrid({ user }) {
     try {
         const sId = user._id || user.id;
         const [skinRes, learningRes, builtInSettingsRes] = await Promise.all([
-            fetch(`/api/eleve/games/skins?studentId=${sId}`).then(r => r.json()),
-            fetch(`/api/eleve/learning/list/${sId}?forGames=1&level=${encodeURIComponent(user.currentClass || '')}`).then(r => r.ok ? r.json() : []),
+            fetch(`/api/eleve/games/skins?studentId=${sId}`).then(r => r.json()).catch(() => []),
+            lockedLesson
+                ? Promise.resolve([])
+                : fetch(`/api/eleve/learning/list/${sId}?forGames=1&level=${encodeURIComponent(user.currentClass || '')}`).then(r => r.ok ? r.json() : []),
             fetch('/api/eleve/games/builtin-settings').then(r => r.ok ? r.json() : {})
         ]);
         setSkins(skinRes || []);
-        setLearningModules(Array.isArray(learningRes) ? learningRes : []);
+        if (!lockedLesson) setLearningModules(Array.isArray(learningRes) ? learningRes : []);
         setBuiltInGameSettings(builtInSettingsRes || {});
     } catch(e) { console.error("Load Games Error", e); }
     setLoading(false);
   };
 
-  useEffect(() => { loadData(); }, [user]);
+  useEffect(() => { loadData(); }, [user, lockedLesson]);
 
-  const isBuiltInGameEnabled = (key) => builtInGameSettings[key] !== false;
+  const isBuiltInGameEnabled = (key) => {
+      if (Array.isArray(allowedGames) && allowedGames.length > 0) {
+          return allowedGames.includes(key);
+      }
+      return builtInGameSettings[key] !== false;
+  };
 
   if (playingGame) {
       return (
@@ -165,11 +198,36 @@ export default function GamesGrid({ user }) {
 
 
   return (
-    <div className="flex flex-col gap-4 animate-in">
-        <h2 className="text-base md:text-xl font-black text-slate-800 uppercase px-1 md:px-4">Jeux pédagogiques</h2>
+    <div className="flex flex-col gap-4 animate-in pb-6">
+        {lockedLesson ? (
+            <div className="mx-1 md:mx-4 space-y-3">
+                {typeof onBack === 'function' && (
+                    <button
+                        type="button"
+                        onClick={onBack}
+                        className="inline-flex items-center gap-2 rounded-2xl border-2 border-slate-200 bg-white px-4 py-2.5 text-sm font-black uppercase text-slate-700 shadow-xs transition hover:bg-slate-50 active:scale-[0.98]"
+                    >
+                        ← Retour aux leçons
+                    </button>
+                )}
+                <div className="rounded-3xl border-2 border-amber-200 bg-gradient-to-r from-amber-50 to-yellow-50 px-5 py-4 shadow-xs">
+                    <div className="text-[11px] font-black uppercase tracking-widest text-amber-700">🎮 Niveau Jeux débloqué</div>
+                    <h2 className="mt-1 text-lg font-black text-slate-900 md:text-2xl">
+                        {lockedLesson._displayTitle || lockedLesson.title}
+                    </h2>
+                    <div className="mt-1 text-xs font-bold text-slate-600">
+                        {lockedLessonQuestionsCount > 0
+                            ? `${lockedLessonQuestionsCount} question${lockedLessonQuestionsCount > 1 ? 's' : ''} de cette leçon chargée${lockedLessonQuestionsCount > 1 ? 's' : ''} dans les 4 jeux.`
+                            : 'Questions de cette leçon chargées dans les 4 jeux.'}
+                    </div>
+                </div>
+            </div>
+        ) : (
+            <h2 className="text-base md:text-xl font-black text-slate-800 uppercase px-1 md:px-4">Jeux pédagogiques</h2>
+        )}
         <div className="mx-1 grid gap-4 md:mx-4 md:grid-cols-2">
             {isBuiltInGameEnabled('condagame') && <button type="button" onClick={() => requestLaunch('condagame')} className="rounded-[26px] border-4 border-lime-500 bg-gradient-to-br from-sky-500 via-emerald-600 to-lime-700 p-6 text-left text-white shadow-xl transition hover:scale-[1.01]">
-                <div className="text-5xl">🍄</div><div className="mt-3 text-3xl font-black uppercase">CondaGame</div><div className="mt-2 font-bold text-lime-50">Plateforme générée et tableaux question tous les trois niveaux.</div>
+                <div className="text-5xl">🍄</div><div className="mt-3 text-3xl font-black uppercase">{lockedLesson ? 'Mario · CondaGame' : 'CondaGame'}</div><div className="mt-2 font-bold text-lime-50">Plateforme générée et tableaux question tous les trois niveaux.</div>
             </button>}
             {isBuiltInGameEnabled('zombie') && <button type="button" onClick={() => requestLaunch('learning-game', 'zombie')} className="rounded-[26px] border-4 border-lime-500 bg-gradient-to-br from-slate-950 via-emerald-950 to-lime-800 p-6 text-left text-white shadow-xl transition hover:scale-[1.01]">
                 <div className="text-5xl">🧟</div><div className="mt-3 text-3xl font-black uppercase">Zombie</div><div className="mt-2 font-bold text-lime-100">Les parties de la fiche deviennent les niveaux du jeu.</div>

@@ -86,14 +86,83 @@ const parseLessonLines = (text = '', keywords = []) => {
   return mainPoints;
 };
 
-const sanitizeQuiz = (step = {}) => (Array.isArray(step.quizQuestions) ? step.quizQuestions : [])
+const sanitizeQuizList = (rows = [], prefix = 'quiz') => (Array.isArray(rows) ? rows : [])
   .map((row, index) => ({
-    id: String(row?.id || `${step.id || 'quiz'}-${index + 1}`),
+    id: String(row?.id || `${prefix}-${index + 1}`),
     question: String(row?.question || row?.q || '').trim(),
-    choices: (Array.isArray(row?.choices) ? row.choices : []).map((choice) => String(choice || '').trim()).slice(0, 4),
+    choices: (Array.isArray(row?.choices) ? row.choices : []).map((choice) => String(choice || '').trim()).filter(Boolean).slice(0, 4),
     correctIndex: Math.max(0, Number(row?.correctIndex || 0))
   }))
-  .filter((row) => row.question && row.choices.length >= 2);
+  .filter((row) => row.question && row.choices.length >= 2)
+  .map((row) => ({
+    ...row,
+    correctIndex: Math.min(row.choices.length - 1, row.correctIndex)
+  }));
+
+const sanitizeQuiz = (step = {}) => sanitizeQuizList(step.quizQuestions, step.id || 'quiz');
+
+const sanitizeEasyQuizFromQuestionStep = (step = {}) => {
+  const direct = sanitizeQuizList(step.easyQuizQuestions, `${step.id || 'q'}-easy`);
+  if (direct.length > 0) return direct;
+  const pairs = Array.isArray(step.questionAnswerPairs) ? step.questionAnswerPairs : [];
+  const allAnswers = [];
+  pairs.forEach((pair) => {
+    const rawQ = String(pair?.question || '');
+    const regex = /\[\[([^\]]+)\]\]/g;
+    let m;
+    while ((m = regex.exec(rawQ))) {
+      const ans = String(m[1] || '').split('|')[0].trim();
+      if (ans && !allAnswers.includes(ans)) allAnswers.push(ans);
+    }
+  });
+  const derived = [];
+  pairs.forEach((pair, pIdx) => {
+    const rawQ = String(pair?.question || '').trim();
+    if (!rawQ) return;
+    const regex = /\[\[([^\]]+)\]\]/g;
+    let match;
+    let bIdx = 0;
+    while ((match = regex.exec(rawQ))) {
+      const expected = String(match[1] || '').split('|')[0].trim();
+      const blankChoices = Array.isArray(pair?.blankChoices?.[bIdx])
+        ? pair.blankChoices[bIdx].map((c) => String(c || '').split('|')[0].trim()).filter(Boolean)
+        : [];
+      const prompt = rawQ.replace(/\[\[([^\]]+)\]\]/g, (full, inner, offset) =>
+        offset === match.index ? '________' : String(inner || '').split('|')[0].trim()
+      );
+      const distractors = [...blankChoices, ...allAnswers].filter(
+        (cand) => cand && cand.toLowerCase() !== expected.toLowerCase()
+      );
+      const uniqueDistractors = [...new Set(distractors)].slice(0, 3);
+      if (expected && uniqueDistractors.length >= 1) {
+        const options = [expected, ...uniqueDistractors];
+        const seed = (pIdx * 7 + bIdx * 13 + expected.length) % options.length;
+        const rotated = options.map((_, i) => options[(i + seed) % options.length]);
+        const correctIndex = rotated.indexOf(expected);
+        derived.push({
+          id: `${step.id || 'fill'}-${pIdx}-${bIdx}`,
+          question: prompt,
+          choices: rotated,
+          correctIndex: Math.max(0, correctIndex)
+        });
+      }
+      bIdx += 1;
+    }
+  });
+  return derived;
+};
+
+const dedupeQuizQuestions = (rows = []) => {
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(rows) ? rows : []).forEach((q) => {
+    const key = String(q?.question || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(q);
+  });
+  return out;
+};
 
 export function buildGameLearningContext(modules = [], student = {}) {
   const lessons = [];
@@ -130,13 +199,21 @@ export function buildGameLearningContext(modules = [], student = {}) {
     });
     const quizzesBySection = new Map();
     const chapterQuiz = [];
-    steps.filter((step) => step?.type === 'quiz').forEach((step) => {
-      const key = String(step?.sectionId || 'module');
-      const questions = sanitizeQuiz(step);
-      quizzesBySection.set(key, [...(quizzesBySection.get(key) || []), ...questions]);
+    const appendSectionQuiz = (sectionKey, questions = []) => {
+      if (!questions.length) return;
+      const merged = dedupeQuizQuestions([...(quizzesBySection.get(sectionKey) || []), ...questions]);
+      quizzesBySection.set(sectionKey, merged);
       chapterQuiz.push(...questions);
+    };
+    steps.filter((step) => step?.type === 'quiz').forEach((step) => {
+      appendSectionQuiz(String(step?.sectionId || 'module'), sanitizeQuiz(step));
     });
+    steps.filter((step) => step?.type === 'question').forEach((step) => {
+      appendSectionQuiz(String(step?.sectionId || 'module'), sanitizeEasyQuizFromQuestionStep(step));
+    });
+    const dedupedChapterQuiz = dedupeQuizQuestions(chapterQuiz);
 
+    const moduleLessonsBefore = lessons.length;
     steps.filter((step) => step?.type === 'sheet' && String(step?.sheetText || '').trim()).forEach((step, index) => {
       const sectionId = String(step?.sectionId || 'module');
       const section = sectionById.get(sectionId);
@@ -149,8 +226,19 @@ export function buildGameLearningContext(modules = [], student = {}) {
         ...keywordsFromHtml(step?.sheetTextHtml),
         ...(Array.isArray(step?.sheetKeywords) ? step.sheetKeywords.map(cleanText) : [])
       ].filter(Boolean);
-      const mainPoints = parseLessonLines(text, keywords);
-      if (!mainPoints.length) return;
+      const parsedPoints = parseLessonLines(text, keywords);
+      const mainPoints = parsedPoints.length > 0
+        ? parsedPoints
+        : text.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 12).map((line, i) => ({
+            number: i + 1,
+            text: line,
+            keywords: [],
+            subPoints: []
+          }));
+      const sectionQuiz = quizzesBySection.get(sectionId)?.length
+        ? quizzesBySection.get(sectionId)
+        : dedupedChapterQuiz;
+      if (!mainPoints.length && !sectionQuiz.length) return;
       const attackCues = nonBoldAttackCues(step?.sheetTextHtml);
       mainPoints.forEach((point, pointIndex) => { point.attackCue = attackCues[pointIndex] || point.text; });
       lessons.push({
@@ -165,11 +253,22 @@ export function buildGameLearningContext(modules = [], student = {}) {
         // module (ou avec un ancien sectionId). On conserve la spécialisation
         // par leçon lorsqu'elle existe, puis on replie sur la banque du chapitre
         // afin qu'un combat ne puisse jamais perdre ses QCM.
-        quiz: quizzesBySection.get(sectionId)?.length
-          ? quizzesBySection.get(sectionId)
-          : chapterQuiz
+        quiz: sectionQuiz
       });
     });
+
+    if (lessons.length === moduleLessonsBefore && dedupedChapterQuiz.length > 0) {
+      lessons.push({
+        id: `${module?._id || 'module'}:lesson`,
+        moduleId: String(module?._id || ''),
+        chapterId: String(module?.chapterId || module?._id || ''),
+        sectionId: String(module?._lessonSectionId || 'module'),
+        title: String(module?._displayTitle || module?.title || 'Leçon'),
+        chapterTitle: String(module?.chapterTitle || module?.title || ''),
+        mainPoints: [],
+        quiz: dedupedChapterQuiz
+      });
+    }
   });
 
   const chapterMap = new Map(activeModules.map((module) => {

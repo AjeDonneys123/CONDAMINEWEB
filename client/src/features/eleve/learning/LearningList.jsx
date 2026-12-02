@@ -1,7 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import DashboardFolder from '../components/DashboardFolder';
 import LearningWorkspace from './LearningWorkspace';
 import './LearningList.css';
+
+const GamesGrid = lazy(() => import('../games/GamesGrid'));
+const LESSON_ALLOWED_GAMES = ['condagame', 'starship', 'forest', 'zombie'];
 
 const CONFETTI_PIECES = [
     { x: -78, y: -52, rot: -140, color: '#22c55e', delay: 0 },
@@ -145,11 +148,13 @@ const expandModuleLessons = (module) => {
 export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const [modules, setModules] = useState([]);
     const [selected, setSelected] = useState(null);
+    const [selectedGamesLesson, setSelectedGamesLesson] = useState(null);
     const [lastOpenedLessonId, setLastOpenedLessonId] = useState('');
     const [loading, setLoading] = useState(true);
     const [displayPcts, setDisplayPcts] = useState({});
     const [litStars, setLitStars] = useState({});
     const [justUnlocked, setJustUnlocked] = useState({});
+    const [justUnlockedGames, setJustUnlockedGames] = useState({});
     const [confettiLessons, setConfettiLessons] = useState({});
     const animTimersRef = useRef([]);
 
@@ -197,7 +202,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     // Détecte les changements de progression pour lancer les animations fluides (300-500ms),
     // l'illumination d'étoile par point obtenu, le déverrouillage de Difficile et les confettis (3/3 uniquement).
     useEffect(() => {
-        if (selected || visibleLessons.length === 0 || typeof window === 'undefined') return;
+        if (selected || selectedGamesLesson || visibleLessons.length === 0 || typeof window === 'undefined') return;
         const snapKey = getAnimSnapshotKey(user);
         let prevSnap = {};
         try {
@@ -212,6 +217,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         const targetPcts = {};
         const newLit = {};
         const newUnlocked = {};
+        const newUnlockedGames = {};
         const newConfetti = {};
         let hasAnimatedFill = false;
 
@@ -248,7 +254,10 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                 }
                 if (stats.easy.done && !prev.easyDone) newLit[`${lid}:easy`] = true;
                 if (stats.medium.done && !prev.mediumDone) newLit[`${lid}:medium`] = true;
-                if (stats.hard.done && !prev.hardDone) newLit[`${lid}:hard`] = true;
+                if (stats.hard.done && !prev.hardDone) {
+                    newLit[`${lid}:hard`] = true;
+                    newUnlockedGames[lid] = true;
+                }
                 if (prev.hardLocked === true && !hardLocked) newUnlocked[lid] = true;
                 if ((prev.total || 0) < 3 && stats.total === 3) newConfetti[lid] = true;
             } else {
@@ -282,6 +291,10 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
             setJustUnlocked(newUnlocked);
             animTimersRef.current.push(window.setTimeout(() => setJustUnlocked({}), 1500));
         }
+        if (Object.keys(newUnlockedGames).length > 0) {
+            setJustUnlockedGames(newUnlockedGames);
+            animTimersRef.current.push(window.setTimeout(() => setJustUnlockedGames({}), 1600));
+        }
         if (Object.keys(newConfetti).length > 0) {
             setConfettiLessons(newConfetti);
             animTimersRef.current.push(window.setTimeout(() => setConfettiLessons({}), 2200));
@@ -291,7 +304,28 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
             animTimersRef.current.forEach((t) => window.clearTimeout(t));
             animTimersRef.current = [];
         };
-    }, [visibleLessons, selected, user]);
+    }, [visibleLessons, selected, selectedGamesLesson, user]);
+
+    if (selectedGamesLesson) {
+        return (
+            <Suspense fallback={
+                <div className="mx-4 flex min-h-[300px] flex-col items-center justify-center rounded-3xl border-2 border-amber-100 bg-white/80 text-center">
+                    <div className="text-5xl animate-pulse">🎮</div>
+                    <div className="mt-4 text-sm font-black uppercase tracking-wide text-amber-700">Chargement des jeux…</div>
+                </div>
+            }>
+                <GamesGrid
+                    user={user}
+                    lockedLesson={selectedGamesLesson}
+                    allowedGames={LESSON_ALLOWED_GAMES}
+                    onBack={() => {
+                        setSelectedGamesLesson(null);
+                        loadData();
+                    }}
+                />
+            </Suspense>
+        );
+    }
 
     if (selected) {
         return (
@@ -381,7 +415,9 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                         const shown = displayPcts[lid] || { easy: modes.easy.pct, medium: modes.medium.pct, hard: modes.hard.pct };
                                         const score = modes.total;
                                         const hardLocked = score < 1 && !modes.hard.done;
+                                        const gamesUnlocked = modes.hard.done;
                                         const isHardJustUnlocked = Boolean(justUnlocked[lid]);
+                                        const isGamesJustUnlocked = Boolean(justUnlockedGames[lid]);
                                         const showConfetti = Boolean(confettiLessons[lid]);
                                         const openMode = (mode) => {
                                             if (lastOpenedLessonId && lastOpenedLessonId !== lid && !window.confirm('Veux-tu changer de fiche ?')) return;
@@ -455,6 +491,18 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                                     onClick={() => openMode('hard')}
                                                 >
                                                     {hardLocked ? '🔒 ' : isHardJustUnlocked ? '🔓 ' : ''}Difficile{modes.hard.done ? ' ✓' : ''}
+                                                </button>
+                                            </div>
+                                            <div className="learning-mobile-games-row">
+                                                <button
+                                                    type="button"
+                                                    disabled={!gamesUnlocked}
+                                                    onClick={() => setSelectedGamesLesson(lesson)}
+                                                    className={`learning-mobile-games-btn${gamesUnlocked ? ' is-unlocked' : ' is-locked'}${isGamesJustUnlocked ? ' is-just-unlocked' : ''}`}
+                                                >
+                                                    <span aria-hidden="true">{gamesUnlocked ? (isGamesJustUnlocked ? '🔓' : '🎮') : '🔒'}</span>
+                                                    <strong>Jeux</strong>
+                                                    <small>{gamesUnlocked ? 'Mario · Starship · Forêt · Zombie →' : 'Termine Difficile pour débloquer'}</small>
                                                 </button>
                                             </div>
                                         </article>;
