@@ -5036,7 +5036,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
                                 <div className="h-full rounded-full bg-emerald-500 transition-all duration-300" style={{ width: `${Math.max(8, pct)}%` }} />
                             </div>
-                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                            <article key={`${stepKey}_quiz_${qKey}`} className="rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-sm sm:p-6">
                                 <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
                                     {quizQuestion.question || `Question ${cursor + 1}`}
                                 </div>
@@ -5050,15 +5050,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                 key={`${qKey}_c_${cIdx}`}
                                                 type="button"
                                                 disabled={isAnsweredRight || isWrongPicked}
-                                                onClick={() => handleSelectEasyChoice(cIdx)}
-                                                className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition sm:text-base ${
+                                                onClick={(e) => {
+                                                    e.currentTarget.blur();
+                                                    handleSelectEasyChoice(cIdx);
+                                                }}
+                                                className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition focus:outline-none sm:text-base ${
                                                     isCorrectPicked
                                                         ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
                                                         : isWrongPicked
                                                             ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
                                                             : isAnsweredRight
                                                                 ? 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60 cursor-default'
-                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
+                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 active:scale-[0.99]'
                                                 }`}
                                             >
                                                 <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
@@ -5301,7 +5304,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     return (
                                         <div className="mx-auto max-w-2xl">
                                             {renderExerciseHeader(cursor, stepEasyQuestions.length, answeredCount, 'bg-emerald-500')}
-                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                                            <article key={`${stepKey}_easy_${qKey}`} className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
                                                 <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
                                                     {quizQuestion.question}
                                                 </div>
@@ -5315,15 +5318,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                 key={`${qKey}_c_${cIdx}`}
                                                                 type="button"
                                                                 disabled={isAnsweredRight || isWrongPicked}
-                                                                onClick={() => handleSelectEasy(cIdx)}
-                                                                className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition sm:text-base ${
+                                                                onClick={(e) => {
+                                                                    e.currentTarget.blur();
+                                                                    handleSelectEasy(cIdx);
+                                                                }}
+                                                                className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition focus:outline-none sm:text-base ${
                                                                     isCorrectPicked
                                                                         ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
                                                                         : isWrongPicked
                                                                             ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
                                                                             : isAnsweredRight
                                                                                 ? 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60 cursor-default'
-                                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
+                                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 active:scale-[0.99]'
                                                                 }`}
                                                             >
                                                                 <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
@@ -5514,7 +5520,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         <div className="mx-auto max-w-2xl">
                                             {renderExerciseHeader(cursor, cards.length, doneCount, effectiveMode === 'hard' ? 'bg-violet-500' : 'bg-blue-500')}
 
-                                            <article className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                                            <article key={`${stepKey}_card_${card.cardId}`} className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
                                                 <div className="mb-5 text-base font-bold leading-relaxed text-slate-800 break-words sm:text-xl">
                                                     <span>{card.before}</span>
                                                     <span className={`mx-1 inline-block max-w-full rounded-xl border-2 px-2.5 py-0.5 font-black align-baseline break-words ${
@@ -5541,15 +5547,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                     key={`${card.cardId}_choice_${cIdx}`}
                                                                     type="button"
                                                                     disabled={cardDone || isWrongChoice}
-                                                                    onClick={() => submitSingleCardAnswer(choiceOpt)}
-                                                                    className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition sm:text-base ${
+                                                                    onClick={(e) => {
+                                                                        e.currentTarget.blur();
+                                                                        submitSingleCardAnswer(choiceOpt);
+                                                                    }}
+                                                                    className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition focus:outline-none sm:text-base ${
                                                                         isRightChoice
                                                                             ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
                                                                             : isWrongChoice
                                                                                 ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
                                                                                 : cardDone
                                                                                     ? 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60 cursor-default'
-                                                                                    : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-blue-400 hover:bg-blue-50/40 active:scale-[0.99]'
+                                                                                    : 'border-slate-200 bg-slate-50/60 text-slate-800 active:scale-[0.99]'
                                                                     }`}
                                                                 >
                                                                     <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
