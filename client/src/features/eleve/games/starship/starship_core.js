@@ -200,12 +200,13 @@ export function initStarshipGame(root, api, onExit) {
         setTimeout(() => { flash.remove(); isPaused = false; loadRound(); }, 800);
     };
 
-    const handleBossInput = () => {
+    const handleBossInput = (selectedWord) => {
         if (isPaused) return;
         autocomplete.hide();
         const qData = questionsList[currentQIndex];
         const correctTxt = qData.options[qData.a];
-        if (normalize(els.bossInput.value) === normalize(correctTxt)) {
+        const submittedAnswer = typeof selectedWord === 'string' ? selectedWord : els.bossInput.value;
+        if (normalize(submittedAnswer) === normalize(correctTxt)) {
             questionStates[currentQIndex]++;
             triggerNuke();
         } else {
@@ -414,7 +415,7 @@ export function initStarshipGame(root, api, onExit) {
     const gameDictionary = buildGameDictionary(api.level, api.gameData);
     const autocomplete = attachGameWordAutocomplete(els.bossInput, gameDictionary, {
         theme: 'theme-starship',
-        onSubmit: () => handleBossInput()
+        onSubmit: (word) => handleBossInput(word)
     });
 
     els.bossInput.onkeydown = (e) => {

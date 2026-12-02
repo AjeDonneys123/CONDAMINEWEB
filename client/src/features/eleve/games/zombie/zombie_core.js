@@ -119,7 +119,7 @@ export function initZombieGame(root, api, onExit) {
     const gameDictionary = buildGameDictionary(api.level, api.gameData);
     const autocomplete = attachGameWordAutocomplete(els.input, gameDictionary, {
         theme: 'theme-zombie',
-        onSubmit: () => handleInputAnswer()
+        onSubmit: (word) => handleInputAnswer(word)
     });
 
     els.validateBtn.onclick = () => handleInputAnswer();
@@ -246,14 +246,15 @@ export function initZombieGame(root, api, onExit) {
         }
     };
 
-    const handleInputAnswer = () => {
+    const handleInputAnswer = (selectedWord) => {
         if (isPaused) return;
         autocomplete.hide();
         const qData = questionsList[currentQIndex];
         const correctTxt = qData.options[qData.a]; 
+        const submittedAnswer = typeof selectedWord === 'string' ? selectedWord : els.input.value;
         
         // Comparaison tolérante
-        if (normalize(els.input.value) === normalize(correctTxt)) {
+        if (normalize(submittedAnswer) === normalize(correctTxt)) {
             fireProjectile(true);
         } else {
             showFeedback(`Réponse : ${correctTxt}`, false);
