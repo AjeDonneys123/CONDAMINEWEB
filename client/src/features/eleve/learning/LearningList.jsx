@@ -1,18 +1,117 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import DashboardFolder from '../components/DashboardFolder';
 import LearningWorkspace from './LearningWorkspace';
 import './LearningList.css';
 
-const lessonScore = (module) => {
-    const sheetId = String(module?._lessonSheetId || '');
-    const levels = sheetId ? (module?.completion?.masteryPath?.tierLevels?.[sheetId] || {}) : null;
-    if (levels?.hard) return 3;
-    if (levels?.medium) return 2;
-    if (levels?.easy) return 1;
-    const stored = Number(module?.completion?.masteryPath?.difficultyScore);
-    if (Number.isFinite(stored)) return Math.max(0, Math.min(3, stored));
-    return module?.completion?.completedAt ? 1 : 0;
+const CONFETTI_PIECES = [
+    { x: -78, y: -52, rot: -140, color: '#22c55e', delay: 0 },
+    { x: -56, y: -70, rot: 120, color: '#3b82f6', delay: 40 },
+    { x: -32, y: -62, rot: -95, color: '#8b5cf6', delay: 20 },
+    { x: -12, y: -76, rot: 165, color: '#f59e0b', delay: 60 },
+    { x: 10, y: -72, rot: -150, color: '#ec4899', delay: 30 },
+    { x: 34, y: -64, rot: 130, color: '#16a34a', delay: 50 },
+    { x: 58, y: -68, rot: -115, color: '#2563eb', delay: 10 },
+    { x: 80, y: -50, rot: 145, color: '#7c3aed', delay: 70 },
+    { x: -68, y: -26, rot: 110, color: '#fbbf24', delay: 80 },
+    { x: -42, y: -34, rot: -160, color: '#34d399', delay: 55 },
+    { x: -18, y: -42, rot: 95, color: '#60a5fa', delay: 90 },
+    { x: 20, y: -40, rot: -135, color: '#a78bfa', delay: 45 },
+    { x: 46, y: -32, rot: 155, color: '#f43f5e', delay: 75 },
+    { x: 70, y: -24, rot: -120, color: '#f59e0b', delay: 35 },
+    { x: -24, y: -82, rot: 180, color: '#22c55e', delay: 100 },
+    { x: 26, y: -80, rot: -175, color: '#8b5cf6', delay: 85 }
+];
+
+const getLocalMasteryStorageKey = (user) =>
+    `condaweb_learning_mastery_v1:${String(user?._id || user?.id || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+const getAnimSnapshotKey = (user) =>
+    `condaweb_learning_anim_snapshot_v1:${String(user?._id || user?.id || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+const readLocalMasteryMap = (user) => {
+    if (typeof window === 'undefined') return {};
+    try {
+        const raw = window.localStorage.getItem(getLocalMasteryStorageKey(user));
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+        return {};
+    }
 };
+
+const mergeCompletionMastery = (serverMp, localMp) => {
+    if (!localMp || typeof localMp !== 'object') return serverMp;
+    const s = serverMp && typeof serverMp === 'object' ? serverMp : {};
+    const mergedLevels = { ...(s.tierLevels || {}) };
+    Object.entries(localMp.tierLevels || {}).forEach(([k, v]) => {
+        mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
+    });
+    const mergedProgress = { ...(s.modeProgress || {}) };
+    Object.entries(localMp.modeProgress || {}).forEach(([k, v]) => {
+        const base = { ...(mergedProgress[k] || {}) };
+        Object.entries(v || {}).forEach(([m, ratio]) => {
+            base[m] = Math.max(Number(base[m] || 0), Number(ratio || 0));
+        });
+        mergedProgress[k] = base;
+    });
+    return {
+        ...s,
+        ...localMp,
+        tierLevels: mergedLevels,
+        modeProgress: mergedProgress,
+        partialAnswers: {
+            easySelections: { ...(s.partialAnswers?.easySelections || {}), ...(localMp.partialAnswers?.easySelections || {}) },
+            fillCompleted: { ...(s.partialAnswers?.fillCompleted || {}), ...(localMp.partialAnswers?.fillCompleted || {}) }
+        }
+    };
+};
+
+const getLessonModeStats = (module) => {
+    const masteryPath = module?.completion?.masteryPath || {};
+    const tierLevels = masteryPath?.tierLevels && typeof masteryPath.tierLevels === 'object' ? masteryPath.tierLevels : {};
+    const modeProgress = masteryPath?.modeProgress && typeof masteryPath.modeProgress === 'object' ? masteryPath.modeProgress : {};
+    const tierKeys = Array.isArray(module?._lessonTierKeys) && module._lessonTierKeys.length > 0
+        ? module._lessonTierKeys
+        : (module?._lessonSheetId ? [String(module._lessonSheetId)] : []);
+
+    const hasTrackedData = tierKeys.some((key) => {
+        const lvl = tierLevels[key];
+        const prg = modeProgress[key];
+        return (lvl && typeof lvl === 'object' && Object.keys(lvl).length > 0)
+            || (prg && typeof prg === 'object' && Object.keys(prg).length > 0);
+    });
+
+    const computeMode = (modeKey, legacyDone) => {
+        if (tierKeys.length > 0 && hasTrackedData) {
+            const done = tierKeys.every((key) => tierLevels[key]?.[modeKey] === true);
+            if (done) return { pct: 100, done: true, points: 1 };
+            const totalRatio = tierKeys.reduce((sum, key) => {
+                if (tierLevels[key]?.[modeKey] === true) return sum + 1;
+                const raw = Number(modeProgress[key]?.[modeKey] || 0);
+                return sum + Math.max(0, Math.min(0.99, Number.isFinite(raw) ? raw : 0));
+            }, 0);
+            return {
+                pct: Math.max(0, Math.min(99, Math.round((totalRatio / tierKeys.length) * 100))),
+                done: false,
+                points: 0
+            };
+        }
+        return legacyDone ? { pct: 100, done: true, points: 1 } : { pct: 0, done: false, points: 0 };
+    };
+
+    const storedScore = Number(masteryPath?.difficultyScore);
+    const legacyScore = Number.isFinite(storedScore)
+        ? Math.max(0, Math.min(3, storedScore))
+        : (module?.completion?.completedAt ? 1 : 0);
+
+    const easy = computeMode('easy', legacyScore >= 1);
+    const medium = computeMode('medium', legacyScore >= 2);
+    const hard = computeMode('hard', legacyScore >= 3);
+    const total = easy.points + medium.points + hard.points;
+    return { easy, medium, hard, total };
+};
+
+const lessonScore = (module) => getLessonModeStats(module).total;
 
 const expandModuleLessons = (module) => {
     const sections = Array.isArray(module?.sections) ? module.sections.filter((section) => section?.visible !== false) : [];
@@ -20,11 +119,13 @@ const expandModuleLessons = (module) => {
     const lessons = sections.map((section, sectionIndex) => {
         const sectionId = String(section?.id || '');
         const sectionSteps = steps.filter((step) => String(step?.sectionId || '') === sectionId);
-        const sheet = sectionSteps.find((step) => step?.type === 'sheet'
+        const sectionSheets = sectionSteps.filter((step) => step?.type === 'sheet'
             && step?.isGeneralSheetMaster !== true
-            && step?.informationalOnly !== true
-            && (/leçon\s*\d+/i.test(String(step?.title || '')) || step?.generalSheetPartIndex !== undefined));
+            && step?.informationalOnly !== true);
+        const sheet = sectionSheets.find((step) => /leçon\s*\d+/i.test(String(step?.title || '')) || step?.generalSheetPartIndex !== undefined)
+            || sectionSheets[0];
         if (!sheet) return null;
+        const lessonTierKeys = [...new Set(sectionSheets.map((s) => String(s?.id || '')).filter(Boolean))];
         const match = String(sheet.title || '').match(/leçon\s*(\d+)\s*[·:\-]?\s*(.*)$/i);
         const lessonNumber = Number(match?.[1]) || Number(sheet.generalSheetPartIndex) + 1 || sectionIndex + 1;
         const sheetHeading = String(sheet.sheetText || '').split(/\n+/).map((line) => line.trim()).find((line) => /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*.+/i.test(line));
@@ -36,21 +137,28 @@ const expandModuleLessons = (module) => {
             _virtualLessonId: `${module._id}:${sectionId}`,
             _lessonSectionId: sectionId,
             _lessonSheetId: String(sheet.id || ''),
+            _lessonTierKeys: lessonTierKeys.length > 0 ? lessonTierKeys : [String(sheet.id || '')].filter(Boolean),
             _lessonNumber: lessonNumber,
+            _displayTitle: lessonTitle,
             title: `Leçon ${lessonNumber} · ${lessonTitle}`,
             steps: sectionSteps.map((step) => step?.type === 'quiz'
                 ? { ...step, hiddenFromLearning: false, gameQuestionBank: false, learningDifficulty: 'easy' }
                 : step)
         };
     }).filter(Boolean).sort((a, b) => a._lessonNumber - b._lessonNumber);
-    return lessons.length ? lessons : [{ ...module, _virtualLessonId: String(module?._id || ''), _lessonNumber: 1 }];
-};
-
-const lessonProgress = (module) => {
-    if (module?.completion?.completedAt) return 100;
-    const total = Math.max(1, (module?.steps || []).filter((step) => step?.hiddenFromLearning !== true && String(step?.type || '') !== 'quiz' && String(step?.type || '') !== 'video').length);
-    const done = new Set(module?.completion?.validatedStepIndexes || []).size;
-    return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+    if (lessons.length) return lessons;
+    const fallbackSheets = steps
+        .filter((step) => step?.type === 'sheet' && step?.isGeneralSheetMaster !== true && step?.informationalOnly !== true)
+        .map((s) => String(s?.id || ''))
+        .filter(Boolean);
+    return [{
+        ...module,
+        _virtualLessonId: String(module?._id || ''),
+        _lessonSheetId: fallbackSheets[0] || '',
+        _lessonTierKeys: [...new Set(fallbackSheets)],
+        _lessonNumber: 1,
+        _displayTitle: module?.title || 'Leçon 1'
+    }];
 };
 
 export default function LearningList({ user, openItemId = '', onOpenHandled }) {
@@ -58,6 +166,11 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const [selected, setSelected] = useState(null);
     const [lastOpenedLessonId, setLastOpenedLessonId] = useState('');
     const [loading, setLoading] = useState(true);
+    const [displayPcts, setDisplayPcts] = useState({});
+    const [litStars, setLitStars] = useState({});
+    const [justUnlocked, setJustUnlocked] = useState({});
+    const [confettiLessons, setConfettiLessons] = useState({});
+    const animTimersRef = useRef([]);
 
     const loadData = async () => {
         setLoading(true);
@@ -66,12 +179,21 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
             const visitorQuery = user?.isVisitorPreview ? `?forGames=1&level=${encodeURIComponent(user.currentClass || '')}` : '';
             const res = await fetch(`/api/eleve/learning/list/${id}${visitorQuery}`);
             const rows = res.ok ? await res.json() : [];
-            setModules((rows || []).map(m => ({
-                ...m,
-                title: m.title,
-                status: m.completion?.completedAt ? 'done' : 'todo',
-                subject: m.chapterSection || m.subject || 'GÉNÉRAL'
-            })));
+            const localMap = readLocalMasteryMap(user);
+            setModules((rows || []).map((m) => {
+                const localMp = localMap[String(m._id)];
+                const mergedMastery = mergeCompletionMastery(m.completion?.masteryPath, localMp);
+                const mergedCompletion = localMp
+                    ? { ...(m.completion || {}), masteryPath: mergedMastery }
+                    : m.completion;
+                return {
+                    ...m,
+                    completion: mergedCompletion,
+                    title: m.title,
+                    status: mergedCompletion?.completedAt ? 'done' : 'todo',
+                    subject: m.chapterSection || m.subject || 'GÉNÉRAL'
+                };
+            }));
         } catch (e) {
             setModules([]);
         }
@@ -89,6 +211,107 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         if (onOpenHandled) onOpenHandled();
     }, [openItemId, modules, selected, onOpenHandled]);
 
+    const visibleLessons = useMemo(() => modules.flatMap(expandModuleLessons), [modules]);
+
+    // Détecte les changements de progression pour lancer les animations fluides (300-500ms),
+    // l'illumination d'étoile par point obtenu, le déverrouillage de Difficile et les confettis (3/3 uniquement).
+    useEffect(() => {
+        if (selected || visibleLessons.length === 0 || typeof window === 'undefined') return;
+        const snapKey = getAnimSnapshotKey(user);
+        let prevSnap = {};
+        try {
+            const raw = window.sessionStorage.getItem(snapKey);
+            if (raw) prevSnap = JSON.parse(raw) || {};
+        } catch (_) {
+            prevSnap = {};
+        }
+
+        const nextSnap = {};
+        const startPcts = {};
+        const targetPcts = {};
+        const newLit = {};
+        const newUnlocked = {};
+        const newConfetti = {};
+        let hasAnimatedFill = false;
+
+        visibleLessons.forEach((lesson) => {
+            const lid = String(lesson._virtualLessonId || lesson._id || '');
+            const stats = getLessonModeStats(lesson);
+            const hardLocked = stats.total < 1 && !stats.hard.done;
+            const prev = prevSnap[lid];
+            nextSnap[lid] = {
+                easyPct: stats.easy.pct,
+                mediumPct: stats.medium.pct,
+                hardPct: stats.hard.pct,
+                easyDone: stats.easy.done,
+                mediumDone: stats.medium.done,
+                hardDone: stats.hard.done,
+                total: stats.total,
+                hardLocked
+            };
+            targetPcts[lid] = { easy: stats.easy.pct, medium: stats.medium.pct, hard: stats.hard.pct };
+
+            if (prev) {
+                const easyChanged = stats.easy.pct > (prev.easyPct || 0);
+                const medChanged = stats.medium.pct > (prev.mediumPct || 0);
+                const hardChanged = stats.hard.pct > (prev.hardPct || 0);
+                if (easyChanged || medChanged || hardChanged) {
+                    hasAnimatedFill = true;
+                    startPcts[lid] = {
+                        easy: prev.easyPct || 0,
+                        medium: prev.mediumPct || 0,
+                        hard: prev.hardPct || 0
+                    };
+                } else {
+                    startPcts[lid] = targetPcts[lid];
+                }
+                if (stats.easy.done && !prev.easyDone) newLit[`${lid}:easy`] = true;
+                if (stats.medium.done && !prev.mediumDone) newLit[`${lid}:medium`] = true;
+                if (stats.hard.done && !prev.hardDone) newLit[`${lid}:hard`] = true;
+                if (prev.hardLocked === true && !hardLocked) newUnlocked[lid] = true;
+                if ((prev.total || 0) < 3 && stats.total === 3) newConfetti[lid] = true;
+            } else {
+                startPcts[lid] = targetPcts[lid];
+            }
+        });
+
+        try {
+            window.sessionStorage.setItem(snapKey, JSON.stringify(nextSnap));
+        } catch (_) {}
+
+        animTimersRef.current.forEach((t) => window.clearTimeout(t));
+        animTimersRef.current = [];
+
+        if (hasAnimatedFill) {
+            setDisplayPcts(startPcts);
+            const raf = window.requestAnimationFrame(() => {
+                const t = window.setTimeout(() => setDisplayPcts(targetPcts), 40);
+                animTimersRef.current.push(t);
+            });
+            animTimersRef.current.push(raf);
+        } else {
+            setDisplayPcts(targetPcts);
+        }
+
+        if (Object.keys(newLit).length > 0) {
+            setLitStars(newLit);
+            animTimersRef.current.push(window.setTimeout(() => setLitStars({}), 1200));
+        }
+        if (Object.keys(newUnlocked).length > 0) {
+            setJustUnlocked(newUnlocked);
+            animTimersRef.current.push(window.setTimeout(() => setJustUnlocked({}), 1500));
+        }
+        if (Object.keys(newConfetti).length > 0) {
+            setConfettiLessons(newConfetti);
+            animTimersRef.current.push(window.setTimeout(() => setConfettiLessons({}), 2200));
+        }
+
+        return () => {
+            animTimersRef.current.forEach((t) => window.clearTimeout(t));
+            animTimersRef.current = [];
+        };
+    }, [visibleLessons, selected, user]);
+
     if (selected) {
         return (
             <LearningWorkspace
@@ -102,7 +325,6 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         );
     }
 
-    const visibleLessons = modules.flatMap(expandModuleLessons);
     const chapters = [...visibleLessons.reduce((groups, module) => {
         const key = String(module.chapterId || module.chapterTitle || 'chapitre');
         if (!groups.has(key)) groups.set(key, { key, title: module.chapterTitle || 'Chapitre', lessons: [] });
@@ -114,10 +336,10 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const grade = possiblePoints > 0 ? Math.round((earnedPoints / possiblePoints) * 200) / 10 : 0;
 
     return (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3">
             <div className="flex justify-end px-4">
-                <button onClick={loadData} className="text-[10px] font-black text-blue-500 bg-white px-3 py-1 rounded-xl border border-blue-100">
-                    {loading ? '...' : '🔄 ACTUALISER'}
+                <button type="button" onClick={loadData} className="learning-mobile-refresh-btn">
+                    {loading ? '…' : '🔄 Actualiser'}
                 </button>
             </div>
             {loading && modules.length === 0 ? (
@@ -130,37 +352,129 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                     <div className="learning-desktop-list"><DashboardFolder items={modules} type="learning" onSelect={setSelected} /></div>
                     <main className="learning-mobile-home">
                         <section className="learning-mobile-score">
-                            <span><small>NOTE DU CHAPITRE</small><strong>{grade.toLocaleString('fr-FR', { maximumFractionDigits: 1 })}<b>/20</b></strong></span>
-                            <span><small>POINTS OBTENUS</small><strong>{earnedPoints}<b>/{possiblePoints || 0}</b></strong></span>
+                            <div className="learning-mobile-score-item">
+                                <span className="learning-mobile-score-icon is-trophy" aria-hidden="true">🏆</span>
+                                <span className="learning-mobile-score-text">
+                                    <small>Note du chapitre</small>
+                                    <strong>{grade.toLocaleString('fr-FR', { maximumFractionDigits: 1 })}<b>/20</b></strong>
+                                </span>
+                            </div>
+                            <div className="learning-mobile-score-item">
+                                <span className="learning-mobile-score-icon is-star" aria-hidden="true">⭐</span>
+                                <span className="learning-mobile-score-text">
+                                    <small>Points obtenus</small>
+                                    <strong>{earnedPoints}<b>/{possiblePoints || 0}</b></strong>
+                                </span>
+                            </div>
                         </section>
-                        <div className="learning-mobile-intro"><strong>Choisis une leçon</strong><span>Progresse jusqu’au niveau difficile pour obtenir 3/3.</span></div>
+
+                        <div className="learning-mobile-intro">
+                            <span className="learning-mobile-intro-icon" aria-hidden="true">🎯</span>
+                            <div>
+                                <strong>Choisis une leçon</strong>
+                                <span>Complète les trois niveaux pour obtenir 3/3.</span>
+                            </div>
+                        </div>
+
                         {chapters.map((chapter, chapterIndex) => {
                             const chapterEarned = chapter.lessons.reduce((total, lesson) => total + lessonScore(lesson), 0);
                             const chapterPossible = chapter.lessons.length * 3;
                             const chapterPct = chapterPossible ? Math.round((chapterEarned / chapterPossible) * 100) : 0;
+                            const cleanChapterTitle = String(chapter.title || '').replace(/^CH(?:AP(?:ITRE)?)?\.?\s*\d+\s*[:·\-]\s*/i, '').trim() || chapter.title;
                             return <section key={chapter.key} className="learning-mobile-chapter">
-                                <header><span className="learning-mobile-chapter-number">{chapterIndex + 1}</span><div><small>CHAPITRE</small><strong>{chapter.title}</strong></div><b>{chapterEarned}/{chapterPossible}</b></header>
-                                <div className="learning-mobile-progress"><i style={{ width: `${chapterPct}%` }} /></div>
+                                <header>
+                                    <span className="learning-mobile-chapter-number">{chapterIndex + 1}</span>
+                                    <div>
+                                        <small>CHAP. {chapterIndex + 1} :</small>
+                                        <strong>{cleanChapterTitle}</strong>
+                                    </div>
+                                    <b>{chapterEarned}/{chapterPossible}</b>
+                                </header>
+                                <div className="learning-mobile-progress" title={`Progression du chapitre : ${chapterPct}%`}>
+                                    <i style={{ width: `${chapterPct}%` }} />
+                                </div>
                                 <div className="learning-mobile-lessons">
                                     {chapter.lessons.map((lesson, lessonIndex) => {
-                                        const score = lessonScore(lesson);
-                                        const progress = lessonProgress(lesson);
+                                        const lid = String(lesson._virtualLessonId || lesson._id || '');
+                                        const modes = getLessonModeStats(lesson);
+                                        const shown = displayPcts[lid] || { easy: modes.easy.pct, medium: modes.medium.pct, hard: modes.hard.pct };
+                                        const score = modes.total;
+                                        const hardLocked = score < 1 && !modes.hard.done;
+                                        const isHardJustUnlocked = Boolean(justUnlocked[lid]);
+                                        const showConfetti = Boolean(confettiLessons[lid]);
                                         const openMode = (mode) => {
-                                            const lessonId = String(lesson._virtualLessonId || lesson._id || '');
-                                            if (lastOpenedLessonId && lastOpenedLessonId !== lessonId && !window.confirm('Veux-tu changer de fiche ?')) return;
-                                            setLastOpenedLessonId(lessonId);
+                                            if (lastOpenedLessonId && lastOpenedLessonId !== lid && !window.confirm('Veux-tu changer de fiche ?')) return;
+                                            setLastOpenedLessonId(lid);
                                             setSelected({ ...lesson, requestedDifficulty: mode });
                                         };
-                                        return <article key={lesson._virtualLessonId || lesson._id} className="learning-mobile-lesson">
-                                            <button type="button" className="learning-mobile-lesson-main" onClick={() => openMode(score >= 2 ? 'hard' : score >= 1 ? 'medium' : 'easy')}>
+                                        const nextRecommendedMode = !modes.easy.done ? 'easy' : !modes.medium.done ? 'medium' : 'hard';
+                                        const segments = [
+                                            { key: 'easy', pct: shown.easy, done: modes.easy.done, justLit: Boolean(litStars[`${lid}:easy`]) },
+                                            { key: 'medium', pct: shown.medium, done: modes.medium.done, justLit: Boolean(litStars[`${lid}:medium`]) },
+                                            { key: 'hard', pct: shown.hard, done: modes.hard.done, justLit: Boolean(litStars[`${lid}:hard`]) }
+                                        ];
+                                        return <article key={lid} className={`learning-mobile-lesson${score === 3 ? ' is-mastered' : ''}`}>
+                                            {showConfetti && (
+                                                <div className="learning-lesson-confetti" aria-hidden="true">
+                                                    {CONFETTI_PIECES.map((piece, pIdx) => (
+                                                        <span
+                                                            key={pIdx}
+                                                            style={{
+                                                                '--cx': `${piece.x}px`,
+                                                                '--cy': `${piece.y}px`,
+                                                                '--cr': `${piece.rot}deg`,
+                                                                '--cd': `${piece.delay}ms`,
+                                                                background: piece.color
+                                                            }}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            )}
+                                            <button type="button" className="learning-mobile-lesson-main" onClick={() => openMode(nextRecommendedMode)}>
                                                 <span className="learning-mobile-lesson-index">{lesson._lessonNumber || lessonIndex + 1}</span>
-                                                <span className="learning-mobile-lesson-copy"><strong>{lesson.title || `Leçon ${lessonIndex + 1}`}</strong><span className="learning-mobile-lesson-bar"><i style={{ width: `${progress}%` }} /></span><small>{progress}% de la leçon</small></span>
-                                                <span className="learning-mobile-lesson-score">{score}/3<small>›</small></span>
+                                                <span className="learning-mobile-lesson-copy">
+                                                    <span className="learning-mobile-lesson-head">
+                                                        <strong>{lesson._displayTitle || lesson.title || `Leçon ${lessonIndex + 1}`}</strong>
+                                                        <span className="learning-mobile-lesson-score">
+                                                            <span className="learning-lesson-mini-stars" aria-hidden="true">
+                                                                {segments.map((seg) => (
+                                                                    <i key={seg.key} className={`${seg.done ? 'is-lit' : ''}${seg.justLit ? ' is-pop' : ''}`}>★</i>
+                                                                ))}
+                                                            </span>
+                                                            {score}/3<small>›</small>
+                                                        </span>
+                                                    </span>
+                                                    <span className="learning-mobile-mode-bars" aria-label={`Facile ${modes.easy.points}/1, Moyen ${modes.medium.points}/1, Difficile ${modes.hard.points}/1`}>
+                                                        {segments.map((seg) => (
+                                                            <span
+                                                                key={seg.key}
+                                                                className={`learning-mobile-mode-seg is-${seg.key}${seg.done ? ' is-full' : ''}${seg.pct >= 55 ? ' is-high' : ''}${seg.justLit ? ' is-just-lit' : ''}`}
+                                                            >
+                                                                <i className="learning-mobile-seg-fill" style={{ width: `${seg.pct}%` }} />
+                                                                <span className="learning-mobile-seg-label">
+                                                                    {seg.done && <b className="learning-seg-star" aria-hidden="true">★</b>}
+                                                                    +1 pt
+                                                                </span>
+                                                            </span>
+                                                        ))}
+                                                    </span>
+                                                </span>
                                             </button>
                                             <div className="learning-mobile-modes">
-                                                <button type="button" className={score >= 1 ? 'is-done easy' : 'easy'} onClick={() => openMode('easy')}>Facile{score >= 1 ? ' ✓' : ''}</button>
-                                                <button type="button" className={score >= 2 ? 'is-done medium' : 'medium'} onClick={() => openMode('medium')}>Moyen{score >= 2 ? ' ✓' : ''}</button>
-                                                <button type="button" className={score < 1 ? 'hard is-locked' : score >= 3 ? 'hard is-done' : 'hard'} disabled={score < 1} onClick={() => openMode('hard')}>{score < 1 ? '🔒 ' : ''}Difficile{score >= 3 ? ' ✓' : ''}</button>
+                                                <button type="button" className={modes.easy.done ? 'is-done easy' : 'easy'} onClick={() => openMode('easy')}>
+                                                    Facile{modes.easy.done ? ' ✓' : ''}
+                                                </button>
+                                                <button type="button" className={modes.medium.done ? 'is-done medium' : 'medium'} onClick={() => openMode('medium')}>
+                                                    Moyen{modes.medium.done ? ' ✓' : ''}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className={hardLocked ? 'hard is-locked' : modes.hard.done ? 'hard is-done' : `hard${isHardJustUnlocked ? ' is-just-unlocked' : ''}`}
+                                                    disabled={hardLocked}
+                                                    onClick={() => openMode('hard')}
+                                                >
+                                                    {hardLocked ? '🔒 ' : isHardJustUnlocked ? '🔓 ' : ''}Difficile{modes.hard.done ? ' ✓' : ''}
+                                                </button>
                                             </div>
                                         </article>;
                                     })}

@@ -244,4 +244,86 @@ router.get('/translate/es-fr', async (req, res) => {
     }
 });
 
+// Cache mémoire serveur pour traductions FR -> ES (utilisé par le mode Visiteur Espagnol)
+const batchFrEsCache = new Map();
+const MAX_FR_ES_CACHE = 5000;
+
+const setFrEsCache = (key, value) => {
+    if (!key || !value) return;
+    if (batchFrEsCache.size >= MAX_FR_ES_CACHE) {
+        const firstKey = batchFrEsCache.keys().next().value;
+        if (firstKey !== undefined) batchFrEsCache.delete(firstKey);
+    }
+    batchFrEsCache.set(key, value);
+};
+
+const translateSingleFrToEs = async (text = '') => {
+    const source = String(text || '').trim().slice(0, 1400);
+    if (!source) return '';
+    const cached = batchFrEsCache.get(source);
+    if (cached) return cached;
+
+    try {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=fr&tl=es&dt=t&q=${encodeURIComponent(source)}`;
+        const resp = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (resp.ok) {
+            const data = await resp.json().catch(() => null);
+            const segments = Array.isArray(data?.[0]) ? data[0] : [];
+            const translated = segments.map((part) => String(part?.[0] || '')).join('').trim();
+            if (translated) {
+                setFrEsCache(source, translated);
+                return translated;
+            }
+        }
+    } catch (_) {}
+
+    try {
+        const resp = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(source)}&langpair=fr|es`);
+        if (resp.ok) {
+            const data = await resp.json().catch(() => ({}));
+            const translated = String(data?.responseData?.translatedText || '').trim();
+            if (translated) {
+                setFrEsCache(source, translated);
+                return translated;
+            }
+        }
+    } catch (_) {}
+
+    return source;
+};
+
+router.post('/translate/batch-fr-es', async (req, res) => {
+    try {
+        const rawList = Array.isArray(req.body?.texts) ? req.body.texts : [];
+        const uniqueTexts = [...new Set(
+            rawList
+                .map((item) => String(item || '').trim().slice(0, 1400))
+                .filter(Boolean)
+        )].slice(0, 50);
+        if (uniqueTexts.length === 0) {
+            return res.json({ ok: true, translations: {} });
+        }
+        const translations = {};
+        const uncached = [];
+        uniqueTexts.forEach((txt) => {
+            const hit = batchFrEsCache.get(txt);
+            if (hit) translations[txt] = hit;
+            else uncached.push(txt);
+        });
+
+        // Exécution par lots de 6 requêtes parallèles max pour rester rapide et fiable
+        for (let i = 0; i < uncached.length; i += 6) {
+            const chunk = uncached.slice(i, i + 6);
+            const results = await Promise.all(chunk.map((txt) => translateSingleFrToEs(txt)));
+            chunk.forEach((txt, idx) => {
+                translations[txt] = results[idx] || txt;
+            });
+        }
+
+        return res.json({ ok: true, translations });
+    } catch (error) {
+        return res.status(500).json({ error: error.message || 'Traduction indisponible.' });
+    }
+});
+
 module.exports = router;

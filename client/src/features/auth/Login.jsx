@@ -1,7 +1,6 @@
 // @signatures: Login, handleLogin, handleReset, handleSelectSuggestion
 import React, { useState, useEffect, useRef } from 'react';
 import './Login.css';
-import InstallAppButton from '../shared/InstallAppButton';
 
 export default function Login({ onLoginSuccess, googleOnly = false }) {
   const [allUsersData, setAllUsersData] = useState([]);
@@ -184,7 +183,7 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
     setStudentResetNotice('');
   };
 
-  const handleVisitorLogin = async () => {
+  const handleVisitorLogin = async (preferredLanguage = 'fr') => {
       setLoading(true);
       const response = await fetch('/api/auth/visitor-login', { method: 'POST' }).catch(() => null);
       const result = await response?.json().catch(() => ({}));
@@ -201,7 +200,8 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
         visitorSessionToken: result.token,
         currentClass: '',
         behaviorRecords: [],
-        assignedGroups: []
+        assignedGroups: [],
+        preferredLanguage
       };
       localStorage.setItem('player', JSON.stringify(visitorUser));
       onLoginSuccess(visitorUser);
@@ -470,15 +470,26 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
   return (
     <div className="login-screen">
       <div className="login-card narrow">
-        <h2 className="app-logo">Connexion</h2>
-        <p className="app-subtitle">Choisis ton mode de connexion</p>
-        <InstallAppButton />
+        <h2 className="app-logo">Visiteur</h2>
         {devFinderEnabled && <div className="dev-mode-badge">DEV ON</div>}
-        <form onSubmit={handleLogin} className="login-inputs mt-6">
+        <form onSubmit={handleLogin} className="login-inputs mt-4">
+          {!googleOnly && (
+            <div className="visitor-language-section">
+              <button type="button" onClick={() => handleVisitorLogin('fr')} disabled={loading} className="visitor-language-btn visitor-language-fr">
+                <span className="visitor-language-flag">🇫🇷</span>
+                <span>Français</span>
+              </button>
+              <button type="button" onClick={() => handleVisitorLogin('es')} disabled={loading} className="visitor-language-btn visitor-language-es">
+                <span className="visitor-language-flag">🇪🇸</span>
+                <span>Espagnol</span>
+              </button>
+            </div>
+          )}
+
+          <div className="login-separator"><span>Connexion Gmail</span></div>
           {googleClientId && (
             <div className="login-google-section login-google-primary">
-              <div className="login-google-title">Connexion avec Gmail</div>
-              <div className="login-google-help">Utilise ton adresse <strong>@condamine.edu.ec</strong>. Google transmet automatiquement ton nom et ton prénom.</div>
+              <div className="login-google-title">Connexion Gmail</div>
               <div className="login-google-wrap">
                 <div ref={googleBtnRef} />
                 {!googleReady && <button type="button" className="login-google-btn" disabled>Chargement Google...</button>}
@@ -487,8 +498,7 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
           )}
 
           {!googleOnly && <>
-          <div className="login-separator"><span>ou</span></div>
-          <div className="login-manual-title">Connexion avec ton identité</div>
+          <div className="login-separator"><span>Nom et prénom</span></div>
           <div className="finder-wrapper">
             <div className="finder-row">
               <div className="finder-col-name">
@@ -519,19 +529,17 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
               <div>
                 <input
                   ref={(typedTeacherProfile || isQuickTeacherEntry) ? passwordInputRef : null}
-                  type={(typedTeacherProfile || isQuickTeacherEntry) ? (showPassword ? 'text' : 'password') : 'text'}
+                  type={showPassword ? 'text' : 'password'}
                   className="login-field"
-                  placeholder={(typedTeacherProfile || isQuickTeacherEntry) ? 'Mot de passe professeur' : 'Date de naissance (JJ/MM/AAAA)'}
+                  placeholder="Mot de passe"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  autoComplete={(typedTeacherProfile || isQuickTeacherEntry) ? 'current-password' : 'bday'}
+                  autoComplete="current-password"
                 />
-                {(typedTeacherProfile || isQuickTeacherEntry) && (
-                  <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-600">
-                    <input type="checkbox" checked={showPassword} onChange={e => setShowPassword(e.target.checked)} />
-                    Voir mon mot de passe
-                  </label>
-                )}
+                <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-600">
+                  <input type="checkbox" checked={showPassword} onChange={e => setShowPassword(e.target.checked)} />
+                  Voir mon mot de passe
+                </label>
               </div>
             )}
 
@@ -673,14 +681,6 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
 
           <button className="login-submit-btn" disabled={loading || !canSubmit}>
             {loading ? 'Connexion...' : 'Connexion'}
-          </button>
-          <button
-            type="button"
-            className="student-password-btn"
-            onClick={handleVisitorLogin}
-            disabled={loading}
-          >
-            {loading ? 'Ouverture...' : '👀 ACCÈS PROFESSEUR VISITEUR'}
           </button>
           </>}
         </form>

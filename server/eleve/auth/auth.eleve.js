@@ -232,6 +232,18 @@ function applyCrossDecay(behaviorRecords = []) {
  * 🔐 AUTHENTIFICATION CÔTÉ ÉLÈVE (HERMÉTIQUE)
  */
 
+function recordStudentDailyConnection(student) {
+    if (!student) return false;
+    const today = new Date().toISOString().slice(0, 10);
+    if (String(student.lastConnectionDay || '') === today && Number(student.connectionDaysCount || 0) >= 1) {
+        return false;
+    }
+    student.connectionDaysCount = Math.max(0, Number(student.connectionDaysCount || 0)) + 1;
+    student.lastConnectionDay = today;
+    student.lastLogin = new Date();
+    return true;
+}
+
 router.post('/login', async (req, res) => {
     const { studentId, password, devBypass } = req.body || {};
     const student = await Student.findById(studentId).populate('assignedGroups', 'name type level');
@@ -243,6 +255,7 @@ router.post('/login', async (req, res) => {
             if (await syncPunishmentState(student)) {
                 student.markModified('behaviorRecords');
             }
+            recordStudentDailyConnection(student);
             await student.save();
             const plain = student.toObject();
             return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student' } });
@@ -402,6 +415,9 @@ router.get('/student-fresh/:id', async (req, res) => {
         }
         if (await syncPunishmentState(student)) {
             student.markModified('behaviorRecords');
+            changed = true;
+        }
+        if (recordStudentDailyConnection(student)) {
             changed = true;
         }
         if (changed) {

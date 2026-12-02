@@ -1,8 +1,8 @@
 .login-screen { display: flex; align-items: center; justify-content: center; min-height: 100%; }
 .login-card { background: rgba(255, 255, 255, 0.92); padding: 2.5rem; border-radius: 40px; box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.16); width: 100%; max-width: 800px; text-align: center; transition: all 0.3s; border: 1px solid rgba(148, 163, 184, 0.22); backdrop-filter: blur(16px); }
-.login-card.narrow { max-width: 520px; }
+.login-card.narrow { max-width: 640px; }
 
-.app-logo { font-weight: 900; font-size: 2rem; color: #1e293b; margin-bottom: 0.5rem; letter-spacing: -1px; text-transform: uppercase; }
+.app-logo { font-weight: 950; font-size: clamp(2.4rem, 7vw, 3.5rem); color: #0f172a; margin-bottom: 1.5rem; letter-spacing: -2px; text-transform: uppercase; }
 .app-subtitle { color: #94a3b8; font-weight: 700; margin-bottom: 3rem; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 1px; }
 .login-extension-download {
     display: flex;
@@ -38,9 +38,11 @@
 
 @media (max-width: 640px) {
     .login-card {
-        padding: 1.6rem;
+        padding: 1.2rem;
         border-radius: 28px;
     }
+
+    .finder-row { flex-direction: column; }
 }
 
 /* ROLE SELECTOR GRID (2 colonnes maintenant) */
@@ -58,11 +60,11 @@
 .role-teacher:hover { border-color: #7c3aed; } .role-teacher:hover .role-label { color: #7c3aed; }
 
 /* FORMS COMMON */
-.login-inputs { display: flex; flex-direction: column; gap: 1rem; text-align: left; position: relative; }
-.login-field { width: 100%; padding: 1.2rem; border-radius: 18px; border: 2px solid #e2e8f0; background: #f8fafc; font-weight: 700; outline: none; transition: all 0.2s; }
+.login-inputs { display: flex; flex-direction: column; gap: 1.25rem; text-align: left; position: relative; }
+.login-field { width: 100%; min-height: 64px; padding: 1.15rem 1.25rem; border-radius: 20px; border: 3px solid #dbe4f0; background: #f8fafc; color: #0f172a; font-size: 1.08rem; font-weight: 850; outline: none; transition: all 0.2s; }
 .login-field:focus { border-color: #2563eb; background: white; }
 
-.login-submit-btn { width: 100%; padding: 1.25rem; background-color: #2563eb; color: white; border-radius: 20px; font-weight: 900; cursor: pointer; border: none; text-transform: uppercase; margin-top: 1rem; transition: transform 0.1s; }
+.login-submit-btn { width: 100%; min-height: 66px; padding: 1.25rem; background-color: #2563eb; color: white; border-radius: 20px; font-size: 1.05rem; font-weight: 950; cursor: pointer; border: none; text-transform: uppercase; margin-top: .35rem; transition: transform 0.1s; }
 .login-submit-btn:active { transform: scale(0.98); }
 .login-submit-btn:disabled { opacity: 0.5; cursor: not-allowed; background-color: #cbd5e1; }
 .login-google-btn { width: 100%; padding: 1rem 1.25rem; background: white; color: #0f172a; border-radius: 18px; font-weight: 900; cursor: pointer; border: 2px solid #dbe4f0; text-transform: none; transition: transform 0.1s, border-color 0.2s, background 0.2s; }
@@ -71,10 +73,10 @@
 .login-google-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .login-google-wrap { display: flex; justify-content: center; margin-top: 0.25rem; }
 .login-google-section { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.1rem; }
-.login-google-primary { padding: 1.4rem; border: 2px solid #bfdbfe; border-radius: 24px; background: linear-gradient(135deg, #eff6ff, #fff); text-align: center; }
+.login-google-primary { padding: 1.25rem; border: 3px solid #bfdbfe; border-radius: 24px; background: linear-gradient(135deg, #eff6ff, #fff); text-align: center; }
 .login-google-title { color: #172554; font-size: 1.45rem; font-weight: 950; }
 .login-google-help { color: #64748b; font-size: 0.82rem; font-weight: 700; line-height: 1.45; }
-.login-separator { display: flex; align-items: center; gap: 12px; color: #94a3b8; font-size: 0.72rem; font-weight: 900; text-transform: uppercase; }
+.login-separator { display: flex; align-items: center; gap: 12px; color: #475569; font-size: .82rem; font-weight: 950; letter-spacing: .08em; text-transform: uppercase; }
 .login-separator::before, .login-separator::after { content: ''; flex: 1; height: 1px; background: #e2e8f0; }
 .login-manual-title { text-align: center; color: #334155; font-size: 1rem; font-weight: 900; }
 .login-google-label { text-align: center; font-size: 0.72rem; font-weight: 900; text-transform: uppercase; color: #64748b; letter-spacing: 0.12em; }
@@ -92,6 +94,39 @@
 .finder-row { display: flex; gap: 10px; }
 .finder-col-class { flex: 1; }
 .finder-col-name { flex: 2; }
+
+.visitor-language-section {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+.visitor-language-btn {
+    min-height: 82px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    border: 3px solid #dbe4f0;
+    border-radius: 22px;
+    background: #fff;
+    color: #0f172a;
+    font-size: 1.1rem;
+    font-weight: 950;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, .08);
+    transition: transform .15s, border-color .15s, background .15s;
+}
+
+.visitor-language-btn:hover { transform: translateY(-2px); border-color: #60a5fa; background: #eff6ff; }
+.visitor-language-btn:active { transform: scale(.98); }
+.visitor-language-btn:disabled { opacity: .55; cursor: wait; }
+.visitor-language-flag { font-size: 2rem; }
+
+@media (max-width: 420px) {
+    .visitor-language-section { grid-template-columns: 1fr; }
+    .visitor-language-btn { min-height: 68px; }
+}
 
 .suggestions-box {
     position: absolute; top: 100%; left: 0; right: 0;

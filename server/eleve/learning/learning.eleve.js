@@ -987,6 +987,11 @@ router.post('/progress', async (req, res) => {
         const { moduleId, studentId, currentStep = 0, completed = false, sheetTimesMs = {}, validatedStepIndexes = [], masteryPath = null } = req.body || {};
         if (!moduleId || !studentId) return res.status(400).json({ error: 'moduleId et studentId requis' });
 
+        // Mode visiteur / prévisualisation : ne pas écrire un faux ObjectId en base (évite HTTP 500 CastError).
+        if (!mongoose.Types.ObjectId.isValid(String(studentId))) {
+            return res.json({ ok: true, preview: true });
+        }
+
         const row = await LearningModule.findById(moduleId);
         if (!row || row.active === false || row.isEnabled === false) return res.status(404).json({ error: 'Apprentissage introuvable' });
 

@@ -1,45 +1,372 @@
 .learning-mobile-home { display: none; }
+.learning-mobile-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid #dbeafe;
+  border-radius: 999px;
+  background: #fff;
+  color: #1d4ed8;
+  font-size: .68rem;
+  font-weight: 900;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, .08);
+  transition: transform .15s ease, background .15s ease;
+}
+.learning-mobile-refresh-btn:active { transform: scale(.96); background: #eff6ff; }
 
 @media (max-width: 520px) {
   .learning-desktop-list { display: none; }
-  .learning-mobile-home { display: grid; gap: 16px; padding: 0 2px 18px; }
-  .learning-mobile-score { display: grid; grid-template-columns: 1.15fr 1fr; gap: 8px; padding: 12px; border-radius: 22px; background: linear-gradient(135deg,#fff,#eff6ff); border: 1px solid #dbeafe; box-shadow: 0 10px 24px rgba(15,39,73,.07); }
-  .learning-mobile-score > span { display: grid; gap: 3px; padding: 10px; border-radius: 16px; background: #fff; }
-  .learning-mobile-score small { color: #94a3b8; font-size: .53rem; font-weight: 950; letter-spacing: .08em; }
-  .learning-mobile-score strong { color: #0f2749; font-size: 1.7rem; line-height: 1; }
-  .learning-mobile-score strong b { color: #64748b; font-size: .75rem; }
-  .learning-mobile-intro { display: grid; gap: 3px; padding: 0 5px; }
-  .learning-mobile-intro strong { color: #0f2749; font-size: 1.05rem; }
+  .learning-mobile-home { display: grid; gap: 14px; padding: 0 2px 22px; }
+
+  /* Carte score unifiée (Note du chapitre | Points obtenus) */
+  .learning-mobile-score {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 13px 10px;
+    border-radius: 22px;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 10px 26px rgba(15, 39, 73, .07);
+  }
+  .learning-mobile-score-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 8px;
+    min-width: 0;
+  }
+  .learning-mobile-score-item + .learning-mobile-score-item {
+    border-left: 1px solid #e2e8f0;
+    padding-left: 12px;
+  }
+  .learning-mobile-score-icon {
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 13px;
+    font-size: 1.15rem;
+  }
+  .learning-mobile-score-icon.is-trophy { background: #eff6ff; color: #2563eb; }
+  .learning-mobile-score-icon.is-star { background: #fef9c3; color: #f59e0b; }
+  .learning-mobile-score-text { display: grid; gap: 2px; min-width: 0; }
+  .learning-mobile-score-text small { color: #64748b; font-size: .62rem; font-weight: 800; line-height: 1.15; }
+  .learning-mobile-score-text strong { color: #0f172a; font-size: 1.48rem; font-weight: 950; line-height: 1.05; }
+  .learning-mobile-score-text strong b { color: #64748b; font-size: .78rem; font-weight: 800; }
+
+  /* En-tête Choisis une leçon */
+  .learning-mobile-intro {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 4px;
+  }
+  .learning-mobile-intro-icon {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: #eff6ff;
+    font-size: 1.15rem;
+  }
+  .learning-mobile-intro > div { display: grid; gap: 2px; }
+  .learning-mobile-intro strong { color: #0f172a; font-size: 1.08rem; font-weight: 950; line-height: 1.15; }
   .learning-mobile-intro span { color: #64748b; font-size: .72rem; font-weight: 700; }
-  .learning-mobile-chapter { overflow: hidden; border: 1px solid #dbe4f0; border-radius: 24px; background: #fff; box-shadow: 0 10px 25px rgba(15,39,73,.06); }
-  .learning-mobile-chapter > header { display: grid; grid-template-columns: 38px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 15px 14px 10px; }
-  .learning-mobile-chapter-number { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 13px; background: #eff6ff; color: #2563eb; font-weight: 950; }
-  .learning-mobile-chapter header div { min-width: 0; display: grid; }
-  .learning-mobile-chapter header small { color: #f59e0b; font-size: .52rem; font-weight: 950; letter-spacing: .12em; }
-  .learning-mobile-chapter header strong { overflow: hidden; color: #0f2749; font-size: .78rem; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
-  .learning-mobile-chapter header > b { padding: 5px 8px; border-radius: 999px; background: #ecfdf5; color: #15803d; font-size: .68rem; }
-  .learning-mobile-progress { height: 7px; margin: 0 14px 12px; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
-  .learning-mobile-progress i, .learning-mobile-lesson-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg,#22c55e,#16a34a); transition: width .3s ease; }
+
+  /* Carte Chapitre */
+  .learning-mobile-chapter {
+    overflow: hidden;
+    border: 1px solid #dbe4f0;
+    border-radius: 24px;
+    background: #fff;
+    box-shadow: 0 12px 28px rgba(15, 39, 73, .06);
+  }
+  .learning-mobile-chapter > header {
+    display: grid;
+    grid-template-columns: 38px minmax(0,1fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 15px 14px 10px;
+  }
+  .learning-mobile-chapter-number {
+    width: 38px;
+    height: 38px;
+    display: grid;
+    place-items: center;
+    border-radius: 13px;
+    background: #eff6ff;
+    color: #2563eb;
+    font-size: .92rem;
+    font-weight: 950;
+  }
+  .learning-mobile-chapter header div { min-width: 0; display: grid; gap: 2px; }
+  .learning-mobile-chapter header small { color: #f59e0b; font-size: .6rem; font-weight: 950; letter-spacing: .08em; }
+  .learning-mobile-chapter header strong {
+    color: #0f172a;
+    font-size: .88rem;
+    font-weight: 950;
+    line-height: 1.22;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .learning-mobile-chapter header > b {
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: #ecfdf5;
+    color: #15803d;
+    font-size: .72rem;
+    font-weight: 950;
+  }
+
+  /* Grande barre grise de progression du chapitre (conservée) */
+  .learning-mobile-progress {
+    height: 8px;
+    margin: 2px 14px 13px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #e2e8f0;
+  }
+  .learning-mobile-progress i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #22c55e, #16a34a);
+    transition: width 450ms cubic-bezier(.22, 1, .36, 1);
+  }
+
+  /* Liste des leçons */
   .learning-mobile-lessons { display: grid; border-top: 1px solid #edf2f7; }
-  .learning-mobile-lesson { border-bottom: 1px solid #edf2f7; }
+  .learning-mobile-lesson {
+    position: relative;
+    border-bottom: 1px solid #edf2f7;
+    transition: background .25s ease;
+  }
   .learning-mobile-lesson:last-child { border-bottom: 0; }
-  .learning-mobile-lesson-main { width: 100%; display: grid; grid-template-columns: 34px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 13px 14px 9px; border: 0; background: #fff; text-align: left; }
+  .learning-mobile-lesson.is-mastered { background: linear-gradient(180deg, #ffffff 0%, #f8fffb 100%); }
+
+  .learning-mobile-lesson-main {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 32px minmax(0,1fr);
+    align-items: start;
+    gap: 10px;
+    padding: 13px 14px 8px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+  }
   .learning-mobile-lesson-main:active { background: #f8fafc; }
-  .learning-mobile-modes { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; padding: 0 14px 13px 58px; }
-  .learning-mobile-modes button { min-width: 0; padding: 7px 3px; border: 1px solid; border-radius: 11px; font-size: .58rem; font-weight: 950; text-align: center; }
+  .learning-mobile-lesson-index {
+    width: 30px;
+    height: 30px;
+    margin-top: 1px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: .74rem;
+    font-weight: 950;
+  }
+  .learning-mobile-lesson-copy { min-width: 0; display: grid; gap: 7px; }
+  .learning-mobile-lesson-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .learning-mobile-lesson-head > strong {
+    min-width: 0;
+    overflow: hidden;
+    color: #0f172a;
+    font-size: .82rem;
+    font-weight: 900;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .learning-mobile-lesson-score {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #15803d;
+    font-size: .78rem;
+    font-weight: 950;
+  }
+  .learning-mobile-lesson-score small { color: #94a3b8; font-size: 1.05rem; line-height: 1; }
+
+  /* Petites étoiles qui s'illuminent à chaque point obtenu */
+  .learning-lesson-mini-stars {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    margin-right: 2px;
+  }
+  .learning-lesson-mini-stars i {
+    font-style: normal;
+    font-size: .68rem;
+    line-height: 1;
+    color: #cbd5e1;
+    transition: color 350ms ease, transform 350ms ease, text-shadow 350ms ease;
+  }
+  .learning-lesson-mini-stars i.is-lit {
+    color: #f59e0b;
+    text-shadow: 0 0 8px rgba(245, 158, 11, .55);
+  }
+  .learning-lesson-mini-stars i.is-pop {
+    animation: learningStarIlluminate 620ms cubic-bezier(.22, 1, .36, 1);
+  }
+
+  /* 3 barres segmentées côte à côte alignées au-dessus des 3 boutons (+1 pt chacun) */
+  .learning-mobile-mode-bars {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+  .learning-mobile-mode-seg {
+    position: relative;
+    height: 17px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #e2e8f0;
+  }
+  .learning-mobile-seg-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    display: block;
+    border-radius: inherit;
+    transition: width 420ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .learning-mobile-seg-label {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: .58rem;
+    font-weight: 900;
+    letter-spacing: .01em;
+    line-height: 1;
+    transition: color 300ms ease;
+  }
+  .learning-seg-star {
+    color: #fde047;
+    font-size: .62rem;
+    line-height: 1;
+    text-shadow: 0 0 6px rgba(253, 224, 71, .75);
+  }
+  .learning-mobile-mode-seg.is-just-lit .learning-seg-star {
+    animation: learningStarIlluminate 650ms cubic-bezier(.22, 1, .36, 1);
+  }
+
+  /* Couleurs des 3 segments : Vert Facile, Bleu Moyen, Violet Difficile */
+  .learning-mobile-mode-seg.is-easy { background: #dcfce7; }
+  .learning-mobile-mode-seg.is-easy .learning-mobile-seg-fill { background: linear-gradient(90deg, #22c55e, #16a34a); }
+  .learning-mobile-mode-seg.is-easy .learning-mobile-seg-label { color: #166534; }
+
+  .learning-mobile-mode-seg.is-medium { background: #dbeafe; }
+  .learning-mobile-mode-seg.is-medium .learning-mobile-seg-fill { background: linear-gradient(90deg, #3b82f6, #2563eb); }
+  .learning-mobile-mode-seg.is-medium .learning-mobile-seg-label { color: #1e40af; }
+
+  .learning-mobile-mode-seg.is-hard { background: #ede9fe; }
+  .learning-mobile-mode-seg.is-hard .learning-mobile-seg-fill { background: linear-gradient(90deg, #8b5cf6, #7c3aed); }
+  .learning-mobile-mode-seg.is-hard .learning-mobile-seg-label { color: #5b21b6; }
+
+  .learning-mobile-mode-seg.is-full .learning-mobile-seg-label,
+  .learning-mobile-mode-seg.is-high .learning-mobile-seg-label {
+    color: #fff;
+    text-shadow: 0 1px 2px rgba(15, 23, 42, .22);
+  }
+
+  /* 3 boutons de mode alignés sous les 3 barres */
+  .learning-mobile-modes {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    padding: 0 14px 13px 56px;
+  }
+  .learning-mobile-modes button {
+    min-width: 0;
+    padding: 8px 4px;
+    border: 1.5px solid;
+    border-radius: 13px;
+    font-size: .64rem;
+    font-weight: 900;
+    text-align: center;
+    transition: transform .16s ease, box-shadow .25s ease, background .25s ease, border-color .25s ease;
+  }
+  .learning-mobile-modes button:not(:disabled):active { transform: scale(.96); }
   .learning-mobile-modes .easy { border-color: #86efac; background: #f0fdf4; color: #15803d; }
   .learning-mobile-modes .medium { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }
   .learning-mobile-modes .hard { border-color: #c4b5fd; background: #f5f3ff; color: #6d28d9; }
   .learning-mobile-modes .is-done { color: #fff; }
-  .learning-mobile-modes .easy.is-done { background: #16a34a; }
-  .learning-mobile-modes .medium.is-done { background: #2563eb; }
-  .learning-mobile-modes .hard.is-done { background: #7c3aed; }
-  .learning-mobile-modes .is-locked { border-color: #e2e8f0; background: #f8fafc; color: #94a3b8; }
-  .learning-mobile-lesson-index { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 50%; background: #f1f5f9; color: #475569; font-size: .72rem; font-weight: 950; }
-  .learning-mobile-lesson-copy { min-width: 0; display: grid; gap: 5px; }
-  .learning-mobile-lesson-copy > strong { overflow: hidden; color: #1e293b; font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
-  .learning-mobile-lesson-copy > small { color: #94a3b8; font-size: .55rem; font-weight: 800; }
-  .learning-mobile-lesson-bar { height: 5px; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
-  .learning-mobile-lesson-score { display: flex; align-items: center; gap: 5px; color: #15803d; font-size: .77rem; font-weight: 950; }
-  .learning-mobile-lesson-score small { color: #94a3b8; font-size: 1.1rem; }
+  .learning-mobile-modes .easy.is-done { border-color: #16a34a; background: #16a34a; box-shadow: 0 4px 10px rgba(22, 163, 74, .22); }
+  .learning-mobile-modes .medium.is-done { border-color: #2563eb; background: #2563eb; box-shadow: 0 4px 10px rgba(37, 99, 235, .22); }
+  .learning-mobile-modes .hard.is-done { border-color: #7c3aed; background: #7c3aed; box-shadow: 0 4px 10px rgba(124, 58, 237, .24); }
+  .learning-mobile-modes .hard.is-locked {
+    border-color: #e9d5ff;
+    background: #faf5ff;
+    color: #8b5cf6;
+    opacity: .72;
+  }
+  .learning-mobile-modes .hard.is-just-unlocked {
+    animation: learningHardUnlock 1.1s cubic-bezier(.22, 1, .36, 1);
+  }
+
+  /* Confettis uniquement lors du passage à 3/3 */
+  .learning-lesson-confetti {
+    pointer-events: none;
+    position: absolute;
+    left: 50%;
+    top: 44%;
+    z-index: 20;
+    width: 0;
+    height: 0;
+  }
+  .learning-lesson-confetti span {
+    position: absolute;
+    width: 7px;
+    height: 11px;
+    border-radius: 2px;
+    opacity: 0;
+    animation: learningConfettiBurst 1.65s cubic-bezier(.16, .84, .32, 1) var(--cd, 0ms) forwards;
+  }
+}
+
+@keyframes learningStarIlluminate {
+  0% { transform: scale(.55) rotate(-18deg); filter: brightness(1.8); }
+  50% { transform: scale(1.48) rotate(12deg); filter: brightness(1.35); }
+  100% { transform: scale(1) rotate(0deg); filter: brightness(1); }
+}
+
+@keyframes learningHardUnlock {
+  0% { transform: scale(.92); box-shadow: 0 0 0 0 rgba(124, 58, 237, .55); }
+  30% { transform: scale(1.08) rotate(-2deg); box-shadow: 0 0 0 8px rgba(124, 58, 237, .25); }
+  60% { transform: scale(1.03) rotate(1.5deg); box-shadow: 0 0 0 14px rgba(124, 58, 237, 0); }
+  100% { transform: scale(1) rotate(0deg); box-shadow: 0 0 0 0 rgba(124, 58, 237, 0); }
+}
+
+@keyframes learningConfettiBurst {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(.6);
+  }
+  25% {
+    opacity: 1;
+    transform: translate3d(var(--cx), var(--cy), 0) rotate(calc(var(--cr) * 0.5)) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--cx) * 1.35), calc(var(--cy) + 92px), 0) rotate(var(--cr)) scale(.75);
+  }
 }

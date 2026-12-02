@@ -22,6 +22,26 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
       ? '🧠 ENTRAÎNEMENT'
       : '🧠 ENTRAÎNEMENT';
   const hasDilMode = user?.isDil === true || user?.isVisitorPreview === true;
+  const connectionCount = useMemo(() => {
+    const fromServer = Math.floor(Number(user?.connectionDaysCount) || 0);
+    if (fromServer > 0) return fromServer;
+    if (typeof window === 'undefined') return 1;
+    try {
+      const uid = String(user?._id || user?.id || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const key = `condaweb_connection_days_v1:${uid}`;
+      const today = new Date().toISOString().slice(0, 10);
+      const saved = JSON.parse(window.localStorage.getItem(key) || '{}');
+      let count = Math.max(0, Math.floor(Number(saved?.count) || 0));
+      if (saved?.lastDay !== today || count < 1) {
+        count += 1;
+        window.localStorage.setItem(key, JSON.stringify({ count, lastDay: today }));
+      }
+      return Math.max(1, count);
+    } catch (_) {
+      return 1;
+    }
+  }, [user?._id, user?.id, user?.connectionDaysCount]);
+  const connectionLabel = `${connectionCount} connexion${connectionCount > 1 ? 's' : ''}`;
 
   // --- LOGIQUE STATS ---
   const behaviorRecords = Array.isArray(user.behaviorRecords) ? user.behaviorRecords : [];
@@ -113,9 +133,9 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
 
   return (
     <div className="header-wrapper">
-      <div className="student-global-stars" aria-label={`${Math.max(0, Math.floor(Number(user?.trainingStars) || 0))} points`}>
-        <span>⭐</span>
-        <strong>{Math.max(0, Math.floor(Number(user?.trainingStars) || 0))} points</strong>
+      <div className="student-global-stars" aria-label={connectionLabel} title="Jours de connexion">
+        <span>🔥</span>
+        <strong>{connectionLabel}</strong>
       </div>
       
       {punishmentAlert}
@@ -143,8 +163,8 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
         </div>
         <div className="condaapp-mobile-context">
           <small>ESPACE ÉLÈVE</small>
-          <strong>Histoire · Géographie</strong>
-          <span>⭐ {Math.max(0, Math.floor(Number(user?.trainingStars) || 0))} points</span>
+          <strong>🌍 Histoire · Géographie</strong>
+          <span>🔥 {connectionLabel}</span>
         </div>
       </header>
 

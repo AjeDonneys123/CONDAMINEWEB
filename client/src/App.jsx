@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import Login from './features/auth/Login';
 import SystemStatus from './features/prof/components/SystemStatus';
 import AutoConsoleBugReporter from './features/shared/AutoConsoleBugReporter';
+import { setPageSpanishMode } from './utils/spanishPageTranslator';
 import './App.css';
 
 // The professor and student applications have large, unrelated editor/game
@@ -29,13 +30,24 @@ function PublicControlGate({ controlId }) {
   );
 }
 
-function VisitorLevelChooser({ user, onChoose, onLogout }) {
+function VisitorLevelChooser({ user, onChoose, onLogout, onToggleLanguage }) {
+  const isEs = user?.preferredLanguage === 'es';
   return (
     <main className="min-h-screen bg-slate-50 px-6 py-12">
       <section className="mx-auto max-w-5xl rounded-[32px] border border-slate-200 bg-white p-8 shadow-xl">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div><div className="text-sm font-black uppercase tracking-widest text-emerald-600">Professeur visiteur</div><h1 className="mt-2 text-4xl font-black text-slate-900">Choisissez le niveau à prévisualiser</h1><p className="mt-3 font-bold text-slate-500">Vous verrez exactement l’interface élève de ce niveau, en lecture et sans compte élève réel.</p></div>
-          <button type="button" onClick={onLogout} className="rounded-2xl bg-slate-900 px-5 py-3 font-black text-white">Quitter</button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              translate="no"
+              onClick={() => onToggleLanguage?.(isEs ? 'fr' : 'es')}
+              className="rounded-2xl border-2 border-slate-200 bg-white px-4 py-3 text-sm font-black text-slate-800 hover:border-blue-400"
+            >
+              {isEs ? '🇫🇷 Français' : '🇪🇸 Español'}
+            </button>
+            <button type="button" onClick={onLogout} className="rounded-2xl bg-slate-900 px-5 py-3 font-black text-white">Quitter</button>
+          </div>
         </div>
         <div className="mt-10 grid grid-cols-2 gap-4 md:grid-cols-4">
           {VISITOR_LEVELS.map((level) => <button key={level} type="button" onClick={() => onChoose(level)} className="rounded-3xl border-2 border-emerald-200 bg-emerald-50 px-5 py-8 text-3xl font-black text-emerald-800 transition hover:-translate-y-1 hover:border-emerald-500 hover:bg-emerald-100">{level}</button>)}
@@ -71,6 +83,11 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSessionOverride, setIsSessionOverride] = useState(false);
   const bootIdRef = useRef(null);
+
+  useEffect(() => {
+    setPageSpanishMode(user?.preferredLanguage === 'es');
+    return () => setPageSpanishMode(false);
+  }, [user?.preferredLanguage]);
 
   useEffect(() => {
     const checkUpdate = async () => {
@@ -154,20 +171,6 @@ export default function App() {
           <div className="public-home">
               <SystemStatus />
               <section className="public-hero">
-                  <div className="public-hero-copy">
-                      <p className="public-eyebrow">Plateforme scolaire Condamine</p>
-                      <h1>CondaWeb centralise les devoirs, lectures, exposes et jeux pedagogiques.</h1>
-                      <p className="public-lead">
-                          CondaWeb est la plateforme scolaire utilisee par les eleves et les professeurs pour suivre le travail,
-                          consulter les contenus de classe, remettre les devoirs et acceder aux activites pedagogiques.
-                      </p>
-                      <div className="public-points" aria-label="Fonctionnalites CondaWeb">
-                          <span>Devoirs et suivi</span>
-                          <span>Lectures et exposes</span>
-                          <span>Jeux pedagogiques</span>
-                          <span>Espace professeur</span>
-                      </div>
-                  </div>
                   <div className="public-hero-panel">
                       <Login onLoginSuccess={setUser} />
                   </div>
@@ -179,7 +182,11 @@ export default function App() {
   const isTestAccount = user.isTestAccount === true;
 
   if (user.isVisitorTeacher === true && !user.currentClass) {
-    return <VisitorLevelChooser user={user} onLogout={handleLogout} onChoose={(level) => {
+    return <VisitorLevelChooser user={user} onLogout={handleLogout} onToggleLanguage={(lang) => {
+      const nextUser = { ...user, preferredLanguage: lang };
+      localStorage.setItem('player', JSON.stringify(nextUser));
+      setUser(nextUser);
+    }} onChoose={(level) => {
       const nextUser = { ...user, currentClass: String(level).toUpperCase(), role: 'visitor-prof', isVisitorPreview: true };
       localStorage.setItem('player', JSON.stringify(nextUser));
       setUser(nextUser);

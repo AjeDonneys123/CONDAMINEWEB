@@ -3,6 +3,7 @@ import './LearningWorkspace.css';
 import CollaborativeSuperfiche from './CollaborativeSuperfiche';
 import { resolveBackendAssetUrl, resolveDriveAssetUrl, resolveDriveVideoUrl } from '../../../utils/driveUrl';
 import { getSunoEmbedUrl, getSunoSongUrl, isSunoEmbedMedia, parseSunoUrl } from '../../../utils/sunoUrl';
+import { getCachedFrenchToSpanish, translateFrenchToSpanishText } from '../../../utils/spanishPageTranslator';
 import { awardStudentStars } from '../utils/studentStars';
 import { startSpeechRecognitionWithFallback } from '../../../utils/speechRecognitionWithFallback';
 
@@ -967,6 +968,12 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [easyQuizWrongChoices, setEasyQuizWrongChoices] = useState({});
     const [learningHearts, setLearningHearts] = useState(3);
     const learningHeartsRef = useRef(3);
+    const [heartLossIndex, setHeartLossIndex] = useState(null);
+    const heartLossTimerRef = useRef(null);
+    const [learningGameOver, setLearningGameOver] = useState(false);
+    const [learningVictory, setLearningVictory] = useState(null);
+    const [pepitoMood, setPepitoMood] = useState('');
+    const pepitoTimerRef = useRef(null);
     const [fillDifficultyOverride, setFillDifficultyOverride] = useState({});
     const [exerciseMaxDifficulty, setExerciseMaxDifficulty] = useState({});
     const [sheetChosenDifficulty, setSheetChosenDifficulty] = useState({});
@@ -1023,22 +1030,80 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [sheetSlidesError, setSheetSlidesError] = useState('');
     const [sheetSlidesIdx, setSheetSlidesIdx] = useState(0);
     const [activeBlankMic, setActiveBlankMic] = useState('');
-    const [masteryPath, setMasteryPath] = useState(() => module?.completion?.masteryPath || {
-        learned: {}, validated: {}, errors: {}, halfGames: {}, finalPassed: {}, attempts: 0
-    });
+    const localMasteryStorageKey = `condaweb_learning_mastery_v1:${String(user?._id || user?.id || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const readLocalMasteryForModule = (modId) => {
+        if (typeof window === 'undefined' || !modId) return null;
+        try {
+            const raw = window.localStorage.getItem(localMasteryStorageKey);
+            const parsed = raw ? JSON.parse(raw) : {};
+            const entry = parsed?.[String(modId)];
+            return entry && typeof entry === 'object' ? entry : null;
+        } catch (_) {
+            return null;
+        }
+    };
+    const mergeMasterySnapshots = (serverMp, localMp) => {
+        const s = serverMp && typeof serverMp === 'object' ? serverMp : {};
+        const l = localMp && typeof localMp === 'object' ? localMp : {};
+        const mergedLevels = { ...(s.tierLevels || {}) };
+        Object.entries(l.tierLevels || {}).forEach(([k, v]) => {
+            mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
+        });
+        const mergedProgress = { ...(s.modeProgress || {}) };
+        Object.entries(l.modeProgress || {}).forEach(([k, v]) => {
+            const base = { ...(mergedProgress[k] || {}) };
+            Object.entries(v || {}).forEach(([m, ratio]) => {
+                base[m] = Math.max(Number(base[m] || 0), Number(ratio || 0));
+            });
+            mergedProgress[k] = base;
+        });
+        const mergedPartial = {
+            easySelections: { ...(s.partialAnswers?.easySelections || {}), ...(l.partialAnswers?.easySelections || {}) },
+            fillCompleted: { ...(s.partialAnswers?.fillCompleted || {}), ...(l.partialAnswers?.fillCompleted || {}) }
+        };
+        return {
+            learned: {}, validated: {}, errors: {}, halfGames: {}, finalPassed: {}, attempts: 0,
+            ...s,
+            ...l,
+            tierLevels: mergedLevels,
+            modeProgress: mergedProgress,
+            partialAnswers: mergedPartial
+        };
+    };
+
+    const [masteryPath, setMasteryPath] = useState(() => mergeMasterySnapshots(
+        module?.completion?.masteryPath,
+        readLocalMasteryForModule(module?._id)
+    ));
+    const masteryPathRef = useRef(masteryPath);
+    useEffect(() => { masteryPathRef.current = masteryPath; }, [masteryPath]);
     const [masteryRun, setMasteryRun] = useState(null);
     const [masteryAnswer, setMasteryAnswer] = useState('');
     const [masteryBlankAnswers, setMasteryBlankAnswers] = useState({});
     const [masteryFeedback, setMasteryFeedback] = useState('');
 
     useEffect(() => {
-        setMasteryPath(module?.completion?.masteryPath || {
-            learned: {}, validated: {}, errors: {}, halfGames: {}, finalPassed: {}, attempts: 0
-        });
+        const nextMp = mergeMasterySnapshots(
+            module?.completion?.masteryPath,
+            readLocalMasteryForModule(module?._id)
+        );
+        masteryPathRef.current = nextMp;
+        setMasteryPath(nextMp);
+        if (nextMp?.partialAnswers?.easySelections) {
+            setEasyQuizSelections(nextMp.partialAnswers.easySelections);
+        }
+        if (nextMp?.partialAnswers?.fillCompleted) {
+            setFillCardCompleted(nextMp.partialAnswers.fillCompleted);
+        }
         setMasteryRun(null);
         setMasteryAnswer('');
         setMasteryFeedback('');
+        setLearningVictory(null);
     }, [module?._id]);
+
+    useEffect(() => {
+        setLearningVictory(null);
+    }, [stepIndex]);
 
     // Lycée (Seconde, Première, Terminale) Trace Écrite States
     const isLyceeStudent = useMemo(() => {
@@ -1072,6 +1137,35 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [slidesModalIdx, setSlidesModalIdx] = useState(0);
     const [slidesModalLoading, setSlidesModalLoading] = useState(false);
     const [slidesModalError, setSlidesModalError] = useState('');
+
+    const showPepitoFeedback = (mood) => {
+        window.clearTimeout(pepitoTimerRef.current);
+        setPepitoMood(mood);
+        try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            const audioContext = AudioContextClass ? new AudioContextClass() : null;
+            if (audioContext) {
+                const notes = mood === 'correct'
+                    ? [{ frequency: 523.25, start: 0 }, { frequency: 659.25, start: 0.11 }, { frequency: 783.99, start: 0.22 }]
+                    : [{ frequency: 392, start: 0 }, { frequency: 311.13, start: 0.15 }];
+                notes.forEach(({ frequency, start }) => {
+                    const oscillator = audioContext.createOscillator();
+                    const gain = audioContext.createGain();
+                    oscillator.type = mood === 'correct' ? 'sine' : 'triangle';
+                    oscillator.frequency.value = frequency;
+                    gain.gain.setValueAtTime(0.0001, audioContext.currentTime + start);
+                    gain.gain.exponentialRampToValueAtTime(0.12, audioContext.currentTime + start + 0.015);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + start + 0.18);
+                    oscillator.connect(gain);
+                    gain.connect(audioContext.destination);
+                    oscillator.start(audioContext.currentTime + start);
+                    oscillator.stop(audioContext.currentTime + start + 0.2);
+                });
+                window.setTimeout(() => void audioContext.close(), 700);
+            }
+        } catch (_) {}
+        pepitoTimerRef.current = window.setTimeout(() => setPepitoMood(''), 1400);
+    };
 
     const handleOpenSlidesModal = async () => {
         setShowSlidesModal(true);
@@ -2399,8 +2493,24 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         }
     }, [currentStep?.id, currentStep?.type, questionCursor, isCorrectionLock]);
 
+    const saveLocalMasteryMirror = (nextMp) => {
+        if (typeof window === 'undefined' || !module?._id || !nextMp || typeof nextMp !== 'object') return;
+        try {
+            const raw = window.localStorage.getItem(localMasteryStorageKey);
+            const parsed = raw ? JSON.parse(raw) : {};
+            const all = parsed && typeof parsed === 'object' ? parsed : {};
+            all[String(module._id)] = nextMp;
+            window.localStorage.setItem(localMasteryStorageKey, JSON.stringify(all));
+        } catch (_) {}
+    };
+
     const saveProgress = async (payload) => {
-        const studentId = String(user._id || user.id);
+        const studentId = String(user?._id || user?.id || '').trim();
+        const mpToSave = payload?.masteryPath || masteryPathRef.current;
+        if (mpToSave && typeof mpToSave === 'object') saveLocalMasteryMirror(mpToSave);
+        if (user?.isVisitor || user?.isVisitorPreview || !/^[0-9a-fA-F]{24}$/.test(studentId)) {
+            return;
+        }
         const sheetTimesMs = { ...(sheetTimesRef.current || {}) };
         if (currentStep?.type === 'sheet') {
             const running = Math.max(0, Date.now() - Number(sheetStartedAt.current || Date.now()));
@@ -2410,12 +2520,21 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         await fetch('/api/eleve/learning/progress', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ moduleId: module._id, studentId, sheetTimesMs, validatedStepIndexes: [...validated], ...payload })
+            body: JSON.stringify({
+                moduleId: module._id,
+                studentId,
+                sheetTimesMs,
+                validatedStepIndexes: [...validated],
+                ...(mpToSave && typeof mpToSave === 'object' ? { masteryPath: mpToSave } : {}),
+                ...payload
+            })
         });
     };
 
     const persistMasteryPath = async (next) => {
+        masteryPathRef.current = next;
         setMasteryPath(next);
+        saveLocalMasteryMirror(next);
         try { await saveProgress({ masteryPath: next }); } catch (_) {
             setMasteryFeedback('Ta progression est gardée sur cet écran, mais la sauvegarde réseau a échoué.');
         }
@@ -2510,6 +2629,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
     };
 
     const restartLearningAttempt = () => {
+        window.clearTimeout(heartLossTimerRef.current);
+        setHeartLossIndex(null);
+        setLearningGameOver(false);
+        setLearningVictory(null);
         learningHeartsRef.current = 3;
         setLearningHearts(3);
         setValidated(new Set());
@@ -2525,15 +2648,17 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         setMasteryBlankAnswers({});
         setGateHint('Tu as perdu tes 3 cœurs : recommence l’apprentissage depuis le début.');
         void saveProgress({ currentStep: 0, completed: false, validatedStepIndexes: [] }).catch(() => {});
-        window.alert('💔 Tu as perdu tes 3 cœurs. Tu recommences l’apprentissage depuis le début.');
     };
 
     const registerLearningMistakes = (count = 1) => {
         const remaining = Math.max(0, learningHeartsRef.current - Math.max(1, Number(count) || 1));
+        window.clearTimeout(heartLossTimerRef.current);
+        setHeartLossIndex(remaining);
+        heartLossTimerRef.current = window.setTimeout(() => setHeartLossIndex(null), 950);
         learningHeartsRef.current = remaining;
         setLearningHearts(remaining);
         if (remaining === 0) {
-            window.setTimeout(restartLearningAttempt, 0);
+            window.setTimeout(() => setLearningGameOver(true), 1050);
             return true;
         }
         return false;
@@ -2774,17 +2899,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         };
     }, []);
 
-    const finishQuestionPage = async () => {
+    const finishQuestionPage = async ({ silent = false } = {}) => {
         const next = new Set([...validated, stepIndex]);
         setValidated(next);
         setGateHint('');
+        setLearningVictory(null);
         const isLast = stepIndex >= steps.length - 1;
         setSaving(true);
         try {
             if (isLast) {
                 await saveProgress({ currentStep: steps.length, completed: true, validatedStepIndexes: [...next] });
                 speakAiText('Bravo, tu as terminé cette séquence.');
-                alert('Apprentissage validé ✅');
+                if (!silent) alert('Apprentissage validé ✅');
                 onQuit();
                 return;
             }
@@ -2795,6 +2921,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             console.error("Learning progress save error", e);
             setGateHint("Progression locale validée, mais la sauvegarde serveur a échoué.");
             if (!isLast) setStepIndex(stepIndex + 1);
+            else if (silent) onQuit();
         } finally {
             setSaving(false);
         }
@@ -2833,15 +2960,24 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             .some((variant) => (` ${studentValue} `).includes(` ${variant} `));
         const studentValue = normalizeWithoutArticles(value);
         if (!studentValue || !blank) return false;
+        const isSpanishVisitor = user?.preferredLanguage === 'es';
+        const candidatesForItem = (item) => {
+            const list = [item];
+            if (isSpanishVisitor) {
+                const es = getCachedFrenchToSpanish(item);
+                if (es && es !== item) list.push(es);
+            }
+            return list;
+        };
         const stepKey = String(currentStep?.id || stepIndex);
         const isDifficultFill = (fillDifficultyOverride[stepKey] || (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium')) === 'hard';
-        if (blank.type === 'exact') return blank.items.some((item) => {
-            const expectedValue = normalizeWithoutArticles(item);
+        if (blank.type === 'exact') return blank.items.some((item) => candidatesForItem(item).some((candidate) => {
+            const expectedValue = normalizeWithoutArticles(candidate);
             return studentValue === expectedValue
-                || containsItem(studentValue, item)
+                || containsItem(studentValue, candidate)
                 || (isDifficultFill && difficultAnswerMatches(studentValue, expectedValue));
-        });
-        const matched = blank.items.filter((item) => containsItem(studentValue, item)).length;
+        }));
+        const matched = blank.items.filter((item) => candidatesForItem(item).some((candidate) => containsItem(studentValue, candidate))).length;
         const required = blank.type === 'list_strict'
             ? blank.items.length
             : Math.max(1, blank.items.length - 2);
@@ -2994,6 +3130,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     return;
                 }
                 awardLearningStars(`easy-quiz:${stepKey}`, 20);
+                recordTierLevelPassed(currentStep, 'easy');
             }
         }
         if (currentStep.type === 'question' && isHardRecitation) {
@@ -3001,10 +3138,43 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 setGateHint('Termine la récitation dans le GPT puis clique sur son lien de retour vers Condamine.');
                 return;
             }
+            recordTierLevelPassed(currentStep, 'hard');
             await finishQuestionPage();
             return;
         }
         if (currentStep.type === 'question') {
+            const stepKey = String(currentStep.id || stepIndex);
+            const stepEasyQuestions = (Array.isArray(currentStep?.easyQuizQuestions) ? currentStep.easyQuizQuestions : [])
+                .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2)
+                .map(stabilizeQuizChoiceOrder);
+            const defaultMode = requestedDifficulty === 'hard'
+                ? 'hard'
+                : requestedDifficulty === 'medium'
+                    ? 'medium'
+                    : stepEasyQuestions.length > 0 ? 'easy' : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+            const effectiveMode = fillDifficultyOverride[stepKey] || defaultMode;
+            if (effectiveMode === 'easy' && stepEasyQuestions.length > 0) {
+                const selectedMap = easyQuizSelections[stepKey] || {};
+                const remainingIdx = stepEasyQuestions.findIndex((q, qIdx) => {
+                    const qKey = String(q.id || qIdx);
+                    const chosen = selectedMap[qKey];
+                    return !Number.isInteger(chosen) || chosen !== Number(q.correctIndex || 0);
+                });
+                if (remainingIdx >= 0) {
+                    const remainingCount = stepEasyQuestions.filter((q, qIdx) => {
+                        const qKey = String(q.id || qIdx);
+                        const chosen = selectedMap[qKey];
+                        return !Number.isInteger(chosen) || chosen !== Number(q.correctIndex || 0);
+                    }).length;
+                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: remainingIdx }));
+                    setGateHint(`Il reste encore ${remainingCount} question${remainingCount > 1 ? 's' : ''} à réussir avant de valider ce bloc.`);
+                    return;
+                }
+                recordTierLevelPassed(currentStep, 'easy');
+                awardLearningStars(`easy-done:${stepKey}`, 20);
+                await finishQuestionPage();
+                return;
+            }
             await verifyQuestionPage();
             return;
         }
@@ -3344,22 +3514,67 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         && !showCollaborativeSheet
         && (linkedQuestionStepIndex >= 0 || linkedEasyQuizStepIndex >= 0 || Number(currentStep?.tierIndex || 0) > 0);
 
-    const recordTierLevelPassed = (stepObj, level = 'easy') => {
-        const tierKey = String(stepObj?.autoLinkedSheetId || stepObj?.id || '');
+    const resolveTierKeyForStep = (stepObj) => {
+        const byAuto = String(stepObj?.autoLinkedSheetId || '').trim();
+        if (byAuto) return byAuto;
+        if (stepObj?.type === 'sheet' && stepObj?.id) return String(stepObj.id);
+        if (linkedSheetStepIndex >= 0 && steps[linkedSheetStepIndex]?.id) {
+            return String(steps[linkedSheetStepIndex].id);
+        }
+        if (module?._lessonSheetId) return String(module._lessonSheetId);
+        return String(stepObj?.id || '');
+    };
+
+    const recordTierModeProgress = (stepObj, level = 'easy', ratio = 0, partialPatch = null) => {
+        const tierKey = resolveTierKeyForStep(stepObj);
         if (!tierKey) return;
-        const prevAll = masteryPath.tierLevels && typeof masteryPath.tierLevels === 'object' ? masteryPath.tierLevels : {};
-        const prevTier = prevAll[tierKey] && typeof prevAll[tierKey] === 'object' ? prevAll[tierKey] : {};
-        if (prevTier[level] === true) return;
-        persistMasteryPath({
-            ...masteryPath,
-            tierLevels: {
-                ...prevAll,
-                [tierKey]: { ...prevTier, [level]: true }
+        const clamped = Math.max(0, Math.min(1, Number(ratio || 0)));
+        const currentMp = masteryPathRef.current && typeof masteryPathRef.current === 'object' ? masteryPathRef.current : {};
+        const prevLevelsAll = currentMp.tierLevels && typeof currentMp.tierLevels === 'object' ? currentMp.tierLevels : {};
+        const prevTierLevels = prevLevelsAll[tierKey] && typeof prevLevelsAll[tierKey] === 'object' ? prevLevelsAll[tierKey] : {};
+        const prevProgAll = currentMp.modeProgress && typeof currentMp.modeProgress === 'object' ? currentMp.modeProgress : {};
+        const prevTierProg = prevProgAll[tierKey] && typeof prevProgAll[tierKey] === 'object' ? prevProgAll[tierKey] : {};
+        const prevRatio = prevTierLevels[level] === true ? 1 : Math.max(0, Math.min(1, Number(prevTierProg[level] || 0)));
+        const nextRatio = Math.max(prevRatio, clamped);
+        const nowPassed = prevTierLevels[level] === true || nextRatio >= 1;
+        const prevPartial = currentMp.partialAnswers && typeof currentMp.partialAnswers === 'object'
+            ? currentMp.partialAnswers
+            : { easySelections: {}, fillCompleted: {} };
+        let nextPartial = prevPartial;
+        if (partialPatch && typeof partialPatch === 'object') {
+            nextPartial = {
+                easySelections: { ...(prevPartial.easySelections || {}) },
+                fillCompleted: { ...(prevPartial.fillCompleted || {}) }
+            };
+            if (partialPatch.easyStepKey) {
+                if (clamped >= 1) delete nextPartial.easySelections[partialPatch.easyStepKey];
+                else nextPartial.easySelections[partialPatch.easyStepKey] = partialPatch.easySelections || {};
             }
+            if (partialPatch.fillStepKey) {
+                if (clamped >= 1) delete nextPartial.fillCompleted[partialPatch.fillStepKey];
+                else nextPartial.fillCompleted[partialPatch.fillStepKey] = partialPatch.fillCompleted || {};
+            }
+        }
+        if (!partialPatch && nextRatio <= prevRatio && nowPassed === (prevTierLevels[level] === true)) return;
+        void persistMasteryPath({
+            ...currentMp,
+            tierLevels: {
+                ...prevLevelsAll,
+                [tierKey]: { ...prevTierLevels, ...(nowPassed ? { [level]: true } : {}) }
+            },
+            modeProgress: {
+                ...prevProgAll,
+                [tierKey]: { ...prevTierProg, [level]: nowPassed ? 1 : Number(nextRatio.toFixed(3)) }
+            },
+            partialAnswers: nextPartial
         });
     };
 
-    const toggleReadSheetAloud = () => {
+    const recordTierLevelPassed = (stepObj, level = 'easy') => {
+        recordTierModeProgress(stepObj, level, 1);
+    };
+
+    const toggleReadSheetAloud = async () => {
         if (typeof window === 'undefined' || !window.speechSynthesis) {
             setGateHint('La lecture vocale n’est pas disponible sur cet appareil.');
             return;
@@ -3376,15 +3591,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             .replace(/\s+/g, ' ')
             .trim();
         if (!readableText) return;
+        const isSpanish = user?.preferredLanguage === 'es';
+        const spokenText = isSpanish ? (await translateFrenchToSpanishText(readableText) || readableText) : readableText;
         try {
             window.speechSynthesis.cancel();
-            const utter = new SpeechSynthesisUtterance(readableText);
-            utter.lang = 'fr-FR';
+            const utter = new SpeechSynthesisUtterance(spokenText);
+            utter.lang = isSpanish ? 'es-ES' : 'fr-FR';
             utter.rate = 0.96;
             const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
-            const frVoice = voices.find((v) => /^fr\b/i.test(String(v?.lang || '')) && v.localService)
-                || voices.find((v) => /^fr\b/i.test(String(v?.lang || '')));
-            if (frVoice) utter.voice = frVoice;
+            const langPrefix = isSpanish ? /^es\b/i : /^fr\b/i;
+            const preferredVoice = voices.find((v) => langPrefix.test(String(v?.lang || '')) && v.localService)
+                || voices.find((v) => langPrefix.test(String(v?.lang || '')));
+            if (preferredVoice) utter.voice = preferredVoice;
             utter.onend = () => setSheetReadingAloud(false);
             utter.onerror = () => setSheetReadingAloud(false);
             setSheetReadingAloud(true);
@@ -3600,24 +3818,88 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
     return (
         <div className="learning-wrap">
+            {learningGameOver && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 px-5 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="learning-game-over-title">
+                    <div className="w-full max-w-sm rounded-[2rem] border-4 border-rose-300 bg-white p-7 text-center shadow-2xl">
+                        <div className="mb-3 text-6xl" aria-hidden="true">💔</div>
+                        <h2 id="learning-game-over-title" className="text-4xl font-black uppercase tracking-tight text-rose-600">
+                            Perdu
+                        </h2>
+                        <p className="mt-3 text-base font-bold text-slate-600">
+                            Tu n’as plus de cœur. Reprends l’apprentissage pour mieux retenir la leçon.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={restartLearningAttempt}
+                            className="mt-7 w-full rounded-2xl bg-rose-600 px-6 py-4 text-xl font-black uppercase text-white shadow-lg transition hover:bg-rose-700 active:scale-95"
+                        >
+                            Recommencer
+                        </button>
+                    </div>
+                </div>
+            )}
+            {learningVictory && (() => {
+                const lvl = learningVictory.level || 'easy';
+                const theme = lvl === 'hard'
+                    ? { border: 'border-violet-300', title: 'text-violet-600', btn: 'bg-violet-600 hover:bg-violet-700', label: 'Difficile' }
+                    : lvl === 'medium'
+                        ? { border: 'border-blue-300', title: 'text-blue-600', btn: 'bg-blue-600 hover:bg-blue-700', label: 'Moyen' }
+                        : { border: 'border-emerald-300', title: 'text-emerald-600', btn: 'bg-emerald-600 hover:bg-emerald-700', label: 'Facile' };
+                return (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 px-5 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="learning-victory-title">
+                        <div className={`w-full max-w-sm rounded-[2rem] border-4 ${theme.border} bg-white p-7 text-center shadow-2xl`}>
+                            <div className="mb-3 text-6xl" aria-hidden="true">🏆</div>
+                            <h2 id="learning-victory-title" className={`text-4xl font-black uppercase tracking-tight ${theme.title}`}>
+                                Victoire !
+                            </h2>
+                            <div className="mt-3 flex items-center justify-center gap-1.5 text-2xl" aria-hidden="true">
+                                {Array.from({ length: 3 }, (_, idx) => (
+                                    <span key={idx} className={idx < learningHearts ? '' : 'grayscale opacity-25'}>
+                                        {idx < learningHearts ? '❤️' : '🖤'}
+                                    </span>
+                                ))}
+                            </div>
+                            <p className="mt-3 text-base font-bold text-slate-600">
+                                Bravo ! Tu as réussi le niveau {theme.label}.
+                            </p>
+                            <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => { void finishQuestionPage({ silent: true }); }}
+                                className={`mt-7 w-full rounded-2xl ${theme.btn} px-6 py-4 text-xl font-black uppercase text-white shadow-lg transition active:scale-95 disabled:opacity-60`}
+                            >
+                                {learningVictory.isLastStep ? 'Continuer' : 'Étape suivante'}
+                            </button>
+                            {linkedSheetStepIndex >= 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setLearningVictory(null);
+                                        setStepIndex(linkedSheetStepIndex);
+                                    }}
+                                    className="mt-3 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-black text-slate-600 transition hover:bg-slate-100"
+                                >
+                                    ← Revenir à la fiche
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                );
+            })()}
             <div className="learning-top">
                 <button className="learning-btn ghost" onClick={onQuit}>✕ Quitter</button>
                 <div className="learning-title">{module.title}</div>
                 <div className="learning-step">
-                    {module.presentationUrl && (
-                        <button
-                            type="button"
-                            onClick={handleOpenSlidesModal}
-                            className="mr-3 px-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black shadow-sm transition inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                            <span>👁</span>
-                            <span>Slides du cours</span>
-                        </button>
-                    )}
-                    <span className="mr-2 whitespace-nowrap" title={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
-                        {Array.from({ length: 3 }, (_, index) => <span key={index} className={index < learningHearts ? '' : 'grayscale opacity-25'}>{index < learningHearts ? '❤️' : '🖤'}</span>)}
+                    <span className={`learning-hearts learning-hearts-large whitespace-nowrap ${heartLossIndex !== null ? 'is-losing' : ''}`} title={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
+                        {Array.from({ length: 3 }, (_, index) => (
+                            <span
+                                key={index}
+                                className={index === heartLossIndex ? 'learning-heart is-breaking' : (index < learningHearts ? 'learning-heart' : 'learning-heart grayscale opacity-25')}
+                            >
+                                {index === heartLossIndex || index < learningHearts ? '❤️' : '🖤'}
+                            </span>
+                        ))}
                     </span>
-                    ⭐ {learningStars} étoile{learningStars > 1 ? 's' : ''}{starGain > 0 ? <b className="learning-star-gain"> +{starGain}</b> : null} · Étape {stepIndex + 1}/{steps.length}
                 </div>
             </div>
 
@@ -4607,10 +4889,23 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     const isAnsweredRight = Number.isInteger(chosen) && chosen === correctIndex;
                     const wrongList = Array.isArray(wrongMap[qKey]) ? wrongMap[qKey] : [];
                     const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
-                    const answeredCount = quizQuestions.filter((q, idx) => {
-                        const k = String(q.id || idx);
-                        return Number.isInteger(selectedMap[k]) && selectedMap[k] === Number(q.correctIndex || 0);
-                    }).length;
+                    const isQuizQuestionAnswered = (q, idx, selMap) => {
+                        const k = String(q?.id || idx);
+                        return Number.isInteger(selMap[k]) && selMap[k] === Number(q?.correctIndex || 0);
+                    };
+                    const findNextUnansweredQuizIdx = (selMap, fromIdx) => {
+                        const total = quizQuestions.length;
+                        for (let offset = 1; offset < total; offset += 1) {
+                            const candidateIdx = (fromIdx + offset) % total;
+                            if (!isQuizQuestionAnswered(quizQuestions[candidateIdx], candidateIdx, selMap)) {
+                                return candidateIdx;
+                            }
+                        }
+                        return isQuizQuestionAnswered(quizQuestions[fromIdx], fromIdx, selMap) ? -1 : fromIdx;
+                    };
+                    const answeredCount = quizQuestions.filter((q, idx) => isQuizQuestionAnswered(q, idx, selectedMap)).length;
+                    const nextRemainingQuizIdx = findNextUnansweredQuizIdx(selectedMap, cursor);
+                    const allQuizDone = answeredCount === quizQuestions.length;
                     const pct = Math.round((answeredCount / quizQuestions.length) * 100);
 
                     const handleSelectEasyChoice = (cIdx) => {
@@ -4621,9 +4916,21 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             setEasyQuizSelections((prev) => ({ ...prev, [stepKey]: nextSelections }));
                             setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: false }));
                             awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
-                            if (cursor < quizQuestions.length - 1) {
+                            const nextAnsweredCount = quizQuestions.filter((q, idx) => isQuizQuestionAnswered(q, idx, nextSelections)).length;
+                            recordTierModeProgress(currentStep, 'easy', nextAnsweredCount / Math.max(1, quizQuestions.length), {
+                                easyStepKey: stepKey,
+                                easySelections: nextSelections
+                            });
+                            const nextIdx = findNextUnansweredQuizIdx(nextSelections, cursor);
+                            if (nextAnsweredCount >= quizQuestions.length) {
+                                recordTierLevelPassed(currentStep, 'easy');
+                                awardLearningStars(`easy-quiz:${stepKey}`, 20);
                                 window.setTimeout(() => {
-                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(quizQuestions.length - 1, cursor + 1) }));
+                                    setLearningVictory({ level: 'easy', stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                }, 450);
+                            } else if (nextIdx >= 0 && nextIdx !== cursor) {
+                                window.setTimeout(() => {
+                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextIdx }));
                                 }, 550);
                             }
                         } else {
@@ -4635,11 +4942,17 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     [qKey]: [...new Set([...wrongList, cIdx])]
                                 }
                             }));
-                            if (quizQuestions.length > 1) {
-                                window.setTimeout(() => {
-                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: (cursor + 1) % quizQuestions.length }));
-                                }, 550);
-                            }
+                            const nextIdx = findNextUnansweredQuizIdx(selectedMap, cursor);
+                            window.setTimeout(() => {
+                                setEasyQuizWrongChoices((prev) => {
+                                    const stepMap = { ...(prev[stepKey] || {}) };
+                                    delete stepMap[qKey];
+                                    return { ...prev, [stepKey]: stepMap };
+                                });
+                                if (nextIdx >= 0 && nextIdx !== cursor) {
+                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextIdx }));
+                                }
+                            }, 600);
                         }
                     };
 
@@ -4690,7 +5003,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                         ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
                                                         : isWrongPicked
                                                             ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
-                                                            : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
+                                                            : isAnsweredRight
+                                                                ? 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60 cursor-default'
+                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
                                                 }`}
                                             >
                                                 <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
@@ -4707,26 +5022,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         );
                                     })}
                                 </div>
-                                {isAnsweredRight && (
+                                {isAnsweredRight && !allQuizDone && nextRemainingQuizIdx >= 0 && (
                                     <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
                                         <span>✓ Bonne réponse !</span>
-                                        {cursor < quizQuestions.length - 1 ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: cursor + 1 }))}
-                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
-                                            >
-                                                Question suivante →
-                                            </button>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                onClick={handleValidate}
-                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
-                                            >
-                                                Terminer le niveau facile ✓
-                                            </button>
-                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextRemainingQuizIdx }))}
+                                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                        >
+                                            Question suivante →
+                                        </button>
                                     </div>
                                 )}
                                 {!isAnsweredRight && wrongList.length > 0 && (
@@ -4762,6 +5067,42 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
                 {currentStep.type === 'question' && (
                     <>
+                        {!!pepitoMood && (
+                            <div className="pointer-events-none fixed inset-x-0 top-16 z-50 flex justify-center px-4 sm:top-20" role="status" aria-live="polite">
+                                <div className={`flex items-center gap-3 rounded-3xl border-2 bg-white px-4 py-3 shadow-2xl ${
+                                    pepitoMood === 'correct' ? 'border-emerald-300 text-emerald-800' : 'border-rose-300 text-rose-700'
+                                }`}>
+                                    <div
+                                        className={`h-24 w-24 shrink-0 bg-no-repeat ${pepitoMood === 'correct' ? 'animate-bounce' : 'animate-pulse'}`}
+                                        style={{
+                                            backgroundImage: 'url(/pepito-feedback.webp)',
+                                            backgroundSize: '600% 200%',
+                                            backgroundPosition: pepitoMood === 'correct' ? '0% 100%' : '100% 0%'
+                                        }}
+                                        aria-hidden="true"
+                                    />
+                                    <div className="max-w-44 text-lg font-black leading-tight">
+                                        {pepitoMood === 'correct' ? 'Bravo, enquête résolue !' : 'Pas encore… Pépito cherche un nouvel indice !'}
+                                        {pepitoMood === 'incorrect' && (
+                                            <div key={`pepito-hearts-${learningHearts}`} className="pepito-heart-loss" aria-label={`${learningHearts} cœur${learningHearts > 1 ? 's' : ''} restant${learningHearts > 1 ? 's' : ''}`}>
+                                                {Array.from({ length: 3 }, (_, idx) => {
+                                                    const isBreaking = idx === learningHearts;
+                                                    const isAlive = idx < learningHearts;
+                                                    return (
+                                                        <span
+                                                            key={idx}
+                                                            className={isBreaking ? 'pepito-heart-breaking' : (isAlive ? '' : 'opacity-25 grayscale')}
+                                                        >
+                                                            {isBreaking || isAlive ? '❤️' : '🖤'}
+                                                        </span>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
                         {isHardRecitation && (
                             <div className="learning-quiz-item" style={{ borderColor: '#8b5cf6', background: '#f5f3ff' }}>
                                 <div className="learning-quiz-head">
@@ -4807,13 +5148,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 };
                                 const renderExerciseHeader = (questionIndex, totalQuestions, completedCount, accentBarColor) => {
                                     const pctValue = Math.round((completedCount / Math.max(1, totalQuestions)) * 100);
-                                    const levels = [
-                                        ...(stepEasyQuestions.length > 0 ? [{ id: 'easy', dot: '🟢', label: 'Facile', activeCls: 'border-emerald-500 bg-emerald-50 text-emerald-800' }] : []),
-                                        ...(hasOnlyFillBlanks ? [
-                                            { id: 'medium', dot: '🔵', label: 'Moyen', activeCls: 'border-blue-500 bg-blue-50 text-blue-800' },
-                                            { id: 'hard', dot: '🟣', label: 'Difficile', activeCls: 'border-violet-500 bg-violet-50 text-violet-800' }
-                                        ] : [])
-                                    ];
                                     return (
                                         <>
                                             <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -4833,38 +5167,6 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {questionIndex + 1} / {totalQuestions}
                                                 </span>
                                             </div>
-                                            {levels.length > 1 && (
-                                                <div className="mb-3 space-y-1">
-                                                    <div className={`grid gap-1.5 ${levels.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                                                        {levels.map((lvl) => {
-                                                            const isActive = effectiveMode === lvl.id;
-                                                            const allowed = canSwitchToDifficulty(lvl.id);
-                                                            return (
-                                                                <button
-                                                                    key={lvl.id}
-                                                                    type="button"
-                                                                    disabled={!allowed}
-                                                                    onClick={() => switchDifficultyDownOnly(lvl.id)}
-                                                                    title={allowed
-                                                                        ? (isActive ? `Niveau actif : ${lvl.label}` : `Passer en niveau ${lvl.label}`)
-                                                                        : 'Impossible d’augmenter la difficulté pendant l’exercice — reviens à la fiche.'}
-                                                                    className={`flex items-center justify-center gap-1 rounded-full border-2 px-2 py-1.5 text-xs font-black transition ${
-                                                                        isActive
-                                                                            ? lvl.activeCls
-                                                                            : allowed
-                                                                                ? 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                                                                                : 'border-slate-100 bg-slate-50 text-slate-400 opacity-60 cursor-not-allowed'
-                                                                    }`}
-                                                                >
-                                                                    <span>{lvl.dot}</span>
-                                                                    <span className="truncate">{lvl.label}</span>
-                                                                    {!allowed && <span className="text-[10px]">🔒</span>}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            )}
                                             <div className="mb-4 h-2 w-full overflow-hidden rounded-full bg-slate-100">
                                                 <div className={`h-full rounded-full transition-all duration-300 ${accentBarColor}`} style={{ width: `${Math.max(8, pctValue)}%` }} />
                                             </div>
@@ -4883,10 +5185,22 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     const isAnsweredRight = Number.isInteger(chosen) && chosen === correctIndex;
                                     const wrongList = Array.isArray(wrongMap[qKey]) ? wrongMap[qKey] : [];
                                     const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
-                                    const answeredCount = stepEasyQuestions.filter((q, idx) => {
-                                        const k = String(q.id || idx);
-                                        return Number.isInteger(selectedMap[k]) && selectedMap[k] === Number(q.correctIndex || 0);
-                                    }).length;
+                                    const isEasyQuestionAnswered = (q, idx, selMap) => {
+                                        const k = String(q?.id || idx);
+                                        return Number.isInteger(selMap[k]) && selMap[k] === Number(q?.correctIndex || 0);
+                                    };
+                                    const findNextUnansweredEasyIdx = (selMap, fromIdx) => {
+                                        const total = stepEasyQuestions.length;
+                                        for (let offset = 1; offset < total; offset += 1) {
+                                            const candidateIdx = (fromIdx + offset) % total;
+                                            if (!isEasyQuestionAnswered(stepEasyQuestions[candidateIdx], candidateIdx, selMap)) {
+                                                return candidateIdx;
+                                            }
+                                        }
+                                        return isEasyQuestionAnswered(stepEasyQuestions[fromIdx], fromIdx, selMap) ? -1 : fromIdx;
+                                    };
+                                    const answeredCount = stepEasyQuestions.filter((q, idx) => isEasyQuestionAnswered(q, idx, selectedMap)).length;
+                                    const nextRemainingEasyIdx = findNextUnansweredEasyIdx(selectedMap, cursor);
                                     const allEasyDone = answeredCount === stepEasyQuestions.length;
                                     const pct = Math.round((answeredCount / stepEasyQuestions.length) * 100);
 
@@ -4894,27 +5208,48 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         if (isAnsweredRight) return;
                                         setGateHint('');
                                         if (cIdx === correctIndex) {
+                                            showPepitoFeedback('correct');
+                                            const nextSelections = { ...selectedMap, [qKey]: cIdx };
                                             setEasyQuizSelections((prev) => ({
                                                 ...prev,
-                                                [stepKey]: { ...(prev[stepKey] || {}), [qKey]: cIdx }
+                                                [stepKey]: nextSelections
                                             }));
                                             awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
-                                            if (cursor < stepEasyQuestions.length - 1) {
+                                            const nextAnsweredCount = stepEasyQuestions.filter((q, idx) => isEasyQuestionAnswered(q, idx, nextSelections)).length;
+                                            recordTierModeProgress(currentStep, 'easy', nextAnsweredCount / Math.max(1, stepEasyQuestions.length), {
+                                                easyStepKey: stepKey,
+                                                easySelections: nextSelections
+                                            });
+                                            const nextIdx = findNextUnansweredEasyIdx(nextSelections, cursor);
+                                            if (nextAnsweredCount >= stepEasyQuestions.length) {
+                                                recordTierLevelPassed(currentStep, 'easy');
+                                                awardLearningStars(`easy-done:${stepKey}`, 20);
                                                 window.setTimeout(() => {
-                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(stepEasyQuestions.length - 1, cursor + 1) }));
+                                                    setLearningVictory({ level: 'easy', stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                                }, 450);
+                                            } else if (nextIdx >= 0 && nextIdx !== cursor) {
+                                                window.setTimeout(() => {
+                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextIdx }));
                                                 }, 550);
                                             }
                                         } else {
+                                            showPepitoFeedback('incorrect');
                                             if (registerLearningMistakes(1)) return;
                                             setEasyQuizWrongChoices((prev) => ({
                                                 ...prev,
                                                 [stepKey]: { ...(prev[stepKey] || {}), [qKey]: [...new Set([...wrongList, cIdx])] }
                                             }));
-                                            if (stepEasyQuestions.length > 1) {
-                                                window.setTimeout(() => {
-                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: (cursor + 1) % stepEasyQuestions.length }));
-                                                }, 550);
-                                            }
+                                            const nextIdx = findNextUnansweredEasyIdx(selectedMap, cursor);
+                                            window.setTimeout(() => {
+                                                setEasyQuizWrongChoices((prev) => {
+                                                    const stepMap = { ...(prev[stepKey] || {}) };
+                                                    delete stepMap[qKey];
+                                                    return { ...prev, [stepKey]: stepMap };
+                                                });
+                                                if (nextIdx >= 0 && nextIdx !== cursor) {
+                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextIdx }));
+                                                }
+                                            }, 650);
                                         }
                                     };
 
@@ -4941,7 +5276,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                         ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
                                                                         : isWrongPicked
                                                                             ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
-                                                                            : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
+                                                                            : isAnsweredRight
+                                                                                ? 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60 cursor-default'
+                                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/40 active:scale-[0.99]'
                                                                 }`}
                                                             >
                                                                 <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
@@ -4958,46 +5295,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                         );
                                                     })}
                                                 </div>
-                                                {isAnsweredRight && (
+                                                {isAnsweredRight && !allEasyDone && nextRemainingEasyIdx >= 0 && (
                                                     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
-                                                        <span>{allEasyDone ? '✓ Niveau facile réussi !' : '✓ Bonne réponse !'}</span>
-                                                        <div className="flex flex-wrap items-center gap-2">
-                                                            {cursor < stepEasyQuestions.length - 1 ? (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: cursor + 1 }))}
-                                                                    className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
-                                                                >
-                                                                    Question suivante →
-                                                                </button>
-                                                            ) : (
-                                                                <>
-                                                                    {linkedSheetStepIndex >= 0 && (
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => {
-                                                                                recordTierLevelPassed(currentStep, 'easy');
-                                                                                setStepIndex(linkedSheetStepIndex);
-                                                                            }}
-                                                                            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-black text-slate-700 hover:bg-slate-50"
-                                                                        >
-                                                                            ← Revenir à la fiche
-                                                                        </button>
-                                                                    )}
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => {
-                                                                            recordTierLevelPassed(currentStep, 'easy');
-                                                                            awardLearningStars(`easy-done:${stepKey}`, 20);
-                                                                            void finishQuestionPage();
-                                                                        }}
-                                                                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
-                                                                    >
-                                                                        Valider ce tiers ✓
-                                                                    </button>
-                                                                </>
-                                                            )}
-                                                        </div>
+                                                        <span>✓ Bonne réponse !</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextRemainingEasyIdx }))}
+                                                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                                        >
+                                                            Question suivante →
+                                                        </button>
                                                     </div>
                                                 )}
                                                 {!isAnsweredRight && wrongList.length > 0 && (
@@ -5061,14 +5368,27 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     const feedback = fillCardFeedback[stepKey]?.[card.cardId] || null;
                                     const currentVal = String((currentQuizState.blankAnswers?.[card.itemId] || [])[card.blankIndex] || '');
                                     const doneCount = cards.filter((c) => completedMap[c.cardId] === true).length;
+                                    const allCardsDone = doneCount === cards.length;
+                                    const findNextUnansweredCardIdx = (cMap, fromIdx) => {
+                                        const total = cards.length;
+                                        for (let offset = 1; offset < total; offset += 1) {
+                                            const candidateIdx = (fromIdx + offset) % total;
+                                            if (cMap[cards[candidateIdx].cardId] !== true) return candidateIdx;
+                                        }
+                                        return cMap[cards[fromIdx].cardId] === true ? -1 : fromIdx;
+                                    };
+                                    const nextRemainingCardIdx = findNextUnansweredCardIdx(completedMap, cursor);
                                     const pct = Math.round((doneCount / cards.length) * 100);
 
                                     const advanceOrFinishCard = (nextCompletedMap) => {
                                         const allDone = cards.every((c) => nextCompletedMap[c.cardId] === true);
                                         if (allDone) {
-                                            recordTierLevelPassed(currentStep, effectiveMode === 'hard' ? 'hard' : 'medium');
+                                            const passedLevel = effectiveMode === 'hard' ? 'hard' : 'medium';
+                                            recordTierLevelPassed(currentStep, passedLevel);
                                             awardLearningStars(`success:${currentQuizKey}`, 40);
-                                            window.setTimeout(() => { void finishQuestionPage(); }, 500);
+                                            window.setTimeout(() => {
+                                                setLearningVictory({ level: passedLevel, stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                            }, 450);
                                         } else {
                                             const nextIdx = cards.findIndex((c, idx) => idx > cursor && !nextCompletedMap[c.cardId]);
                                             const fallbackIdx = nextIdx >= 0 ? nextIdx : cards.findIndex((c) => !nextCompletedMap[c.cardId]);
@@ -5085,6 +5405,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         updateBlankAnswer(card.itemId, card.blankIndex, val);
                                         const isOk = evaluateFillBlankAnswer(card.blank, val);
                                         if (isOk) {
+                                            showPepitoFeedback('correct');
                                             const nextCompleted = { ...completedMap, [card.cardId]: true };
                                             setFillCardCompleted((prev) => ({ ...prev, [stepKey]: nextCompleted }));
                                             setFillCardFeedback((prev) => ({
@@ -5092,9 +5413,15 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                 [stepKey]: { ...(prev[stepKey] || {}), [card.cardId]: { status: 'correct', wrongValues: [] } }
                                             }));
                                             awardLearningStars(`fill-card:${stepKey}:${card.cardId}`, 4);
+                                            const nextDoneCount = cards.filter((c) => nextCompleted[c.cardId] === true).length;
+                                            recordTierModeProgress(currentStep, effectiveMode === 'hard' ? 'hard' : 'medium', nextDoneCount / Math.max(1, cards.length), {
+                                                fillStepKey: stepKey,
+                                                fillCompleted: nextCompleted
+                                            });
                                             setGateHint('');
                                             advanceOrFinishCard(nextCompleted);
                                         } else {
+                                            showPepitoFeedback('incorrect');
                                             if (registerLearningMistakes(1)) return;
                                             const prevWrong = Array.isArray(feedback?.wrongValues) ? feedback.wrongValues : [];
                                             setFillCardFeedback((prev) => ({
@@ -5122,16 +5449,22 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     persistMasteryPath({ ...masteryPath, wordsToLearn: nextWords });
                                                 }
                                             }
-                                            if (cards.length > 1) {
-                                                const nextIdx = cards.findIndex((candidate, index) => index > cursor && completedMap[candidate.cardId] !== true);
-                                                const retryIdx = nextIdx >= 0
-                                                    ? nextIdx
-                                                    : cards.findIndex((candidate, index) => index !== cursor && completedMap[candidate.cardId] !== true);
-                                                if (retryIdx >= 0) {
-                                                    window.setTimeout(() => {
+                                            const nextIdx = cards.findIndex((candidate, index) => index > cursor && completedMap[candidate.cardId] !== true);
+                                            const retryIdx = nextIdx >= 0
+                                                ? nextIdx
+                                                : cards.findIndex((candidate, index) => index !== cursor && completedMap[candidate.cardId] !== true);
+                                            if (effectiveMode !== 'hard' || retryIdx >= 0) {
+                                                window.setTimeout(() => {
+                                                    setFillCardFeedback((prev) => {
+                                                        const stepMap = { ...(prev[stepKey] || {}) };
+                                                        delete stepMap[card.cardId];
+                                                        return { ...prev, [stepKey]: stepMap };
+                                                    });
+                                                    updateBlankAnswer(card.itemId, card.blankIndex, '');
+                                                    if (retryIdx >= 0) {
                                                         setFillCardCursor((prev) => ({ ...prev, [stepKey]: retryIdx }));
-                                                    }, 650);
-                                                }
+                                                    }
+                                                }, 650);
                                             }
                                         }
                                     };
@@ -5174,7 +5507,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                             ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
                                                                             : isWrongChoice
                                                                                 ? 'border-rose-300 bg-rose-50/70 text-rose-500 line-through opacity-75'
-                                                                                : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-blue-400 hover:bg-blue-50/40 active:scale-[0.99]'
+                                                                                : cardDone
+                                                                                    ? 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60 cursor-default'
+                                                                                    : 'border-slate-200 bg-slate-50/60 text-slate-800 hover:border-blue-400 hover:bg-blue-50/40 active:scale-[0.99]'
                                                                     }`}
                                                                 >
                                                                     <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${
@@ -5236,30 +5571,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     </div>
                                                 )}
 
-                                                {cardDone && (
+                                                {cardDone && !allCardsDone && nextRemainingCardIdx >= 0 && (
                                                     <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
                                                         <span>✓ Bien joué !</span>
-                                                        {cursor < cards.length - 1 ? (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setFillCardCursor((prev) => ({ ...prev, [stepKey]: cursor + 1 }))}
-                                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
-                                                            >
-                                                                Question suivante →
-                                                            </button>
-                                                        ) : (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => {
-                                                                    recordTierLevelPassed(currentStep, effectiveMode === 'hard' ? 'hard' : 'medium');
-                                                                    awardLearningStars(`success:${currentQuizKey}`, 40);
-                                                                    void finishQuestionPage();
-                                                                }}
-                                                                className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
-                                                            >
-                                                                Valider cette étape ✓
-                                                            </button>
-                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setFillCardCursor((prev) => ({ ...prev, [stepKey]: nextRemainingCardIdx }))}
+                                                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
+                                                        >
+                                                            Question suivante →
+                                                        </button>
                                                     </div>
                                                 )}
                                                 {!cardDone && feedback?.status === 'incorrect' && card.choices.length >= 2 && effectiveMode !== 'hard' && (
@@ -5520,51 +5841,64 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 )}
             </div>
 
-            <div className="learning-footer">
-                {stepIndex > 0 && (
-                    <button
-                        className="learning-btn ghost"
-                        disabled={saving}
-                        onClick={() => {
-                            setGateHint('');
-                            setStepIndex(prev => Math.max(0, prev - 1));
-                        }}
-                    >
-                        Étape précédente
-                    </button>
-                )}
-                {currentStep?.type === 'question' && currentQuizState.stage === 'must_review' ? (
-                    <button className="learning-btn danger" disabled={saving} onClick={returnToReviewSheet}>
-                        Revenir à la fiche
-                    </button>
-                ) : currentStep?.type === 'question' && currentQuizState.stage === 'correction' ? (
-                    <button className="learning-btn" disabled={saving} onClick={retryIncorrectAnswers}>
-                        Réessayer
-                    </button>
-                ) : !isTieredLessonSheet ? (
-                    <button className="learning-btn" disabled={saving} onClick={handleValidate}>
-                        {saving
-                            ? 'Validation...'
-                            : (currentStep?.type === 'quiz'
-                                ? 'Vérifier le QCM'
-                                : (currentStep?.type === 'question'
-                                    ? (isHardRecitation ? 'Valider après le retour GPT' : 'Vérifier mes réponses')
-                                    : (isInformationalOnly
-                                        ? 'Continuer'
-                                        : (stepIndex >= steps.length - 1 ? 'Valider le module' : 'Valider étape'))))}
-                    </button>
-                ) : null}
-                {!isInformationalOnly && (
-                    <button className="learning-btn ghost" disabled={saving} onClick={goToNextStepWithoutValidation}>
-                        {stepIndex >= steps.length - 1 ? 'Voir les étapes manquantes' : 'Suivant sans valider'}
-                    </button>
-                )}
-            </div>
-            {stepIndex >= steps.length - 1 && validated.size < steps.length && (
-                <div className="learning-error">
-                    Activité incomplète : {steps.length - validated.size} étape(s) ne sont pas validées. Reviens en arrière pour les valider avant de quitter.
-                </div>
-            )}
+            {(() => {
+                const hasInteractiveEasyOrFill = currentStep?.type === 'quiz' || (
+                    currentStep?.type === 'question'
+                    && !isHardRecitation
+                    && (
+                        (questionItems.length > 0 && questionItems.every((item) => item.validationType === 'fill_blanks'))
+                        || (Array.isArray(currentStep?.easyQuizQuestions) && currentStep.easyQuizQuestions.some((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2))
+                    )
+                );
+                if (isTieredLessonSheet || hasInteractiveEasyOrFill) return null;
+                return (
+                    <>
+                        <div className="learning-footer">
+                            {stepIndex > 0 && (
+                                <button
+                                    className="learning-btn ghost"
+                                    disabled={saving}
+                                    onClick={() => {
+                                        setGateHint('');
+                                        setStepIndex(prev => Math.max(0, prev - 1));
+                                    }}
+                                >
+                                    Étape précédente
+                                </button>
+                            )}
+                            {currentStep?.type === 'question' && currentQuizState.stage === 'must_review' ? (
+                                <button className="learning-btn danger" disabled={saving} onClick={returnToReviewSheet}>
+                                    Revenir à la fiche
+                                </button>
+                            ) : currentStep?.type === 'question' && currentQuizState.stage === 'correction' ? (
+                                <button className="learning-btn" disabled={saving} onClick={retryIncorrectAnswers}>
+                                    Réessayer
+                                </button>
+                            ) : (
+                                <button className="learning-btn" disabled={saving} onClick={handleValidate}>
+                                    {saving
+                                        ? 'Validation...'
+                                        : (currentStep?.type === 'question'
+                                            ? (isHardRecitation ? 'Valider après le retour GPT' : 'Vérifier mes réponses')
+                                            : (isInformationalOnly
+                                                ? 'Continuer'
+                                                : (stepIndex >= steps.length - 1 ? 'Valider le module' : 'Valider étape')))}
+                                </button>
+                            )}
+                            {!isInformationalOnly && (
+                                <button className="learning-btn ghost" disabled={saving} onClick={goToNextStepWithoutValidation}>
+                                    {stepIndex >= steps.length - 1 ? 'Voir les étapes manquantes' : 'Suivant sans valider'}
+                                </button>
+                            )}
+                        </div>
+                        {stepIndex >= steps.length - 1 && validated.size < steps.length && (
+                            <div className="learning-error">
+                                Activité incomplète : {steps.length - validated.size} étape(s) ne sont pas validées. Reviens en arrière pour les valider avant de quitter.
+                            </div>
+                        )}
+                    </>
+                );
+            })()}
             {gateHint && <div className="learning-error">{gateHint}</div>}
             {activeOral && (
                 <div className="learning-oral-overlay">

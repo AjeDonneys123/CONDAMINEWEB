@@ -87,7 +87,9 @@ const StudentSchema = new mongoose.Schema({
     },
     isTestAccount: { type: Boolean, default: false },
     isDil: { type: Boolean, default: false },
-    lastLogin: { type: Date, default: Date.now }
+    lastLogin: { type: Date, default: Date.now },
+    connectionDaysCount: { type: Number, default: 0 },
+    lastConnectionDay: { type: String, default: '' }
 }, { collection: 'students', versionKey: false, optimisticConcurrency: false });
 
 function normalizeStudentUpdate(update) {
