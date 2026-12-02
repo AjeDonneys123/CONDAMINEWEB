@@ -64,6 +64,7 @@ const STATIC_FR_ES = {
   'Termine Difficile pour débloquer': 'Completa Difícil para desbloquear',
   '← Retour aux leçons': '← Volver a las lecciones',
   '🎮 Niveau Jeux débloqué': '🎮 Nivel Juegos desbloqueado',
+  'Réviser tout le chapitre': 'Repasar todo el capítulo',
   'Correction': 'Corrección',
   'Lire': 'Leer',
   'Stop': 'Parar',

@@ -145,6 +145,97 @@ const expandModuleLessons = (module) => {
     }];
 };
 
+const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = []) => {
+    if (!Array.isArray(chapterLessons) || chapterLessons.length < 2) return null;
+    const base = chapterLessons[0];
+    const reviewSectionId = `chapter-review-sec:${chapterKey}`;
+    const reviewTierKey = `chapter-review:${chapterKey}`;
+    const sheetTexts = [];
+    const sheetHtmls = [];
+    const easyQuestions = [];
+    const seenQuizKeys = new Set();
+    const fillPairs = [];
+    const seenPairKeys = new Set();
+
+    chapterLessons.forEach((lesson, lIdx) => {
+        const lSteps = Array.isArray(lesson?.steps) ? lesson.steps : [];
+        lSteps.forEach((step, sIdx) => {
+            if (step?.type === 'sheet' && step?.isGeneralSheetMaster !== true && step?.informationalOnly !== true) {
+                const txt = String(step?.sheetText || '').trim();
+                const html = String(step?.sheetTextHtml || '').trim();
+                if (txt) sheetTexts.push(txt);
+                if (html) sheetHtmls.push(html);
+            }
+            if (step?.type === 'quiz') {
+                (Array.isArray(step?.quizQuestions) ? step.quizQuestions : []).forEach((q, qIdx) => {
+                    const qText = String(q?.question || '').trim();
+                    const key = qText.toLowerCase().replace(/\s+/g, ' ');
+                    if (!qText || seenQuizKeys.has(key)) return;
+                    seenQuizKeys.add(key);
+                    easyQuestions.push({ ...q, id: `rev_q_${lIdx}_${sIdx}_${qIdx}` });
+                });
+            }
+            if (step?.type === 'question') {
+                (Array.isArray(step?.easyQuizQuestions) ? step.easyQuizQuestions : []).forEach((q, qIdx) => {
+                    const qText = String(q?.question || '').trim();
+                    const key = qText.toLowerCase().replace(/\s+/g, ' ');
+                    if (!qText || seenQuizKeys.has(key)) return;
+                    seenQuizKeys.add(key);
+                    easyQuestions.push({ ...q, id: `rev_eq_${lIdx}_${sIdx}_${qIdx}` });
+                });
+                (Array.isArray(step?.questionAnswerPairs) ? step.questionAnswerPairs : []).forEach((pair, pIdx) => {
+                    const pText = String(pair?.question || '').trim();
+                    const key = pText.toLowerCase().replace(/\s+/g, ' ');
+                    if (!pText || seenPairKeys.has(key)) return;
+                    seenPairKeys.add(key);
+                    fillPairs.push({ ...pair, id: `rev_pair_${lIdx}_${sIdx}_${pIdx}` });
+                });
+            }
+        });
+    });
+
+    if (easyQuestions.length === 0 && fillPairs.length === 0) return null;
+
+    const reviewSheetStep = {
+        id: reviewTierKey,
+        type: 'sheet',
+        title: `Fiche complète · ${chapterTitle}`,
+        sectionId: reviewSectionId,
+        sheetText: sheetTexts.join('\n\n'),
+        sheetTextHtml: sheetHtmls.join('<hr style="margin:14px 0;border:0;border-top:1px solid #e2e8f0;" />'),
+        tierIndex: 1,
+        tierTotal: 1,
+        order: 0
+    };
+    const reviewQuestionStep = {
+        id: `chapter-review-q:${chapterKey}`,
+        type: 'question',
+        title: 'Réviser tout le chapitre',
+        sectionId: reviewSectionId,
+        autoLinkedSheetId: reviewTierKey,
+        learningDifficulty: easyQuestions.length > 0 ? 'easy' : 'medium',
+        easyQuizQuestions: easyQuestions,
+        questionAnswerPairs: fillPairs,
+        tierIndex: 1,
+        tierTotal: 1,
+        order: 1
+    };
+
+    return {
+        ...base,
+        _virtualLessonId: `${base._id}:chapter-review:${chapterKey}`,
+        _lessonSectionId: reviewSectionId,
+        _lessonSheetId: reviewTierKey,
+        _lessonTierKeys: [reviewTierKey],
+        _lessonNumber: '📚',
+        _isChapterReview: true,
+        _displayTitle: 'Réviser tout le chapitre',
+        title: `Réviser tout le chapitre · ${chapterTitle}`,
+        sections: [{ id: reviewSectionId, name: 'Réviser tout le chapitre', visible: true }],
+        steps: [reviewSheetStep, reviewQuestionStep]
+    };
+};
+
 export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const [modules, setModules] = useState([]);
     const [selected, setSelected] = useState(null);
@@ -199,10 +290,27 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
 
     const visibleLessons = useMemo(() => modules.flatMap(expandModuleLessons), [modules]);
 
+    const chapters = useMemo(() => {
+        const grouped = [...visibleLessons.reduce((groups, module) => {
+            const key = String(module.chapterId || module.chapterTitle || 'chapitre');
+            if (!groups.has(key)) groups.set(key, { key, title: module.chapterTitle || 'Chapitre', lessons: [] });
+            groups.get(key).lessons.push(module);
+            return groups;
+        }, new Map()).values()];
+        return grouped.map((chapter) => {
+            const reviewLesson = buildChapterReviewLesson(chapter.key, chapter.title, chapter.lessons);
+            return reviewLesson
+                ? { ...chapter, lessons: [...chapter.lessons, reviewLesson] }
+                : chapter;
+        });
+    }, [visibleLessons]);
+
+    const allDisplayLessons = useMemo(() => chapters.flatMap((chapter) => chapter.lessons), [chapters]);
+
     // Détecte les changements de progression pour lancer les animations fluides (300-500ms),
     // l'illumination d'étoile par point obtenu, le déverrouillage de Difficile et les confettis (3/3 uniquement).
     useEffect(() => {
-        if (selected || selectedGamesLesson || visibleLessons.length === 0 || typeof window === 'undefined') return;
+        if (selected || selectedGamesLesson || allDisplayLessons.length === 0 || typeof window === 'undefined') return;
         const snapKey = getAnimSnapshotKey(user);
         let prevSnap = {};
         try {
@@ -221,7 +329,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         const newConfetti = {};
         let hasAnimatedFill = false;
 
-        visibleLessons.forEach((lesson) => {
+        allDisplayLessons.forEach((lesson) => {
             const lid = String(lesson._virtualLessonId || lesson._id || '');
             const stats = getLessonModeStats(lesson);
             const hardLocked = stats.total < 1 && !stats.hard.done;
@@ -304,7 +412,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
             animTimersRef.current.forEach((t) => window.clearTimeout(t));
             animTimersRef.current = [];
         };
-    }, [visibleLessons, selected, selectedGamesLesson, user]);
+    }, [allDisplayLessons, selected, selectedGamesLesson, user]);
 
     if (selectedGamesLesson) {
         return (
@@ -340,14 +448,8 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         );
     }
 
-    const chapters = [...visibleLessons.reduce((groups, module) => {
-        const key = String(module.chapterId || module.chapterTitle || 'chapitre');
-        if (!groups.has(key)) groups.set(key, { key, title: module.chapterTitle || 'Chapitre', lessons: [] });
-        groups.get(key).lessons.push(module);
-        return groups;
-    }, new Map()).values()];
-    const earnedPoints = visibleLessons.reduce((total, module) => total + lessonScore(module), 0);
-    const possiblePoints = visibleLessons.length * 3;
+    const earnedPoints = allDisplayLessons.reduce((total, module) => total + lessonScore(module), 0);
+    const possiblePoints = allDisplayLessons.length * 3;
     const grade = possiblePoints > 0 ? Math.round((earnedPoints / possiblePoints) * 200) / 10 : 0;
 
     return (
@@ -430,7 +532,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                             { key: 'medium', pct: shown.medium, done: modes.medium.done, justLit: Boolean(litStars[`${lid}:medium`]) },
                                             { key: 'hard', pct: shown.hard, done: modes.hard.done, justLit: Boolean(litStars[`${lid}:hard`]) }
                                         ];
-                                        return <article key={lid} className={`learning-mobile-lesson${score === 3 ? ' is-mastered' : ''}`}>
+                                        return <article key={lid} className={`learning-mobile-lesson${score === 3 ? ' is-mastered' : ''}${lesson._isChapterReview ? ' is-chapter-review' : ''}`}>
                                             {showConfetti && (
                                                 <div className="learning-lesson-confetti" aria-hidden="true">
                                                     {CONFETTI_PIECES.map((piece, pIdx) => (

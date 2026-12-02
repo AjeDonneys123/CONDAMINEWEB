@@ -149,6 +149,9 @@
   }
   .learning-mobile-lesson:last-child { border-bottom: 0; }
   .learning-mobile-lesson.is-mastered { background: linear-gradient(180deg, #ffffff 0%, #f8fffb 100%); }
+  .learning-mobile-lesson.is-chapter-review { background: linear-gradient(180deg, #f8faff 0%, #eef2ff 100%); border-top: 2px solid #c7d2fe; }
+  .learning-mobile-lesson.is-chapter-review .learning-mobile-lesson-index { background: #dbeafe; color: #1d4ed8; font-size: .85rem; }
+  .learning-mobile-lesson.is-chapter-review .learning-mobile-lesson-head > strong { color: #1e3a8a; }
 
   .learning-mobile-lesson-main {
     width: 100%;
