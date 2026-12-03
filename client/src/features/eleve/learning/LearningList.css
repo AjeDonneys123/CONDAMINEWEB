@@ -322,6 +322,22 @@
     color: #8b5cf6;
     opacity: .72;
   }
+  .learning-mobile-modes button.is-daily-locked {
+    border-style: dashed;
+    opacity: .56;
+    cursor: not-allowed;
+  }
+  .learning-mobile-daily-note {
+    margin: 0 14px 7px 56px;
+    padding: 5px 10px;
+    border-radius: 10px;
+    border: 1px solid #fed7aa;
+    background: #fff7ed;
+    color: #c2410c;
+    font-size: .58rem;
+    font-weight: 850;
+    text-align: center;
+  }
   .learning-mobile-modes .hard.is-just-unlocked {
     animation: learningHardUnlock 1.1s cubic-bezier(.22, 1, .36, 1);
   }

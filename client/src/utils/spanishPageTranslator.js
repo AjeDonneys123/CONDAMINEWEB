@@ -65,6 +65,7 @@ const STATIC_FR_ES = {
   '← Retour aux leçons': '← Volver a las lecciones',
   '🎮 Niveau Jeux débloqué': '🎮 Nivel Juegos desbloqueado',
   'Réviser tout le chapitre': 'Repasar todo el capítulo',
+  '⏳ 1 niveau validé aujourd’hui · Reviens demain pour le suivant !': '⏳ 1 nivel completado hoy · ¡Vuelve mañana para el siguiente!',
   'Correction': 'Corrección',
   'Lire': 'Leer',
   'Stop': 'Parar',

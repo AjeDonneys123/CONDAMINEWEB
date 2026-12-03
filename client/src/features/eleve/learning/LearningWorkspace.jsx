@@ -1043,6 +1043,13 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
             return null;
         }
     };
+    const getLocalDayKey = (date = new Date()) => {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, '0');
+        const d = String(date.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    };
+
     const mergeMasterySnapshots = (serverMp, localMp) => {
         const s = serverMp && typeof serverMp === 'object' ? serverMp : {};
         const l = localMp && typeof localMp === 'object' ? localMp : {};
@@ -1050,11 +1057,21 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
         Object.entries(l.tierLevels || {}).forEach(([k, v]) => {
             mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
         });
+        const mergedDates = { ...(s.tierLevelDates || {}) };
+        Object.entries(l.tierLevelDates || {}).forEach(([k, v]) => {
+            const base = { ...(mergedDates[k] || {}) };
+            Object.entries(v || {}).forEach(([lvl, day]) => {
+                if (!day) return;
+                if (!base[lvl] || String(day) < String(base[lvl])) base[lvl] = String(day);
+            });
+            mergedDates[k] = base;
+        });
         return {
             learned: {}, validated: {}, errors: {}, halfGames: {}, finalPassed: {}, attempts: 0,
             ...s,
             ...l,
-            tierLevels: mergedLevels
+            tierLevels: mergedLevels,
+            tierLevelDates: mergedDates
         };
     };
 
@@ -3522,11 +3539,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         const prevLevelsAll = currentMp.tierLevels && typeof currentMp.tierLevels === 'object' ? currentMp.tierLevels : {};
         const prevTierLevels = prevLevelsAll[tierKey] && typeof prevLevelsAll[tierKey] === 'object' ? prevLevelsAll[tierKey] : {};
         if (prevTierLevels[level] === true) return;
+        const prevDatesAll = currentMp.tierLevelDates && typeof currentMp.tierLevelDates === 'object' ? currentMp.tierLevelDates : {};
+        const prevTierDates = prevDatesAll[tierKey] && typeof prevDatesAll[tierKey] === 'object' ? prevDatesAll[tierKey] : {};
+        const todayKey = getLocalDayKey();
         void persistMasteryPath({
             ...currentMp,
             tierLevels: {
                 ...prevLevelsAll,
                 [tierKey]: { ...prevTierLevels, [level]: true }
+            },
+            tierLevelDates: {
+                ...prevDatesAll,
+                [tierKey]: { ...prevTierDates, [level]: prevTierDates[level] || todayKey }
             }
         });
     };

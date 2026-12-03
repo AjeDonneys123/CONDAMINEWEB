@@ -42,6 +42,13 @@ const readLocalMasteryMap = (user) => {
     }
 };
 
+const getLocalDayKey = (date = new Date()) => {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+};
+
 const mergeCompletionMastery = (serverMp, localMp) => {
     if (!localMp || typeof localMp !== 'object') return serverMp;
     const s = serverMp && typeof serverMp === 'object' ? serverMp : {};
@@ -49,16 +56,27 @@ const mergeCompletionMastery = (serverMp, localMp) => {
     Object.entries(localMp.tierLevels || {}).forEach(([k, v]) => {
         mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
     });
+    const mergedDates = { ...(s.tierLevelDates || {}) };
+    Object.entries(localMp.tierLevelDates || {}).forEach(([k, v]) => {
+        const base = { ...(mergedDates[k] || {}) };
+        Object.entries(v || {}).forEach(([lvl, day]) => {
+            if (!day) return;
+            if (!base[lvl] || String(day) < String(base[lvl])) base[lvl] = String(day);
+        });
+        mergedDates[k] = base;
+    });
     return {
         ...s,
         ...localMp,
-        tierLevels: mergedLevels
+        tierLevels: mergedLevels,
+        tierLevelDates: mergedDates
     };
 };
 
 const getLessonModeStats = (module) => {
     const masteryPath = module?.completion?.masteryPath || {};
     const tierLevels = masteryPath?.tierLevels && typeof masteryPath.tierLevels === 'object' ? masteryPath.tierLevels : {};
+    const tierLevelDates = masteryPath?.tierLevelDates && typeof masteryPath.tierLevelDates === 'object' ? masteryPath.tierLevelDates : {};
     const tierKeys = Array.isArray(module?._lessonTierKeys) && module._lessonTierKeys.length > 0
         ? module._lessonTierKeys
         : (module?._lessonSheetId ? [String(module._lessonSheetId)] : []);
@@ -73,14 +91,24 @@ const getLessonModeStats = (module) => {
         if (tierKeys.length > 0 && hasTrackedData) {
             const completedBlocks = tierKeys.filter((key) => tierLevels[key]?.[modeKey] === true).length;
             const done = completedBlocks >= tierKeys.length;
-            if (done) return { pct: 100, done: true, points: 1 };
+            if (done) {
+                const days = tierKeys
+                    .map((key) => String(tierLevelDates[key]?.[modeKey] || '').trim())
+                    .filter(Boolean)
+                    .sort();
+                const completedDay = days.length > 0 ? days[days.length - 1] : '';
+                return { pct: 100, done: true, points: 1, completedDay };
+            }
             return {
                 pct: Math.max(0, Math.min(99, Math.round((completedBlocks / tierKeys.length) * 100))),
                 done: false,
-                points: 0
+                points: 0,
+                completedDay: ''
             };
         }
-        return legacyDone ? { pct: 100, done: true, points: 1 } : { pct: 0, done: false, points: 0 };
+        return legacyDone
+            ? { pct: 100, done: true, points: 1, completedDay: '' }
+            : { pct: 0, done: false, points: 0, completedDay: '' };
     };
 
     const storedScore = Number(masteryPath?.difficultyScore);
@@ -92,7 +120,9 @@ const getLessonModeStats = (module) => {
     const medium = computeMode('medium', legacyScore >= 2);
     const hard = computeMode('hard', legacyScore >= 3);
     const total = easy.points + medium.points + hard.points;
-    return { easy, medium, hard, total };
+    const todayKey = getLocalDayKey();
+    const completedLevelToday = [easy, medium, hard].some((m) => m.done && m.completedDay === todayKey);
+    return { easy, medium, hard, total, completedLevelToday };
 };
 
 const lessonScore = (module) => getLessonModeStats(module).total;
@@ -332,7 +362,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         allDisplayLessons.forEach((lesson) => {
             const lid = String(lesson._virtualLessonId || lesson._id || '');
             const stats = getLessonModeStats(lesson);
-            const hardLocked = stats.total < 1 && !stats.hard.done;
+            const hardLocked = (stats.total < 1 && !stats.hard.done) || (!stats.hard.done && stats.completedLevelToday);
             const prev = prevSnap[lid];
             nextSnap[lid] = {
                 easyPct: stats.easy.pct,
@@ -516,17 +546,27 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                         const modes = getLessonModeStats(lesson);
                                         const shown = displayPcts[lid] || { easy: modes.easy.pct, medium: modes.medium.pct, hard: modes.hard.pct };
                                         const score = modes.total;
-                                        const hardLocked = score < 1 && !modes.hard.done;
+                                        const dailyLockedForNewLevel = modes.completedLevelToday && score < 3;
+                                        const easyDailyLocked = !modes.easy.done && dailyLockedForNewLevel;
+                                        const mediumDailyLocked = !modes.medium.done && dailyLockedForNewLevel;
+                                        const hardPrereqLocked = score < 1 && !modes.hard.done;
+                                        const hardDailyLocked = !hardPrereqLocked && !modes.hard.done && dailyLockedForNewLevel;
+                                        const hardLocked = hardPrereqLocked || hardDailyLocked;
                                         const gamesUnlocked = modes.easy.done;
-                                        const isHardJustUnlocked = Boolean(justUnlocked[lid]);
+                                        const isHardJustUnlocked = Boolean(justUnlocked[lid]) && !hardLocked;
                                         const isGamesJustUnlocked = Boolean(justUnlockedGames[lid]);
                                         const showConfetti = Boolean(confettiLessons[lid]);
                                         const openMode = (mode) => {
+                                            if (mode === 'easy' && easyDailyLocked) return;
+                                            if (mode === 'medium' && mediumDailyLocked) return;
+                                            if (mode === 'hard' && hardLocked) return;
                                             if (lastOpenedLessonId && lastOpenedLessonId !== lid && !window.confirm('Veux-tu changer de fiche ?')) return;
                                             setLastOpenedLessonId(lid);
                                             setSelected({ ...lesson, requestedDifficulty: mode });
                                         };
-                                        const nextRecommendedMode = !modes.easy.done ? 'easy' : !modes.medium.done ? 'medium' : 'hard';
+                                        const nextRecommendedMode = dailyLockedForNewLevel
+                                            ? (modes.hard.done ? 'hard' : modes.medium.done ? 'medium' : 'easy')
+                                            : (!modes.easy.done ? 'easy' : !modes.medium.done ? 'medium' : 'hard');
                                         const segments = [
                                             { key: 'easy', pct: shown.easy, done: modes.easy.done, justLit: Boolean(litStars[`${lid}:easy`]) },
                                             { key: 'medium', pct: shown.medium, done: modes.medium.done, justLit: Boolean(litStars[`${lid}:medium`]) },
@@ -580,21 +620,36 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                                 </span>
                                             </button>
                                             <div className="learning-mobile-modes">
-                                                <button type="button" className={modes.easy.done ? 'is-done easy' : 'easy'} onClick={() => openMode('easy')}>
-                                                    Facile{modes.easy.done ? ' ✓' : ''}
-                                                </button>
-                                                <button type="button" className={modes.medium.done ? 'is-done medium' : 'medium'} onClick={() => openMode('medium')}>
-                                                    Moyen{modes.medium.done ? ' ✓' : ''}
+                                                <button
+                                                    type="button"
+                                                    disabled={easyDailyLocked}
+                                                    className={modes.easy.done ? 'is-done easy' : easyDailyLocked ? 'easy is-daily-locked' : 'easy'}
+                                                    onClick={() => openMode('easy')}
+                                                >
+                                                    {easyDailyLocked ? '⏳ ' : ''}Facile{modes.easy.done ? ' ✓' : ''}
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className={hardLocked ? 'hard is-locked' : modes.hard.done ? 'hard is-done' : `hard${isHardJustUnlocked ? ' is-just-unlocked' : ''}`}
+                                                    disabled={mediumDailyLocked}
+                                                    className={modes.medium.done ? 'is-done medium' : mediumDailyLocked ? 'medium is-daily-locked' : 'medium'}
+                                                    onClick={() => openMode('medium')}
+                                                >
+                                                    {mediumDailyLocked ? '⏳ ' : ''}Moyen{modes.medium.done ? ' ✓' : ''}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className={hardPrereqLocked ? 'hard is-locked' : hardDailyLocked ? 'hard is-daily-locked' : modes.hard.done ? 'hard is-done' : `hard${isHardJustUnlocked ? ' is-just-unlocked' : ''}`}
                                                     disabled={hardLocked}
                                                     onClick={() => openMode('hard')}
                                                 >
-                                                    {hardLocked ? '🔒 ' : isHardJustUnlocked ? '🔓 ' : ''}Difficile{modes.hard.done ? ' ✓' : ''}
+                                                    {hardPrereqLocked ? '🔒 ' : hardDailyLocked ? '⏳ ' : isHardJustUnlocked ? '🔓 ' : ''}Difficile{modes.hard.done ? ' ✓' : ''}
                                                 </button>
                                             </div>
+                                            {dailyLockedForNewLevel && (
+                                                <div className="learning-mobile-daily-note">
+                                                    ⏳ 1 niveau validé aujourd’hui · Reviens demain pour le suivant !
+                                                </div>
+                                            )}
                                             <div className="learning-mobile-games-row">
                                                 <button
                                                     type="button"
