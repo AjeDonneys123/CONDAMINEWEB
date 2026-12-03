@@ -8368,7 +8368,21 @@ VÉRIFICATION AVANT DE RÉPONDRE
                 />
             </div>
 
+            <style>{`.v84-game-body{position:relative}.v84-game-body.is-sidebar-collapsed .v84-q-list-sidebar{display:none}.v84-sidebar-retract-btn{position:absolute;z-index:40;left:0;top:14px;width:32px;height:56px;border:2px solid #cbd5e1;border-left:0;border-radius:0 12px 12px 0;background:#fff;color:#475569;font-size:22px;font-weight:900;box-shadow:0 4px 14px #0f172a24;cursor:pointer}.v84-game-body.is-sidebar-collapsed .v84-sidebar-retract-btn{background:#4f46e5;color:#fff;border-color:#4338ca}`}</style>
             <div className="v84-game-body">
+                <button
+                    type="button"
+                    className="v84-sidebar-retract-btn"
+                    title="Rétracter le panneau gauche"
+                    aria-label="Rétracter le panneau gauche"
+                    onClick={(event) => {
+                        const body = event.currentTarget.closest('.v84-game-body');
+                        const collapsed = body?.classList.toggle('is-sidebar-collapsed') === true;
+                        event.currentTarget.textContent = collapsed ? '›' : '‹';
+                        event.currentTarget.title = collapsed ? 'Afficher le panneau gauche' : 'Rétracter le panneau gauche';
+                        event.currentTarget.setAttribute('aria-label', event.currentTarget.title);
+                    }}
+                >‹</button>
                 <div className="v84-q-list-sidebar custom-scrollbar">
                     <div className="mb-3">
                         <button className="v84-add-q-btn w-full" onClick={addSection}>+ SECTION</button>
