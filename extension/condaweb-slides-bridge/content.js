@@ -1075,11 +1075,10 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
     // Pépito est désormais toujours actif dès qu'une classe compatible est connectée.
     let controlDockVisible = true;
     try { controlDockVisible = localStorage.getItem('condaControlDockVisible') !== 'false'; } catch (_) {}
-    const isFifthGrade = () => /(?:^|\D)5\s*(?:e|ème|eme|[a-z])(?:\D|$)/i.test(String(activeClassName || ''));
     const canOfferPepito = () => {
         const { bridgeClassId } = getSlideInfo();
         const hasClassContext = Boolean(currentCourseId || activeClassId || bridgeClassId);
-        return hasClassContext && (!activeClassName || isFifthGrade());
+        return hasClassContext;
     };
 
     function renderSunoSongWindow(root) {
@@ -1211,8 +1210,7 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
                 renderAllOverlays();
             }, 1600);
         }
-        const trackVisible = rewardVisible || widget.dataset.trackVisible === 'true';
-        widget.classList.toggle('track-hidden', !trackVisible);
+        widget.classList.remove('track-hidden');
         widget.dataset.rewardVisible = rewardVisible ? 'true' : 'false';
         const cells = [...widget.querySelectorAll('.conda-pepito-cell')];
         cells.forEach((cell) => cell.classList.toggle('occupied', Number(cell.dataset.position) === position));
@@ -1230,7 +1228,7 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         const heading = widget.querySelector('.conda-pepito-heading');
         if (heading) heading.textContent = rewardVisible
             ? `${position > 0 ? 'BONUS +0,5' : 'MALUS −0,5'} POUR TOUTE LA CLASSE`
-            : `PÉPITO · ${activeClassName || '5e'} · cases de déplacement · +/−0,5 pour la classe`;
+            : `PÉPITO · ${activeClassName || 'classe'} · cases de déplacement · +/−0,5 pour la classe`;
     }
 
     let dockResizeBound = false;
