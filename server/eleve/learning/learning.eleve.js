@@ -901,7 +901,8 @@ router.get('/list/:studentId', async (req, res) => {
         if (!forGames) {
             moduleQuery.$or = [
                 { isAllClass: true },
-                { assignedStudents: student._id }
+                { assignedStudents: student._id },
+                { todoClassrooms: { $in: classTargets } }
             ];
         }
         const storedModules = await LearningModule.find(moduleQuery).sort({ createdAt: -1 }).lean();
@@ -930,6 +931,8 @@ router.get('/list/:studentId', async (req, res) => {
             if (forGames) return true;
             const assigned = (m.assignedStudents || []).some(id => String(id) === String(student._id));
             if (assigned) return true;
+            const assignedAsTodo = (m.todoClassrooms || []).some((name) => classTargetKeys.has(normalizeTargetKey(name)));
+            if (assignedAsTodo) return true;
             if (!m.isAllClass) return false;
             return matchesClassTargets(m.targetClassrooms, classTargetKeys);
         });

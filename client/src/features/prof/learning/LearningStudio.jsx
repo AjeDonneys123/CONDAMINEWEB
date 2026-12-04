@@ -8252,7 +8252,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                         <label className="text-xs">Fin <input type="number" min="0" className="ml-1 w-20 rounded border p-1" value={generalSheetMedia.endSec || 0} onChange={(e) => setGeneralSheetMedia((value) => ({ ...value, endSec: Math.max(0, Number(e.target.value || 0)) }))} /></label>
                                                     </>
                                                 )}
-                                                <button type="button" className="text-xs text-red-600 underline" onClick={() => setGeneralSheetMedia(null)}>Retirer</button>
+                                                <button type="button" title="Retirer cette chanson" aria-label="Retirer cette chanson" className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-sm font-black text-rose-600 hover:bg-rose-50" onClick={() => setGeneralSheetMedia(null)}>✕</button>
                                             </div>
                                             {isSuno && (
                                                 <iframe
@@ -8697,7 +8697,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 const isEmbeddedVideo = isVideo && String(media.type || '') === 'video/embed';
                                                 const isNotebookLm = String(media.type || '') === 'video/notebooklm';
                                                 return (
-                                                    <div key={media.id || mediaIndex} className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
+                                                    <div key={media.id || mediaIndex} className="relative mt-3 rounded-xl border border-violet-200 bg-white p-3 pr-11">
                                                         <div className="mb-2 flex items-center gap-2">
                                                             <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-black text-amber-800">
                                                                 {isSuno ? '🎵 Suno' : isVideo ? '🎬 Vidéo' : '🎵 Audio'}
@@ -8735,7 +8735,13 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                 <label className="text-xs font-black text-slate-600">✂️ Fin (sec, 0 = entier)<input type="number" min="0" step="1" className="v84-ans-input mt-1" value={Number(media.endSec || 0)} onChange={(e) => commitMediaItems(currentMediaItems.map((item, index) => index === mediaIndex ? { ...item, endSec: Math.max(0, Number(e.target.value || 0)) } : item))} /></label>
                                                             </div>
                                                         )}
-                                                        <button type="button" className="mt-3 text-xs font-black text-red-600 underline" onClick={() => commitMediaItems(currentMediaItems.filter((_, index) => index !== mediaIndex))}>Retirer {isVideo ? 'cette vidéo' : 'cette chanson'}</button>
+                                                        <button
+                                                            type="button"
+                                                            title={`Retirer ${isVideo ? 'cette vidéo' : 'cette chanson'}`}
+                                                            aria-label={`Retirer ${isVideo ? 'cette vidéo' : 'cette chanson'}`}
+                                                            className="absolute right-2 top-2 rounded-full border border-rose-200 bg-white px-2 py-0.5 text-sm font-black text-rose-600 shadow-sm hover:bg-rose-50"
+                                                            onClick={() => commitMediaItems(currentMediaItems.filter((_, index) => index !== mediaIndex))}
+                                                        >✕</button>
                                                     </div>
                                                 );
                                             });
@@ -8921,6 +8927,9 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             <div className="flex flex-wrap items-center gap-3">
                                                 <div className="min-w-0 flex-1"><div className="text-sm font-black text-orange-900">1. Vidéo générale de la leçon</div><div className="truncate text-xs font-bold text-slate-600">{step.videoSourceName || step.videoUrl || 'Aucune vidéo'}</div></div>
                                                 <label className="cursor-pointer rounded-xl bg-orange-500 px-4 py-2 text-xs font-black text-white">Importer une vidéo<input type="file" accept="video/*" className="hidden" onChange={handleLessonVideoUpload} /></label>
+                                                {(step.videoUrl || step.videoSourceName) && (
+                                                    <button type="button" onClick={() => updateStep(activeStep, { videoUrl: '', videoSourceName: '', videoSourceType: '' })} title="Retirer cette vidéo" aria-label="Retirer cette vidéo" className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-sm font-black text-rose-600 hover:bg-rose-50">✕</button>
+                                                )}
                                             </div>
                                         </div>
                                         <div
@@ -9113,9 +9122,11 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                     <button
                                                         type="button"
                                                         onClick={() => updateStep(activeStep, { lessonSongMedia: null })}
-                                                        className="rounded-xl border border-rose-200 bg-white px-2.5 py-2 text-xs font-black text-rose-600 hover:bg-rose-50"
+                                                        title="Retirer cette chanson"
+                                                        aria-label="Retirer cette chanson"
+                                                        className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-sm font-black text-rose-600 hover:bg-rose-50"
                                                     >
-                                                        Retirer
+                                                        ✕
                                                     </button>
                                                 )}
                                             </div>
@@ -9374,9 +9385,11 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                     <button
                                                         type="button"
                                                         onClick={() => updateStep(activeStep, { lessonReadingMedia: null })}
-                                                        className="rounded-xl border border-rose-200 bg-white px-2.5 py-2 text-xs font-black text-rose-600 hover:bg-rose-50"
+                                                        title="Retirer cette lecture"
+                                                        aria-label="Retirer cette lecture"
+                                                        className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-sm font-black text-rose-600 hover:bg-rose-50"
                                                     >
-                                                        Retirer
+                                                        ✕
                                                     </button>
                                                 )}
                                             </div>
