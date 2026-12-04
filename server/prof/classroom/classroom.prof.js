@@ -1865,9 +1865,7 @@ router.post('/:classId/adjust-all-scores', async (req, res) => {
 router.post('/:classId/pepito/move', async (req, res) => {
     try {
         const { classId } = req.params;
-        const teacherId = String(req.body?.teacherId || '').trim();
         const direction = Number(req.body?.direction) < 0 ? -1 : 1;
-        if (!teacherId) return res.status(400).json({ error: 'Professeur requis' });
         const cls = await Classroom.findById(classId);
         if (!cls) return res.status(404).json({ error: 'Classe introuvable' });
         const nextPosition = Math.max(-4, Math.min(4, Number(cls.pepitoPosition || 0) + direction));
