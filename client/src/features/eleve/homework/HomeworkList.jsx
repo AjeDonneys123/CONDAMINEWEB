@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import HomeworkWorkspace from './HomeworkWorkspace';
 import RedactionWorkspace from './RedactionWorkspace';
 import DashboardFolder from '../components/DashboardFolder';
+import { fetchActivityJson } from '../utils/activityCache';
 
 export default function HomeworkList({
   user,
@@ -32,13 +33,10 @@ export default function HomeworkList({
         if (user?.classId) queryParams.set('classId', user.classId);
         const qs = queryParams.toString() ? `?${queryParams.toString()}` : '';
 
-        const [hwRes, subRes] = await Promise.all([
-          fetch(`/api/eleve/homework/list/${myId}${qs}`),
-          user?.isVisitorPreview ? Promise.resolve({ ok: true, json: async () => [] }) : fetch(`/api/eleve/homework/submissions/${myId}`)
+        const [data, subs] = await Promise.all([
+          fetchActivityJson(`/api/eleve/homework/list/${myId}${qs}`),
+          user?.isVisitorPreview ? Promise.resolve([]) : fetchActivityJson(`/api/eleve/homework/submissions/${myId}`)
         ]);
-        if (!hwRes.ok) throw new Error("404");
-        const data = await hwRes.json();
-        const subs = subRes.ok ? await subRes.json() : [];
         const subByHomeworkId = new Map((subs || []).map(s => [String(s.homeworkId), s]));
 
         const allowedKinds = Array.isArray(assessmentKinds)

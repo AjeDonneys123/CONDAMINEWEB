@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useState, useEffect } from 'react';
 import EleveHeader from './components/EleveHeader';
 import StatusOverview from './status/StatusOverview';
 import { STUDENT_STARS_EVENT } from './utils/studentStars';
+import { prefetchStudentActivities } from './utils/activityCache';
 import BugReportWidget from '../shared/BugReportWidget';
 import './ElevePage.css';
 
@@ -75,6 +76,14 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
   const [showPunishmentSplash, setShowPunishmentSplash] = useState(false);
   const [openPunishmentDirect, setOpenPunishmentDirect] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+      const id = freshUser?._id || freshUser?.id;
+      if (!id || !freshUser?.currentClass) return;
+      prefetchStudentActivities(freshUser);
+      void import('./learning/LearningList');
+      void import('./homework/HomeworkList');
+  }, [freshUser?._id, freshUser?.id, freshUser?.currentClass, freshUser?.classId, freshUser?.isVisitorPreview]);
 
   useEffect(() => {
       if (user?.isVisitorPreview === true) {

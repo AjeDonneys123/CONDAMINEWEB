@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import DashboardFolder from '../components/DashboardFolder';
 import LearningWorkspace from './LearningWorkspace';
 import './LearningList.css';
+import { fetchActivityJson, readActivityCache } from '../utils/activityCache';
 
 const GamesGrid = lazy(() => import('../games/GamesGrid'));
 const LESSON_ALLOWED_GAMES = ['condagame', 'starship', 'forest', 'zombie'];
@@ -267,11 +268,13 @@ const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = [])
 };
 
 export default function LearningList({ user, openItemId = '', onOpenHandled }) {
-    const [modules, setModules] = useState([]);
+    const learningUrl = `/api/eleve/learning/list/${String(user._id || user.id)}${user?.isVisitorPreview ? `?forGames=1&level=${encodeURIComponent(user.currentClass || '')}` : ''}`;
+    const cachedModules = readActivityCache(learningUrl);
+    const [modules, setModules] = useState(() => Array.isArray(cachedModules) ? cachedModules : []);
     const [selected, setSelected] = useState(null);
     const [selectedGamesLesson, setSelectedGamesLesson] = useState(null);
     const [lastOpenedLessonId, setLastOpenedLessonId] = useState('');
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(() => !Array.isArray(cachedModules));
     const [displayPcts, setDisplayPcts] = useState({});
     const [litStars, setLitStars] = useState({});
     const [justUnlocked, setJustUnlocked] = useState({});
@@ -282,10 +285,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const loadData = async () => {
         setLoading(true);
         try {
-            const id = String(user._id || user.id);
-            const visitorQuery = user?.isVisitorPreview ? `?forGames=1&level=${encodeURIComponent(user.currentClass || '')}` : '';
-            const res = await fetch(`/api/eleve/learning/list/${id}${visitorQuery}`);
-            const rows = res.ok ? await res.json() : [];
+            const rows = await fetchActivityJson(learningUrl, { force: modules.length > 0 });
             const localMap = readLocalMasteryMap(user);
             setModules((rows || []).map((m) => {
                 const localMp = localMap[String(m._id)];
@@ -307,7 +307,7 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
         setLoading(false);
     };
 
-    useEffect(() => { loadData(); }, [user]);
+    useEffect(() => { loadData(); }, [learningUrl]);
 
     useEffect(() => {
         const targetId = String(openItemId || '').trim();

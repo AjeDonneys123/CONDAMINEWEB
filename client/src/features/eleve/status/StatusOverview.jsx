@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import './StatusOverview.css';
+import { fetchActivityJson, readActivityCache } from '../utils/activityCache';
 
 export default function StatusOverview({ user, onOpenActivity }) {
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState({ disciplines: [] });
-  const hasLoadedOnceRef = useRef(false);
+  const initialParams = new URLSearchParams();
+  if (user?.isVisitorPreview === true) { initialParams.set('visitor', '1'); initialParams.set('level', String(user?.currentClass || '')); }
+  const statusUrl = `/api/eleve/classroom/status-summary/${user?._id || user?.id}${initialParams.toString() ? `?${initialParams.toString()}` : ''}`;
+  const cachedStatus = readActivityCache(statusUrl);
+  const [loading, setLoading] = useState(() => cachedStatus === null);
+  const [data, setData] = useState(() => cachedStatus || { disciplines: [] });
+  const hasLoadedOnceRef = useRef(cachedStatus !== null);
   const userId = user?._id || user?.id;
   const groupByChapter = (items = [], chapters = []) => {
     const sourceItems = Array.isArray(items) ? items : [];
@@ -45,9 +50,7 @@ export default function StatusOverview({ user, onOpenActivity }) {
           params.set('level', String(user?.currentClass || ''));
         }
         const suffix = params.toString() ? `?${params.toString()}` : '';
-        const res = await fetch(`/api/eleve/classroom/status-summary/${userId}${suffix}`, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`Statut indisponible (${res.status})`);
-        const json = await res.json();
+        const json = await fetchActivityJson(`/api/eleve/classroom/status-summary/${userId}${suffix}`, { force: hasLoadedOnceRef.current });
         setData(json || { disciplines: [] });
         hasLoadedOnceRef.current = true;
       } catch (e) {
