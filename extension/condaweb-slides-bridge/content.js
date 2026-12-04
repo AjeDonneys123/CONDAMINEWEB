@@ -1164,40 +1164,6 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
             heading.className = 'conda-pepito-heading';
             heading.textContent = 'PÉPITO';
             widget.appendChild(heading);
-            const controls = document.createElement('div');
-            controls.className = 'conda-pepito-controls';
-            const moveButton = (direction, label) => {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.textContent = label;
-                button.title = direction < 0 ? 'Faire reculer Pépito' : 'Faire avancer Pépito';
-                button.onclick = async (event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (!activeClassId || button.disabled) return;
-                    controls.querySelectorAll('button').forEach((item) => { item.disabled = true; });
-                    try {
-                        const result = await callCondaApi(`/api/classroom/${encodeURIComponent(activeClassId)}/pepito/move`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ direction })
-                        });
-                        currentClassroomState = {
-                            ...(currentClassroomState || {}),
-                            pepitoPosition: Number(result?.position) || 0,
-                            pepitoDisplayPosition: result?.reachedReward ? direction * 4 : (Number(result?.position) || 0)
-                        };
-                        renderAllOverlays();
-                    } catch (error) {
-                        console.error('[CondaWeb Bridge Pépito] déplacement impossible', error);
-                    } finally {
-                        controls.querySelectorAll('button').forEach((item) => { item.disabled = false; });
-                    }
-                };
-                return button;
-            };
-            controls.append(moveButton(-1, '← RECULER'), moveButton(1, 'AVANCER →'));
-            widget.appendChild(controls);
             const lane = document.createElement('div');
             lane.className = 'conda-pepito-lane';
             lane.setAttribute('role', 'img');
@@ -1244,7 +1210,8 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
                 renderAllOverlays();
             }, 1600);
         }
-        widget.classList.remove('track-hidden');
+        const trackVisible = rewardVisible || widget.dataset.trackVisible === 'true';
+        widget.classList.toggle('track-hidden', !trackVisible);
         widget.dataset.rewardVisible = rewardVisible ? 'true' : 'false';
         const cells = [...widget.querySelectorAll('.conda-pepito-cell')];
         cells.forEach((cell) => cell.classList.toggle('occupied', Number(cell.dataset.position) === position));
