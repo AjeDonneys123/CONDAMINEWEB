@@ -373,7 +373,11 @@ export default function ProfStudioFolder({ items, chapters, studentsRef, classFi
         const base = getActivityApiBase(item.actType);
         if (!base) return;
         setTodoOverrides((previous) => ({ ...previous, [String(item._id)]: nextValue }));
-        const payload = { ...item, todoClassrooms };
+        const payload = {
+            ...item,
+            todoClassrooms,
+            ...(item.actType === 'learning' && nextValue ? { active: true, isEnabled: true } : {})
+        };
         delete payload.actType;
         delete payload.typeLabel;
         const response = await fetch(base, {
