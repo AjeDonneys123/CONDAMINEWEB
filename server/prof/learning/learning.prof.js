@@ -2286,6 +2286,24 @@ router.get('/songs', async (req, res) => {
     }
 });
 
+router.delete('/:id', async (req, res) => {
+    try {
+        const moduleId = String(req.params.id || '').trim();
+        if (!mongoose.Types.ObjectId.isValid(moduleId)) return res.status(400).json({ error: 'Identifiant d’apprentissage invalide.' });
+        const deleted = await LearningModule.findByIdAndDelete(moduleId);
+        if (!deleted) return res.status(404).json({ error: 'Apprentissage introuvable.' });
+        await Promise.all([
+            CollaborativeSheet.deleteMany({ moduleId }),
+            VideoSegment.deleteMany({ moduleId }),
+            VideoSource.deleteMany({ moduleId }),
+            GptInboxMessage.deleteMany({ moduleId })
+        ]);
+        res.json({ ok: true, deletedId: moduleId });
+    } catch (e) {
+        res.status(500).json({ error: e.message || 'Suppression impossible.' });
+    }
+});
+
 router.get('/:id', async (req, res) => {
     try {
         const row = await LearningModule.findById(req.params.id).lean();
@@ -2336,9 +2354,14 @@ router.post('/', async (req, res) => {
             data.referenceNumber = Math.max(0, Number(latest?.referenceNumber || 0)) + 1;
         }
 
+        const existingForChapter = !data._id && data.teacherId && data.chapterId
+            ? await LearningModule.findOne({ teacherId: data.teacherId, chapterId: data.chapterId }).select('_id')
+            : null;
         const saved = data._id
             ? await LearningModule.findByIdAndUpdate(data._id, data, { new: true })
-            : await LearningModule.create(data);
+            : existingForChapter
+                ? await LearningModule.findByIdAndUpdate(existingForChapter._id, data, { new: true })
+                : await LearningModule.create(data);
         const presentationSync = await syncLearningMediaToCourse(saved);
         res.json({ ...saved.toObject(), presentationSync });
     } catch (e) {

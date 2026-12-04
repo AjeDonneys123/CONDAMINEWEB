@@ -149,7 +149,10 @@ export default function ActivityStudio({ globalClass, globalClassId, globalLevel
 
         const res = await fetch(url, { method: 'DELETE' });
         if (res.ok) loadData();
-        else alert("Erreur suppression");
+        else {
+            const payload = await res.json().catch(() => ({}));
+            alert(payload?.error || "Erreur suppression");
+        }
     };
 
     if (editingItem) {
