@@ -1770,6 +1770,11 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                             ) : (
                                 <span className={`drawer-name ${getMyStats(selectedStudent).workIncomplete ? 'work-incomplete' : ''}`}>{getDisplayName(selectedStudent)} {selectedStudent.lastName}</span>
                             )}
+                            <span className="drawer-mobile-oral-score" title="Note orale actuelle">
+                                <small>ORAL</small>
+                                <strong>{formatScore(getStudentEffectiveScore(selectedStudent))}</strong>
+                                <em>/20</em>
+                            </span>
                             <div className="drawer-header-actions">
                                 <button className="act-btn btn-pen" onClick={() => setIsEditingNickname(true)} title="Modifier surnom">✏️</button>
                                 <button className="drawer-close" onClick={() => setSelectedStudent(null)}>✕</button>
