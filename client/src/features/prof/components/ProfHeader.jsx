@@ -150,11 +150,11 @@ export default function ProfHeader({ user, onLogout, activeTerm = 1, onTermChang
           </div>
           <div className="flex gap-3">
             <a
-              href="/SB-1.0.85.zip"
-              download="SB-1.0.85.zip"
+              href="/SB1.zip"
+              download="SB1.zip"
               title="Télécharger CondaWeb Bridge pour Google Slides et Pronote (notes et appréciations)"
               className="bg-indigo-600 text-white px-4 py-2 rounded-2xl font-black text-[10px] uppercase shadow-lg hover:scale-105 transition-transform"
-            >🧩 EXTENSION 1.0.85</a>
+            >🧩 EXTENSION SB1</a>
             <button
               type="button"
               onClick={() => setShowDidakbotModal(true)}
@@ -195,11 +195,11 @@ export default function ProfHeader({ user, onLogout, activeTerm = 1, onTermChang
             {/* DROITE : ACTIONS COMPACTES */}
             <div className="flex items-center gap-2 shrink-0">
                 <a
-                  href="/SB-1.0.85.zip"
-                  download="SB-1.0.85.zip"
+                  href="/SB1.zip"
+                  download="SB1.zip"
                   title="Télécharger CondaWeb Bridge pour Google Slides et Pronote (notes et appréciations)"
                   className="bg-indigo-600 text-white px-2 py-1 rounded-lg font-black text-[8px] uppercase"
-                >🧩 EXT 1.0.85</a>
+                >🧩 EXT SB1</a>
                 <button
                   type="button"
                   onClick={() => setShowDidakbotModal(true)}
