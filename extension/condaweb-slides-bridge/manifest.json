@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "SB1",
-  "version": "1.0.0",
+  "name": "SB2",
+  "version": "2.0.0",
   "description": "Connecte CondaWeb à Google Slides et Pronote : alertes, notes et appréciations.",
   "permissions": [
     "storage",

@@ -1069,7 +1069,7 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         renderGoogleControlTools(root);
         renderPepitoWidget(root);
         renderTimerWidget(root);
-        renderSunoSongWindow(root);
+        root.querySelector('.conda-slide-suno-modal')?.remove();
     }
 
     // Pépito est désormais toujours actif dès qu'une classe compatible est connectée.
@@ -1282,8 +1282,8 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         }
         dock.classList.toggle('is-hidden', !controlDockVisible);
 
-        visibilityButton.textContent = controlDockVisible ? '◀ CACHER' : '▶ AFFICHER LA BARRE';
-        visibilityButton.title = controlDockVisible ? 'Masquer les boutons CondaWeb' : 'Afficher les boutons CondaWeb';
+        visibilityButton.textContent = controlDockVisible ? '◀ CACHER · SB2' : '▶ SB2 · AFFICHER';
+        visibilityButton.title = controlDockVisible ? 'Masquer les boutons CondaWeb — SB2' : 'Afficher les boutons CondaWeb — SB2';
         visibilityButton.setAttribute('aria-expanded', controlDockVisible ? 'true' : 'false');
         visibilityButton.onclick = (event) => {
             event.preventDefault();
@@ -1292,8 +1292,8 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
             try { localStorage.setItem('condaControlDockVisible', String(controlDockVisible)); } catch (_) {}
             dock.classList.toggle('is-hidden', !controlDockVisible);
             bottomBar.classList.toggle('is-collapsed', !controlDockVisible);
-            visibilityButton.textContent = controlDockVisible ? '◀ CACHER' : '▶ AFFICHER LA BARRE';
-            visibilityButton.title = controlDockVisible ? 'Masquer les boutons CondaWeb' : 'Afficher les boutons CondaWeb';
+            visibilityButton.textContent = controlDockVisible ? '◀ CACHER · SB2' : '▶ SB2 · AFFICHER';
+            visibilityButton.title = controlDockVisible ? 'Masquer les boutons CondaWeb — SB2' : 'Afficher les boutons CondaWeb — SB2';
             visibilityButton.setAttribute('aria-expanded', controlDockVisible ? 'true' : 'false');
             fitControlDockToViewport(bottomBar);
         };
@@ -1364,22 +1364,9 @@ async function autoConnectPresentation({ replaceClass = false, force = false } =
         // Pépito est toujours actif : on retire l'ancien bouton toggle s'il existe encore dans le DOM.
         dock.querySelector('.conda-slide-pepito-toggle')?.remove();
 
-        let songsButton = dock.querySelector('.conda-slide-songs-toggle');
-        if (!songsButton) {
-            songsButton = document.createElement('button');
-            songsButton.type = 'button';
-            songsButton.className = 'conda-slide-songs-toggle';
-            songsButton.onpointerdown = (event) => event.stopPropagation();
-            dock.appendChild(songsButton);
-        }
-        songsButton.textContent = activeSunoSong ? '🎵 CHANSONS ●' : '🎵 CHANSONS';
-        songsButton.title = 'Ouvrir les chansons Suno enregistrées dans les superfiches';
-        songsButton.classList.toggle('active', Boolean(songsMenuOpen || activeSunoSong));
-        songsButton.onclick = (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            void toggleSongsMenu();
-        };
+        dock.querySelector('.conda-slide-songs-toggle')?.remove();
+        root.querySelector('.conda-slide-songs-menu')?.remove();
+        songsMenuOpen = false;
 
         let timerButton = dock.querySelector('.conda-slide-timer-toggle');
         if (!timerButton) {
