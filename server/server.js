@@ -339,6 +339,7 @@ safeLoad('/api/controls', './prof/controls/controls.prof');
 safeLoad('/api/exposes', './prof/exposes/exposes.prof');
 safeLoad('/api/courses', './prof/courses/courses.prof');
 safeLoad('/api/prof/training', './prof/training/training.prof.routes');
+safeLoad('/api/prof/ai', './prof/ai/ai.prof');
 safeLoad('/api/classroom', './prof/classroom/classroom.routes');
 safeLoad('/api/lectures', './prof/lectures/lectures.prof');
 safeLoad('/api/fiches', './prof/fiches/fiches.prof');

@@ -19,11 +19,12 @@ const ScansStudio = lazy(() => import('./scans/ScansStudio'));
 const CoursesManager = lazy(() => import('./courses/CoursesManager'));
 const TrainingManager = lazy(() => import('./training/TrainingManager'));
 const ClassBotsStudio = lazy(() => import('./bots/ClassBotsStudio'));
+const ProfAiChat = lazy(() => import('./ai/ProfAiChat'));
 
 export default function ProfPage({ user, onLogout }) {
   const getInitialUser = () => ({ ...user, isDeveloper: user.isDeveloper === true });
   const isPhone = /Android|iPhone|iPod|Mobile/i.test(navigator.userAgent || '') || window.innerWidth < 769;
-  const allowedTabs = ['activities', 'exposes', 'classroom', 'scans', 'corriger', 'bots', 'studio', 'students', 'admin', 'training'];
+  const allowedTabs = ['activities', 'exposes', 'classroom', 'scans', 'corriger', 'bots', 'ai', 'studio', 'students', 'admin', 'training'];
   const urlParams = new URLSearchParams(window.location.search);
   const requestedTab = String(urlParams.get('profTab') || '').trim();
   const requestedClassId = String(urlParams.get('classId') || '').trim();
@@ -299,6 +300,7 @@ export default function ProfPage({ user, onLogout }) {
                 {tab === 'students' && <StudentsManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} />}
                 {tab === 'training' && <TrainingManager globalClassId={selectedClassId} globalClass={currentClassName} user={liveUser} />}
                 {tab === 'bots' && !isPhone && <ClassBotsStudio classId={selectedClassId} className={currentClassName} />}
+                {tab === 'ai' && <ProfAiChat user={liveUser} className={currentClassName} />}
                 {tab === 'admin' && liveUser.isDeveloper && <AdminDashboard user={liveUser} globalClass={currentClassName} onRefresh={loadProfileAndClasses} />}
              </Suspense>
           )}

@@ -16,7 +16,7 @@ const resolveGeminiApiKey = () => {
 };
 
 const resolveGeminiModel = () => String(process.env.GEMINI_MODEL || 'gemini-flash-latest').trim();
-const resolveAlbertApiKey = () => String(process.env.ALBERT_API_KEY || process.env.ALBERT_TOKEN || '').trim();
+const resolveAlbertApiKey = () => String(process.env.ALBERT_API_KEY || process.env.ALBERT_API_Key || process.env.ALBERT_TOKEN || '').trim();
 const resolveAlbertBaseUrl = () => String(process.env.ALBERT_API_BASE_URL || 'https://albert.api.etalab.gouv.fr').trim().replace(/\/$/, '');
 const resolveGroqApiKey = () => String(process.env.GROQ_API_KEY || '').trim();
 const resolveGroqModel = () => String(process.env.GROQ_MODEL || 'qwen/qwen3.8-27b').trim();

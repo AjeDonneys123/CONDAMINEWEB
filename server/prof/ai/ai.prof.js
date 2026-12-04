@@ -1,0 +1,61 @@
+const express = require('express');
+const mongoose = require('mongoose');
+const AIEngine = require('../../core/ai.engine');
+
+const router = express.Router();
+
+const cleanHistory = (history) => (Array.isArray(history) ? history : [])
+    .slice(-12)
+    .map((item) => ({
+        role: item?.role === 'assistant' ? 'assistant' : 'user',
+        content: String(item?.content || '').trim().slice(0, 4000)
+    }))
+    .filter((item) => item.content);
+
+router.get('/status', async (_req, res) => {
+    const enabled = Boolean(String(process.env.ALBERT_API_KEY || process.env.ALBERT_API_Key || process.env.ALBERT_TOKEN || '').trim());
+    res.json({
+        ok: enabled,
+        provider: 'albert',
+        label: 'Albert API',
+        model: String(process.env.ALBERT_MODEL || 'Sélection automatique').trim(),
+        configured: enabled
+    });
+});
+
+router.post('/chat', async (req, res) => {
+    try {
+        const teacherId = String(req.body?.teacherId || '').trim();
+        const message = String(req.body?.message || '').trim().slice(0, 8000);
+        if (!message) return res.status(400).json({ error: 'Message vide.' });
+        if (teacherId && mongoose.Types.ObjectId.isValid(teacherId)) {
+            const Teacher = mongoose.model('Teacher');
+            const Admin = mongoose.model('Admin');
+            const user = await Teacher.findById(teacherId).select('_id').lean() || await Admin.findById(teacherId).select('_id').lean();
+            if (!user) return res.status(403).json({ error: 'Professeur introuvable.' });
+        }
+        const history = cleanHistory(req.body?.history);
+        const className = String(req.body?.className || '').trim().slice(0, 100);
+        const conversation = history.map((item) => `${item.role === 'assistant' ? 'ALBERT' : 'PROFESSEUR'} : ${item.content}`).join('\n\n');
+        const prompt = `${conversation ? `${conversation}\n\n` : ''}PROFESSEUR : ${message}\n\nALBERT :`;
+        const system = [
+            'Tu es Albert, assistant pédagogique du professeur dans CondaWeb.',
+            'Réponds en français, de façon précise, directement exploitable en classe et sans inventer de faits.',
+            className ? `La classe actuellement sélectionnée est ${className}.` : '',
+            'Si une information manque, demande-la clairement.'
+        ].filter(Boolean).join('\n');
+        const answer = String(await AIEngine.askAlbert(prompt, system, {
+            temperature: 0.25,
+            maxOutputTokens: 1400
+        }) || '').trim();
+        if (!answer || answer === '[]' || answer === 'ERROR_KEY') {
+            return res.status(503).json({ error: 'Albert API est indisponible ou la clé est invalide.' });
+        }
+        return res.json({ ok: true, answer, provider: 'albert' });
+    } catch (error) {
+        console.error('Prof Albert chat error:', error.message);
+        return res.status(500).json({ error: 'Impossible de joindre Albert API.' });
+    }
+});
+
+module.exports = router;
