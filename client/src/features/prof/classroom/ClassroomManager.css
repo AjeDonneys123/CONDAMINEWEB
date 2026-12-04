@@ -73,6 +73,11 @@
 .pepito-phone-control button:disabled { opacity: .55; cursor: wait; }
 .pepito-phone-control span { min-width: 78px; text-align: center; white-space: nowrap; }
 .pepito-phone-marker { display: none; }
+.pepito-global-control {
+    display: flex;
+    justify-content: center;
+    margin: -10px 0 10px;
+}
 @media (max-width: 900px) {
     .plan-finder-count-wrap { flex-wrap: nowrap; min-width: 0; }
     .pepito-phone-control {
