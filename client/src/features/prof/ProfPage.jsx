@@ -106,6 +106,19 @@ export default function ProfPage({ user, onLogout }) {
     }, window.location.origin);
   };
 
+  useEffect(() => {
+    const selectedClass = classes.find((item) => String(item._id) === String(selectedClassId));
+    if (!selectedClass) return;
+    window.postMessage({
+      type: 'CONDAWEB_CLASS_SELECTED',
+      detail: {
+        classId: String(selectedClass._id),
+        className: selectedClass.name || '',
+        teacherId: String(liveUser?._id || liveUser?.id || '')
+      }
+    }, window.location.origin);
+  }, [selectedClassId, classes, liveUser?._id, liveUser?.id]);
+
   const loadProfileAndClasses = async () => {
     setLoading(true);
     setFetchError(null);
