@@ -6,7 +6,7 @@ window.DON_ROBERT_CONFIG = {
     mapUrl: "",
     dressCode: "Formal"
   },
-  tributeText: "Esta noche nos reunimos para brindar por Don Robert: por su alegría, su música y todos los momentos que dejó en quienes tuvieron la fortuna de conocerlo.",
+  tributeText: "Esta noche nos reunimos para brindar por Robert: por su alegría, su música y todos los momentos que ha compartido con quienes tienen la fortuna de conocerlo.",
   mainPhotoUrl: "",
   playlist: [],
   appsScriptUrl: ""

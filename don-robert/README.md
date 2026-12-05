@@ -1,4 +1,4 @@
-# Invitación de Don Robert
+# Invitación de Robert
 
 Invitación estática preparada para GitHub Pages, con un backend privado en Google Drive mediante Google Apps Script.
 
@@ -21,7 +21,7 @@ La foto principal puede ser una URL pública (`mainPhotoUrl`) o un archivo añad
 3. Selecciona **Implementar → Nueva implementación → Aplicación web**.
 4. Ejecuta la aplicación como el propietario y permite acceso a **Cualquier persona**.
 5. Autoriza Drive y Google Sheets, copia la URL terminada en `/exec` y pégala en `config.js` como `appsScriptUrl`.
-6. Envía una prueba. Drive creará la carpeta `Cumpleaños Don Robert`, una subcarpeta para fotos y una hoja para mensajes y canciones.
+6. Envía una prueba. Drive creará la carpeta `Cumpleaños Robert`, una subcarpeta para fotos y una hoja para mensajes y canciones.
 
 No publiques credenciales ni claves de Google en el repositorio. La URL del Web App se puede rotar creando una nueva implementación.
 

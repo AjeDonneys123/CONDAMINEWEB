@@ -67,7 +67,7 @@ document.querySelectorAll(".tab").forEach((tab) => {
     });
     fileInput.required = selected === "foto";
     document.querySelector('[name="musicUrl"]').required = selected === "musica";
-    document.querySelector("#message-label").textContent = selected === "mensaje" ? "Tu mensaje para Don Robert" : "Cuéntanos sobre este recuerdo";
+    document.querySelector("#message-label").textContent = selected === "mensaje" ? "Tu mensaje para Robert" : "Cuéntanos sobre este recuerdo";
   });
 });
 
@@ -128,7 +128,7 @@ form.addEventListener("submit", async (event) => {
     if (!result.ok) throw new Error(result.error || "No se pudo guardar el recuerdo");
 
     form.reset();
-    status.textContent = "Gracias. Tu recuerdo ya forma parte del homenaje a Don Robert.";
+    status.textContent = "Gracias. Tu recuerdo ya forma parte del homenaje a Robert.";
     status.classList.add("success");
   } catch (error) {
     status.textContent = "No pudimos guardar el recuerdo. Inténtalo nuevamente en unos minutos.";

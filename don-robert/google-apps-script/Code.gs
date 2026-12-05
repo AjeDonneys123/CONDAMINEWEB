@@ -1,7 +1,7 @@
-const ROOT_FOLDER_NAME = 'Cumpleaños Don Robert';
+const ROOT_FOLDER_NAME = 'Cumpleaños Robert';
 
 function doGet() {
-  return jsonResponse({ ok: true, service: 'Don Robert tribute album' });
+  return jsonResponse({ ok: true, service: 'Robert tribute album' });
 }
 
 function doPost(event) {
