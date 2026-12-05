@@ -30,7 +30,13 @@ const pickAlbertModel = (models = []) => {
     const ids = (Array.isArray(models) ? models : [])
         .map((model) => String(model?.id || model?.name || '').trim())
         .filter(Boolean);
-    return ids.find((id) => /chat|instruct|llama|mistral|qwen|gemma/i.test(id)) || ids[0] || '';
+    const preferredPatterns = [
+        /gpt-oss-120b/i,
+        /gemma-4-31b-it/i,
+        /deepseek-v4-flash/i,
+        /chat|instruct|llama|mistral|qwen|gemma/i
+    ];
+    return preferredPatterns.map((pattern) => ids.find((id) => pattern.test(id))).find(Boolean) || ids[0] || '';
 };
 
 const resolveAlbertModel = async (apiKey, baseUrl) => {
