@@ -54,7 +54,26 @@ section { padding: 7rem 7vw; }
 .detail-label { margin-bottom: .75rem; color: var(--red); font-size: .72rem; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; }
 .event-detail strong { font-family: "Cormorant Garamond", serif; font-size: 1.5rem; }
 .text-link { margin-top: .4rem; color: var(--gold-light); font-size: .78rem; }
-.story-section { display: grid; grid-template-columns: minmax(280px, .8fr) 1fr; gap: clamp(3rem, 8vw, 8rem); align-items: center; max-width: 1280px; margin: auto; }
+.memory-section { overflow: hidden; background: radial-gradient(circle at 50% 0, #241408, #090604 55%); }
+.memory-deck { max-width: 1260px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 1.6rem; align-items: start; }
+.memory-card { position: relative; height: 390px; overflow: hidden; padding: .65rem; border: 1px solid #d0aa66; border-radius: .75rem; color: #13100c; background: #f4ead7; box-shadow: 0 14px 35px rgba(0,0,0,.38); cursor: pointer; transform: rotate(var(--tilt, -1deg)); transition: transform .3s ease, box-shadow .3s ease; }
+.memory-card:nth-child(2n) { --tilt: 1.1deg; }
+.memory-card:nth-child(3n) { --tilt: -.5deg; }
+.memory-card:hover, .memory-card:focus-visible, .memory-card.active { z-index: 2; outline: none; transform: translateY(-10px) rotate(0); box-shadow: 0 20px 48px rgba(0,0,0,.48), 0 0 25px rgba(217,154,53,.2); }
+.memory-card img { width: 100%; height: 100%; display: block; border-radius: .45rem; object-fit: cover; filter: sepia(.12) contrast(1.04); }
+.card-corner { position: absolute; z-index: 2; width: 2rem; text-align: center; font: 700 1.35rem/.85 "Cormorant Garamond", serif; }
+.card-corner small { display: block; margin-top: .2rem; font-size: 1rem; }
+.card-corner-top { top: .9rem; left: .9rem; padding: .3rem; border-radius: .25rem; background: rgba(250,244,231,.88); }
+.card-corner-bottom { right: .9rem; bottom: .9rem; transform: rotate(180deg); }
+.red-suit .card-corner { color: #a51f25; }
+.memory-caption { position: absolute; inset: auto .65rem .65rem; padding: 1.3rem 1rem 1rem; border-radius: 0 0 .45rem .45rem; color: white; text-align: center; background: linear-gradient(transparent, rgba(4,3,2,.96) 32%); transform: translateY(calc(100% - 5.4rem)); transition: transform .3s ease; }
+.memory-card.active .memory-caption, .memory-card:hover .memory-caption, .memory-card:focus-visible .memory-caption { transform: translateY(0); }
+.memory-caption span, .memory-caption strong, .memory-caption small { display: block; }
+.memory-caption span { color: #e0bd78; font-size: .68rem; letter-spacing: .12em; text-transform: uppercase; }
+.memory-caption strong { margin-top: .3rem; font: 600 1.25rem "Cormorant Garamond", serif; }
+.memory-caption small { color: rgba(255,255,255,.68); }
+.memory-caption a { display: inline-block; margin-top: .75rem; color: #f0c878; font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+.deck-hint { margin: 2rem 0 0; color: #9f865b; text-align: center; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; }
 .portrait-frame { aspect-ratio: 4/5; padding: 1rem; border: 1px solid var(--gold); background: var(--paper); box-shadow: 0 0 45px rgba(217,154,53,.22); }
 .portrait-frame img { width: 100%; height: 100%; object-fit: cover; }
 .portrait-placeholder { width: 100%; height: 100%; display: grid; place-content: center; text-align: center; color: var(--gold-light); background: radial-gradient(circle, #39200c, var(--green-deep)); }
@@ -99,7 +118,8 @@ footer small { color: rgba(255,255,255,.5); letter-spacing: .13em; text-transfor
   .event-card { grid-template-columns: 1fr 1fr; }
   .event-detail:nth-child(3) { border-left: 0; }
   .event-detail:nth-child(n+3) { border-top: 1px solid #e3d8c1; }
-  .story-section { grid-template-columns: 1fr; }
+  .memory-deck { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding: .8rem 10vw 2rem; margin-inline: -7vw; gap: 1rem; }
+  .memory-card { min-width: min(76vw, 300px); scroll-snap-align: center; }
   .portrait-frame { max-width: 480px; width: 100%; margin: auto; }
 }
 @media (max-width: 520px) {

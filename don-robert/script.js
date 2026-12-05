@@ -38,6 +38,35 @@ function renderContent() {
         ${track.url ? `<a href="${safeUrl(track.url)}" target="_blank" rel="noreferrer">Escuchar</a>` : ""}
       </article>`).join("");
   }
+
+  const deck = document.querySelector("#memory-deck");
+  if (deck && config.memories?.length) {
+    deck.innerHTML = config.memories.map((memory, index) => `
+      <article class="memory-card ${["♥", "♦"].includes(memory.suit) ? "red-suit" : ""}" tabindex="0" data-index="${index}">
+        <span class="card-corner card-corner-top">${escapeHtml(memory.card)}<small>${memory.suit}</small></span>
+        <img src="${safeUrl(new URL(memory.photo, window.location.href).href)}" alt="${escapeHtml(memory.stage)}" loading="lazy" />
+        <div class="memory-caption">
+          <span>${escapeHtml(memory.stage)}</span>
+          <strong>${escapeHtml(memory.song)}</strong>
+          <small>${escapeHtml(memory.artist)}</small>
+          <a href="${safeUrl(memory.musicUrl)}" target="_blank" rel="noreferrer" aria-label="Escuchar ${escapeHtml(memory.song)} de ${escapeHtml(memory.artist)}">Escuchar un momento</a>
+        </div>
+        <span class="card-corner card-corner-bottom">${escapeHtml(memory.card)}<small>${memory.suit}</small></span>
+      </article>`).join("");
+
+    deck.querySelectorAll(".memory-card").forEach((card) => {
+      const reveal = () => {
+        deck.querySelectorAll(".memory-card.active").forEach((item) => item !== card && item.classList.remove("active"));
+        card.classList.toggle("active");
+      };
+      card.addEventListener("click", (event) => {
+        if (!event.target.closest("a")) reveal();
+      });
+      card.addEventListener("keydown", (event) => {
+        if (["Enter", " "].includes(event.key)) { event.preventDefault(); reveal(); }
+      });
+    });
+  }
 }
 
 function escapeHtml(value = "") {
