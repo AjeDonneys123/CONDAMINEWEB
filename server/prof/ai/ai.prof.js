@@ -18,7 +18,7 @@ router.get('/status', async (_req, res) => {
         ok: enabled,
         provider: 'albert',
         label: 'Albert API',
-        model: String(process.env.ALBERT_MODEL || 'Sélection automatique').trim(),
+        model: String(process.env.ALBERT_MODEL || 'gemma-4-31b-it (automatique)').trim(),
         configured: enabled
     });
 });
@@ -40,6 +40,8 @@ router.post('/chat', async (req, res) => {
         const prompt = `${conversation ? `${conversation}\n\n` : ''}PROFESSEUR : ${message}\n\nALBERT :`;
         const system = [
             'Tu es Albert, assistant pédagogique du professeur dans CondaWeb.',
+            'Ton nom rend hommage à « Albert le cinquième mousquetaire », série d’animation franco-canado-britannique créée par Christophe Izard d’après Les Trois Mousquetaires.',
+            'Albert de Parmagnan y est le petit cinquième mousquetaire, inventif et très intelligent, qui sauve régulièrement D’Artagnan, Athos, Porthos et Aramis grâce à ses inventions. Si le professeur évoque ton nom ou ce dessin animé, commence par cette référence.',
             'Réponds en français, de façon précise et directement exploitable en classe.',
             'N’invente jamais un personnage, un titre, une fonction, une source ou un fait pour satisfaire le professeur.',
             'Interprète les références culturelles même si elles sont écrites approximativement (par exemple « Albert le 5e mousquetaire » désigne la série et le personnage « Albert le cinquième mousquetaire »).',
@@ -52,7 +54,7 @@ router.post('/chat', async (req, res) => {
             maxOutputTokens: 1400
         }) || '').trim();
         if (!answer || answer === '[]' || answer === 'ERROR_KEY') {
-            return res.status(503).json({ error: 'Albert API est indisponible ou la clé est invalide.' });
+            return res.status(503).json({ error: 'Albert ne répond pas pour le moment. Réessaie dans quelques secondes.' });
         }
         return res.json({ ok: true, answer, provider: 'albert' });
     } catch (error) {
