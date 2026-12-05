@@ -26,7 +26,11 @@ router.get('/status', async (_req, res) => {
 router.post('/chat', async (req, res) => {
     try {
         const teacherId = String(req.body?.teacherId || '').trim();
-        const message = String(req.body?.message || '').trim().slice(0, 8000);
+        const images = (Array.isArray(req.body?.images) ? req.body.images : [])
+            .slice(0, 3)
+            .map((image) => String(image || ''))
+            .filter((image) => /^data:image\/(?:png|jpe?g|webp);base64,/i.test(image) && image.length <= 8_000_000);
+        const message = String(req.body?.message || '').trim().slice(0, 8000) || (images.length ? 'Analyse cette image.' : '');
         if (!message) return res.status(400).json({ error: 'Message vide.' });
         if (teacherId && mongoose.Types.ObjectId.isValid(teacherId)) {
             const Teacher = mongoose.model('Teacher');
@@ -51,7 +55,8 @@ router.post('/chat', async (req, res) => {
         ].filter(Boolean).join('\n');
         const answer = String(await AIEngine.askAlbert(prompt, system, {
             temperature: 0.25,
-            maxOutputTokens: 1400
+            maxOutputTokens: 1400,
+            images
         }) || '').trim();
         if (!answer || answer === '[]' || answer === 'ERROR_KEY') {
             return res.status(503).json({ error: 'Albert ne répond pas pour le moment. Réessaie dans quelques secondes.' });

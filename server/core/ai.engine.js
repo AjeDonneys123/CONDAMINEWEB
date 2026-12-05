@@ -120,7 +120,15 @@ const AIEngine = {
                 model,
                 messages: [
                     ...(String(systemInstruction || '').trim() ? [{ role: 'system', content: String(systemInstruction || '') }] : []),
-                    { role: 'user', content: userText }
+                    {
+                        role: 'user',
+                        content: Array.isArray(options?.images) && options.images.length
+                            ? [
+                                { type: 'text', text: userText },
+                                ...options.images.map((url) => ({ type: 'image_url', image_url: { url } }))
+                            ]
+                            : userText
+                    }
                 ],
                 temperature: Number(options?.temperature ?? process.env.ALBERT_API_TEMPERATURE ?? 0.2),
                 max_tokens: Number(options?.maxOutputTokens ?? options?.numPredict ?? process.env.ALBERT_API_MAX_TOKENS ?? 900)
