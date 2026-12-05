@@ -45,6 +45,16 @@ export default function ProfAiChat({ user, className = '' }) {
     setImages((current) => [...current, ...prepared].slice(0, 3));
   };
 
+  const handlePaste = (event) => {
+    const pasted = Array.from(event.clipboardData?.items || [])
+      .filter((item) => item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (!pasted.length) return;
+    event.preventDefault();
+    void addImages(pasted);
+  };
+
   const send = async () => {
     const message = input.trim();
     if ((!message && !images.length) || sending) return;
@@ -71,7 +81,7 @@ export default function ProfAiChat({ user, className = '' }) {
     }
   };
 
-  return <section className="mx-auto flex min-h-[620px] max-w-5xl flex-col overflow-hidden rounded-3xl border-2 border-cyan-100 bg-slate-50 shadow-sm">
+  return <section onPaste={handlePaste} className="mx-auto flex min-h-[620px] max-w-5xl flex-col overflow-hidden rounded-3xl border-2 border-cyan-100 bg-slate-50 shadow-sm">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b bg-white p-5">
       <div><h1 className="text-2xl font-black text-slate-900">🤖 Chat IA professeur</h1><p className="mt-1 text-sm font-bold text-slate-500">Teste Albert pour préparer un cours, une consigne ou une activité{className ? ` · ${className}` : ''}.</p></div>
       <span className={`rounded-full px-3 py-2 text-xs font-black ${status.configured ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}`}>{status.configured ? `● Albert connecté · ${status.model}` : '● Albert non configuré'}</span>
@@ -87,7 +97,7 @@ export default function ProfAiChat({ user, className = '' }) {
       <div className="flex items-end gap-3">
         <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => { void addImages(event.target.files); event.target.value = ''; }} />
         <button type="button" onClick={() => fileRef.current?.click()} disabled={sending || images.length >= 3} className="min-h-[76px] rounded-2xl border-2 border-cyan-200 bg-cyan-50 px-4 text-2xl disabled:opacity-40" title="Ajouter une image">📷</button>
-        <textarea value={input} onChange={(event) => setInput(event.target.value)} onPaste={(event) => { const pasted = Array.from(event.clipboardData?.items || []).filter((item) => item.type.startsWith('image/')).map((item) => item.getAsFile()).filter(Boolean); if (pasted.length) { event.preventDefault(); void addImages(pasted); } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); } }} rows={3} placeholder="Écris ton message ou colle une image…" className="min-h-[76px] flex-1 resize-none rounded-2xl border-2 border-slate-200 p-3 text-base font-semibold outline-none focus:border-cyan-500" />
+        <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); } }} rows={3} placeholder="Écris ton message ou colle une image…" className="min-h-[76px] flex-1 resize-none rounded-2xl border-2 border-slate-200 p-3 text-base font-semibold outline-none focus:border-cyan-500" />
         <button type="button" onClick={() => void send()} disabled={(!input.trim() && !images.length) || sending || !status.configured} className="min-h-[76px] rounded-2xl bg-cyan-700 px-6 font-black text-white disabled:cursor-not-allowed disabled:opacity-40">Envoyer ➜</button>
       </div>
       <p className="mt-2 text-xs font-bold text-slate-400">Colle une capture avec Ctrl/Cmd + V ou importe jusqu’à 3 images.</p>
