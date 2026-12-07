@@ -6,20 +6,41 @@ const VIDEO_EXTENSIONS = new Set([
     '.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.wmv', '.mpg', '.mpeg'
 ]);
 
+// Les fichiers déjà en MP4 ou WebM sont nativement lisibles par les navigateurs :
+// les ré-encoder via FFmpeg sur un petit serveur bloque l'upload (timeout 504/524 ou OOM).
+const ALREADY_WEBSAFE_VIDEO_EXTENSIONS = new Set(['.mp4', '.webm']);
+const TRANSCODE_TIMEOUT_MS = 45000;
+
 function isVideoFilename(name = '') {
     const ext = path.extname(String(name || '').toLowerCase());
     return VIDEO_EXTENSIONS.has(ext);
 }
 
-function runFfmpeg(args = []) {
+function runFfmpeg(args = [], timeoutMs = TRANSCODE_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
         const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
         let err = '';
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            try { proc.kill('SIGKILL'); } catch (_) {}
+            reject(new Error(`ffmpeg timeout after ${timeoutMs}ms`));
+        }, timeoutMs);
+
         proc.stderr.on('data', (chunk) => {
-            err += String(chunk || '');
+            if (err.length < 4000) err += String(chunk || '');
         });
-        proc.on('error', (e) => reject(e));
+        proc.on('error', (e) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(e);
+        });
         proc.on('close', (code) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
             if (code === 0) return resolve(true);
             return reject(new Error(`ffmpeg exit ${code}: ${err.slice(-500)}`));
         });
@@ -56,7 +77,8 @@ async function transcodeVideoToMp4(inputPath = '') {
 async function maybeTranscodeUpload({ localPath = '', originalName = '' }) {
     const srcPath = String(localPath || '').trim();
     const srcName = String(originalName || '').trim();
-    if (!srcPath || !srcName || !isVideoFilename(srcName)) {
+    const ext = path.extname(srcName.toLowerCase());
+    if (!srcPath || !srcName || !isVideoFilename(srcName) || ALREADY_WEBSAFE_VIDEO_EXTENSIONS.has(ext)) {
         return { uploadPath: srcPath, uploadName: srcName, transcoded: false, cleanup: [] };
     }
     try {
@@ -69,7 +91,7 @@ async function maybeTranscodeUpload({ localPath = '', originalName = '' }) {
             cleanup: [outputPath]
         };
     } catch (e) {
-        // Fallback original file if ffmpeg is unavailable or conversion fails.
+        // Fallback original file if ffmpeg is unavailable, times out, or conversion fails.
         return { uploadPath: srcPath, uploadName: srcName, transcoded: false, cleanup: [] };
     }
 }

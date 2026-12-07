@@ -35,6 +35,24 @@ console.log("------------------------------------------------");
 app.use(express.json({ limit: '70mb' }));
 app.use(express.urlencoded({ extended: true, limit: '70mb' }));
 
+// CORS pour autoriser les uploads vidéo directs depuis Vercel/localhost vers Render
+// (évite la limite ~4.5 Mo du proxy Vercel sur les fichiers MP4).
+app.use('/api', (req, res, next) => {
+    const origin = String(req.headers.origin || '').trim();
+    if (origin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+    } else {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Range');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    return next();
+});
+
 // 1. CHARGEMENT MODÈLES CRITIQUE
 try {
     console.log("📦 Chargement des Modèles...");
@@ -371,6 +389,20 @@ safeLoad('/api/eleve/dil', './eleve/dil/dil.eleve');
 safeLoad('/api/web5e', './web5e/web5e.routes');
 
 app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')));
+
+// Gestionnaire d'erreurs JSON global pour /api (évite les réponses HTML <!DOCTYPE html> sur MulterError, etc.)
+app.use('/api', (err, _req, res, _next) => {
+    if (!err) return res.status(500).json({ ok: false, error: 'Erreur serveur inconnue.' });
+    console.error('❌ [API ERROR]:', err?.code || '', err?.message || err);
+    if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ ok: false, error: 'Fichier trop volumineux (limite serveur dépassée).' });
+    }
+    const status = Number(err.status || err.statusCode) || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+        ok: false,
+        error: err.message || 'Erreur serveur lors du traitement de la requête.'
+    });
+});
 
 // 5. DEMARRAGE SERVEUR + RECONNEXION MONGOOSE
 const server = app.listen(port, host, () => console.log(`🏁 PRET SUR ${host}:${port}`));

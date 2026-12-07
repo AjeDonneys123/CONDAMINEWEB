@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../services/api';
 import StudioDistributionSidebar from '../components/StudioDistributionSidebar';
-import { resolveBackendAssetUrl, resolveDriveAssetUrl } from '../../../utils/driveUrl';
+import { postMediaUpload, resolveBackendAssetUrl, resolveDriveAssetUrl } from '../../../utils/driveUrl';
 import { getSunoEmbedUrl, isSunoEmbedMedia, parseSunoUrl } from '../../../utils/sunoUrl';
 import SheetRichTextEditor from './SheetRichTextEditor';
 import CollaborativeSuperfiche from '../../eleve/learning/CollaborativeSuperfiche';
@@ -3295,13 +3295,18 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         refreshKnownSegments(fingerprint, step.id);
     };
 
+    const isVideoFileLike = (file) => Boolean(
+        file && (
+            String(file.type || '').startsWith('video/')
+            || /\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(String(file.name || ''))
+        )
+    );
+
     const uploadLearningVideoFile = async (file) => {
-        if (!file || !String(file.type || '').startsWith('video/')) throw new Error('Choisis un fichier vidéo.');
+        if (!isVideoFileLike(file)) throw new Error('Choisis un fichier vidéo.');
         const data = new FormData();
         data.append('file', file);
-        const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
-        const result = await response.json();
-        if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+        const result = await postMediaUpload('/api/learning/media/upload', data);
         return { id: uid(), url: result.url, name: result.name || file.name, type: result.mimeType || file.type || 'video/mp4', startSec: 0, endSec: 0 };
     };
 
@@ -3321,7 +3326,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     };
 
     const handleBlockVideosUpload = async (event, targetSheetIndex = null) => {
-        const files = Array.from(event?.target?.files || event?.dataTransfer?.files || []).filter((file) => String(file.type || '').startsWith('video/'));
+        const files = Array.from(event?.target?.files || event?.dataTransfer?.files || []).filter(isVideoFileLike);
         if (!files.length || step?.type !== 'video') return;
         const blockIndexes = (formData.steps || []).map((candidate, index) => ({ candidate, index }))
             .filter(({ candidate }) => candidate?.type === 'sheet' && String(candidate.sectionId || '') === String(step.sectionId || '') && !candidate.isGeneralSheetMaster)
@@ -3370,9 +3375,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         }
         const data = new FormData();
         data.append('file', file);
-        const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
-        const result = await response.json();
-        if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+        const result = await postMediaUpload('/api/learning/media/upload', data);
         return {
             id: uid(),
             url: result.url,
@@ -5991,7 +5994,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const handleSheetMediaFile = async (event) => {
         const files = Array.from(event?.target?.files || event?.dataTransfer?.files || []);
         if (!files.length || !step || step.type !== 'sheet') return;
-        if (files.some((file) => !/^(audio|video)\//.test(String(file.type || '')))) {
+        if (files.some((file) => !/^(audio|video)\//.test(String(file.type || '')) && !/\.(mp3|wav|m4a|aac|ogg|oga|flac|mp4|webm|mov|m4v)$/i.test(String(file.name || '')))) {
             alert('Choisis un fichier audio ou vidéo.');
             if (event?.target) event.target.value = null;
             return;
@@ -6001,9 +6004,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             for (const file of files) {
                 const data = new FormData();
                 data.append('file', file);
-                const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
-                const result = await response.json();
-                if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+                const result = await postMediaUpload('/api/learning/media/upload', data);
                 const media = { id: uid(), url: result.url, name: result.name || file.name, type: result.mimeType || file.type, startSec: 0, endSec: 0 };
                 setFormData((previous) => ({
                     ...previous,
@@ -6114,14 +6115,12 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const handleGeneralVideoFile = async (event) => {
         const file = event?.target?.files?.[0] || event?.dataTransfer?.files?.[0];
         if (!file) return;
-        if (!String(file.type || '').startsWith('video/')) return alert('Choisis un fichier vidéo.');
+        if (!isVideoFileLike(file)) return alert('Choisis un fichier vidéo.');
         setUploadingSheetMedia(true);
         try {
             const data = new FormData();
             data.append('file', file);
-            const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
-            const result = await response.json();
-            if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+            const result = await postMediaUpload('/api/learning/media/upload', data);
             setSourcePickerCustomUrl(result.url);
             setSourcePickerExistingUrl('');
             setSourcePickerVideoName(result.name || file.name || 'Vidéo générale de la leçon');
@@ -6147,17 +6146,15 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const handleGeneralSheetMediaFile = async (event) => {
         const file = event?.target?.files?.[0];
         if (!file) return;
-        if (!/^(audio|video)\//.test(String(file.type || ''))) {
-            alert('Choisis un MP3 ou un fichier audio.');
+        if (!/^(audio|video)\//.test(String(file.type || '')) && !/\.(mp3|wav|m4a|aac|ogg|oga|flac|mp4|webm|mov|m4v)$/i.test(String(file.name || ''))) {
+            alert('Choisis un fichier audio ou vidéo.');
             return;
         }
         setUploadingSheetMedia(true);
         try {
             const data = new FormData();
             data.append('file', file);
-            const response = await fetch('/api/learning/media/upload', { method: 'POST', body: data });
-            const result = await response.json();
-            if (!response.ok || !result?.url) throw new Error(result?.error || 'Import impossible');
+            const result = await postMediaUpload('/api/learning/media/upload', data);
             setGeneralSheetMedia({ url: result.url, name: result.name || file.name, type: result.mimeType || file.type, startSec: 0, endSec: 0 });
         } catch (error) {
             alert(`Ajout du média impossible : ${error.message || 'erreur réseau'}`);

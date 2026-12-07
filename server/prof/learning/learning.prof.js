@@ -2600,10 +2600,10 @@ router.patch('/:id/enabled', async (req, res) => {
 });
 
 router.post('/media/upload', learningMediaUpload.single('file'), async (req, res) => {
-    if (!req.file) return res.status(400).json({ error: 'Choisis un MP3 ou un fichier audio.' });
+    if (!req.file) return res.status(400).json({ error: 'Choisis un fichier audio ou vidéo.' });
     const mimeType = String(req.file.mimetype || '');
     const displayName = String(req.file.originalname || 'Média').slice(0, 180);
-    if (!/^(audio|video)\//.test(mimeType) && !/\.(mp3|wav|m4a|aac|ogg|flac|mp4|webm)$/i.test(displayName)) {
+    if (!/^(audio|video)\//.test(mimeType) && !/\.(mp3|wav|m4a|aac|ogg|oga|flac|mp4|webm|mov|m4v)$/i.test(displayName)) {
         try { fs.unlinkSync(req.file.path); } catch (_) {}
         return res.status(400).json({ error: 'Seuls les fichiers audio et vidéo sont acceptés.' });
     }

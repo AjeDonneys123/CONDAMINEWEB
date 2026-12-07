@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './CoursesManager.css';
 import SharedVideoSequenceEditor from '../learning/SharedVideoSequenceEditor';
-import { resolveDriveAssetUrl } from '../../../utils/driveUrl';
+import { postMediaUpload, resolveDriveAssetUrl } from '../../../utils/driveUrl';
 
 const formatAudioTime = (seconds) => {
     if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -2930,9 +2930,7 @@ export default function CoursesManager({ globalClass, globalClassId = '', global
             for (const file of files) {
                 const body = new FormData();
                 body.append('file', file);
-                const response = await fetch('/api/web5e/presentation-video-upload', { method: 'POST', body });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || !data.url) throw new Error(data.error || `Import impossible : ${file.name}`);
+                const data = await postMediaUpload('/api/web5e/presentation-video-upload', body);
                 const sourceType = String(file.type || '').startsWith('audio/') || AUDIO_FILE_PATTERN.test(file.name) ? 'audio' : 'mp4';
                 uploaded.push({ id: `media_${Date.now()}_${uploaded.length}`, name: file.name.replace(/\.(?:mp3|m4a|aac|wav|ogg|oga|flac|mp4|webm)$/i, ''), url: data.url, driveFileId: data.driveFileId || '', sourceType, mimeType: file.type || '', mergeWithNext: false, closeAfterSequence: false, startSec: 0, endSec: 0 });
             }

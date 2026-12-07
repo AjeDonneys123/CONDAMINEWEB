@@ -83,3 +83,50 @@ export function resolveBackendAssetUrl(url) {
     }
     return raw;
 }
+
+export function resolveDirectApiUrl(apiPath) {
+    const cleanPath = String(apiPath || '').trim();
+    if (!cleanPath || /^https?:\/\//i.test(cleanPath)) return cleanPath;
+    if (typeof window === 'undefined') return cleanPath;
+    const host = String(window.location.hostname || '').trim().toLowerCase();
+    const isLocal = host === 'localhost'
+        || host === '127.0.0.1'
+        || /^192\.168\.|^10\.|^172\.(?:1[6-9]|2\d|3[0-1])\./.test(host);
+    if (isLocal || host.includes('onrender.com')) return cleanPath;
+    return `${DEFAULT_BACKEND_ORIGIN}${cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`}`;
+}
+
+export async function postMediaUpload(apiPath, formData) {
+    const directUrl = resolveDirectApiUrl(apiPath);
+    let response;
+    try {
+        response = await fetch(directUrl, { method: 'POST', body: formData });
+    } catch (directError) {
+        if (directUrl !== apiPath) {
+            response = await fetch(apiPath, { method: 'POST', body: formData });
+        } else {
+            throw directError;
+        }
+    }
+
+    const rawText = await response.text();
+    let result = null;
+    try {
+        result = rawText ? JSON.parse(rawText) : null;
+    } catch (_) {
+        result = null;
+    }
+
+    if (!response.ok || !result || !result.url) {
+        if (result?.error) throw new Error(result.error);
+        if (response.status === 413) {
+            throw new Error('Vidéo trop volumineuse pour le serveur (limite 100 Mo). Compresse légèrement le fichier MP4 et réessaie.');
+        }
+        if ([502, 503, 504, 524].includes(response.status)) {
+            throw new Error(`Le serveur met trop de temps à répondre (HTTP ${response.status}). Patiente quelques secondes et réessaie.`);
+        }
+        throw new Error(`Import impossible (HTTP ${response.status || 'réseau'}).`);
+    }
+
+    return result;
+}
