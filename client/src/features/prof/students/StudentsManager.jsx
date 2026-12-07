@@ -76,10 +76,7 @@ const gradeToNumber = (raw = '') => {
   return map[txt] ?? 0;
 };
 
-export default function StudentsManager({ globalClassId, user }) {
-  const activeTerm = [1, 2, 3].includes(Number(window.localStorage.getItem('condaweb-prof-term')))
-    ? Number(window.localStorage.getItem('condaweb-prof-term'))
-    : 1;
+export default function StudentsManager({ globalClassId, user, activeTerm = 1 }) {
   const [students, setStudents] = useState([]);
   const [activities, setActivities] = useState([]);
   const [trackingData, setTrackingData] = useState({}); 

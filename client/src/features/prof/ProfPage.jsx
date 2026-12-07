@@ -297,7 +297,7 @@ export default function ProfPage({ user, onLogout }) {
                 {tab === 'scans' && <ScansStudio key={`scan-${selectedClassId}-t${activeTerm}`} user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} launchIntent={scanLaunchIntent} activeTerm={activeTerm} />}
                 {tab === 'corriger' && <ScansStudio key={`correct-${selectedClassId}-t${activeTerm}`} user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} correctionWorkspace activeTerm={activeTerm} />}
                 {tab === 'studio' && liveUser.isDeveloper && <StudioDashboard user={liveUser} />}
-                {tab === 'students' && <StudentsManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} />}
+                {tab === 'students' && <StudentsManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} activeTerm={activeTerm} />}
                 {tab === 'training' && <TrainingManager globalClassId={selectedClassId} globalClass={currentClassName} user={liveUser} />}
                 {tab === 'bots' && !isPhone && <ClassBotsStudio classId={selectedClassId} className={currentClassName} />}
                 {tab === 'ai' && <ProfAiChat user={liveUser} className={currentClassName} />}
