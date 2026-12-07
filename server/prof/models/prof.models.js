@@ -348,6 +348,7 @@ const Models = {
         items: { type: [mongoose.Schema.Types.Mixed], default: [] },
         submissions: { type: [mongoose.Schema.Types.Mixed], default: [] },
         alerts: { type: [mongoose.Schema.Types.Mixed], default: [] },
+        term: { type: Number, enum: [1, 2, 3], default: 1, index: true },
         // Dernière préparation d'import Pronote. Elle ne contient ni mot de
         // passe ni session Pronote : seulement les notes déjà attribuées.
         pronoteExport: { type: mongoose.Schema.Types.Mixed, default: null },

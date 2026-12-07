@@ -77,6 +77,9 @@ const gradeToNumber = (raw = '') => {
 };
 
 export default function StudentsManager({ globalClassId, user }) {
+  const activeTerm = [1, 2, 3].includes(Number(window.localStorage.getItem('condaweb-prof-term')))
+    ? Number(window.localStorage.getItem('condaweb-prof-term'))
+    : 1;
   const [students, setStudents] = useState([]);
   const [activities, setActivities] = useState([]);
   const [trackingData, setTrackingData] = useState({}); 
@@ -322,6 +325,7 @@ export default function StudentsManager({ globalClassId, user }) {
           classId: globalClassId,
           title: manualGradeDraft.title || 'Notes dictées',
           date: manualGradeDraft.date,
+          term: activeTerm,
           outOf: parsed.outOf,
           entries: parsed.matched.map(({ studentId, score }) => ({ studentId, score }))
         })
@@ -366,10 +370,10 @@ Réponds uniquement avec la liste finale prête à être collée dans CondaWeb.`
 
   const collectParticipationGrades = () => {
     const teacherId = extractId(user?._id || user?.id);
-    const activeTerm = Number(window.localStorage.getItem('condaweb-prof-term') || 1);
     const lines = students.map((student) => {
       const records = Array.isArray(student?.behaviorRecords) ? student.behaviorRecords : [];
-      const stats = records.find((record) => teacherId && extractId(record?.teacherId) === teacherId && Number(record?.term || 1) === activeTerm) || {};
+      const stats = records.find((record) => teacherId && extractId(record?.teacherId) === teacherId && Number(record?.term || 1) === activeTerm);
+      if (!stats) return '';
       const scores = Array.isArray(stats?.scores) ? stats.scores : [];
       const selected = scores.find((score) => String(score?.id || '') === String(stats?.selectedScoreId || '')) || scores[scores.length - 1];
       const value = Number(selected?.value ?? (Number(stats?.baseScore ?? 13) + (Number(stats?.bonuses || 0) * 0.5) - Number(stats?.crosses || 0)));
@@ -387,10 +391,10 @@ Réponds uniquement avec la liste finale prête à être collée dans CondaWeb.`
 
   const openOralGradeModal = () => {
     const teacherId = extractId(user?._id || user?.id);
-    const activeTerm = Number(window.localStorage.getItem('condaweb-prof-term') || 1);
     const lines = students.map((student) => {
       const records = Array.isArray(student?.behaviorRecords) ? student.behaviorRecords : [];
-      const stats = records.find((record) => teacherId && extractId(record?.teacherId) === teacherId && Number(record?.term || 1) === activeTerm) || {};
+      const stats = records.find((record) => teacherId && extractId(record?.teacherId) === teacherId && Number(record?.term || 1) === activeTerm);
+      if (!stats) return '';
       const scores = Array.isArray(stats?.scores) ? stats.scores : [];
       const selected = scores.find((score) => String(score?.id || '') === String(stats?.selectedScoreId || '')) || scores[scores.length - 1];
       const value = Number(selected?.value ?? (Number(stats?.baseScore ?? 13) + (Number(stats?.bonuses || 0) * 0.5) - Number(stats?.crosses || 0)));
@@ -478,6 +482,7 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
           classId: appreciationContext.classId || globalClassId,
           title: appreciationDraft.title || 'Appréciations',
           date: appreciationDraft.date,
+          term: activeTerm,
           entries: parsed.matched.map(({ studentId, appreciation }) => ({ studentId, appreciation }))
         })
       });
@@ -728,13 +733,14 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
     let cancelled = false;
     const refreshControls = async () => {
       try {
-        const response = await fetch('/api/controls/all');
+        const response = await fetch(`/api/controls/all?term=${activeTerm}`);
         const controls = response.ok ? await response.json() : [];
         if (cancelled) return;
         const currentClassNorm = norm(className);
         const ids = new Set(students.map((student) => extractId(student._id)));
         const names = new Set(students.map((student) => norm(`${student.firstName || ''} ${student.lastName || ''}`)));
         setAssessmentControls((Array.isArray(controls) ? controls : []).filter((row) => {
+          if (Number(row?.term || 1) !== activeTerm) return false;
           const targets = (row.targetClassrooms || []).map(norm);
           return targets.length === 0 || targets.includes(currentClassNorm)
             || (row.submissions || []).some((copy) => (copy.studentId && ids.has(String(copy.studentId))) || (copy.studentName && names.has(norm(copy.studentName))));
@@ -744,7 +750,7 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
     refreshControls();
     const timer = window.setInterval(refreshControls, 2000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [globalClassId, className, students]);
+  }, [globalClassId, className, students, activeTerm]);
 
   useEffect(() => {
     const studentId = extractId(viewingStudent?._id);
@@ -774,7 +780,7 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
             fetch('/api/games/progress').then(r => r.json()),
             fetch('/api/structure/chapters').then(r => r.ok ? r.json() : []),
             fetch('/api/homework/draft-docs').then(r => r.ok ? r.json() : []),
-            fetch('/api/controls/all').then(r => r.ok ? r.json() : []),
+            fetch(`/api/controls/all?term=${activeTerm}`).then(r => r.ok ? r.json() : []),
             fetch(`/api/prof/training/class/${encodeURIComponent(globalClassId)}/assignment`).then(r => r.ok ? r.json() : { assignment: null })
         ]);
         setTrainingAssignment(training?.assignment || null);
@@ -817,6 +823,7 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
         const myStudentIds = new Set(myStudents.map(s => extractId(s._id)));
         const myStudentNames = new Set(myStudents.map(s => norm(`${s.firstName || ''} ${s.lastName || ''}`)));
         setAssessmentControls((controls || []).filter(row => {
+            if (Number(row?.term || 1) !== activeTerm) return false;
             const targets = (row.targetClassrooms || []).map(norm);
             const hitsTarget = targets.length === 0 || targets.includes(currentClassNorm);
             const hasClassSubmission = (row.submissions || []).some(s => 

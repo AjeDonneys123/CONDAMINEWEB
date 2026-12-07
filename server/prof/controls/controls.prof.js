@@ -22,6 +22,11 @@ const pronoteNumber = (value, fallback = 0) => {
     return Number.isFinite(parsed) ? parsed : fallback;
 };
 const roundGrade = (value) => Math.round(Number(value || 0) * 100) / 100;
+const normalizeTerm = (value) => [1, 2, 3].includes(Number(value)) ? Number(value) : 1;
+const normalizeDate = (value) => {
+    const parsed = value ? new Date(value) : new Date();
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+};
 
 async function preparePronoteExport(control, options = {}) {
     const classId = String(options.classId || '').trim();
@@ -126,8 +131,14 @@ router.get('/pronote/ready', async (req, res) => {
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
-router.get('/all', async (_req, res) => {
-    try { res.json(await AssessmentControl.find({}).sort({ updatedAt: -1 }).lean()); }
+router.get('/all', async (req, res) => {
+    try {
+        const requestedTerm = Number(req.query.term);
+        const query = [1, 2, 3].includes(requestedTerm)
+            ? (requestedTerm === 1 ? { $or: [{ term: 1 }, { term: { $exists: false } }] } : { term: requestedTerm })
+            : {};
+        res.json(await AssessmentControl.find(query).sort({ date: -1, updatedAt: -1 }).lean());
+    }
     catch (error) { res.status(500).json({ error: error.message }); }
 });
 
@@ -174,7 +185,8 @@ router.post('/manual-grades', async (req, res) => {
             active: false,
             items: [],
             submissions,
-            date: req.body?.date ? new Date(req.body.date) : new Date()
+            term: normalizeTerm(req.body?.term),
+            date: normalizeDate(req.body?.date)
         });
         res.status(201).json(control);
     } catch (error) { res.status(500).json({ error: error.message }); }
@@ -218,7 +230,8 @@ router.post('/manual-appreciations', async (req, res) => {
             active: false,
             items: [],
             submissions,
-            date: req.body?.date ? new Date(req.body.date) : new Date()
+            term: normalizeTerm(req.body?.term),
+            date: normalizeDate(req.body?.date)
         });
         control.pronoteExport = await preparePronoteExport(control, {
             classId,
@@ -254,12 +267,13 @@ router.post('/', async (req, res) => {
             teacherId: data.teacherId || null,
             targetClassrooms: [...new Set((data.targetClassrooms || []).map(v => String(v || '').trim().toUpperCase()).filter(Boolean))],
             active: data.active !== false,
+            term: normalizeTerm(data.term),
             items: cleanItems(data.items)
         };
         if (!payload.chapterId || !payload.items.length) return res.status(400).json({ error: 'Chapitre et questions requis.' });
         const row = data._id
             ? await AssessmentControl.findByIdAndUpdate(data._id, { $set: payload }, { new: true })
-            : await AssessmentControl.create(payload);
+            : await AssessmentControl.create({ ...payload, date: normalizeDate(data.date) });
         res.json(row);
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
