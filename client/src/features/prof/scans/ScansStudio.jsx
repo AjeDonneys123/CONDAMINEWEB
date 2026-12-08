@@ -25,6 +25,11 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [manualCopyingClipboard, setManualCopyingClipboard] = useState(false);
     const [selectedAssetUrls, setSelectedAssetUrls] = useState([]);
     const [manualZipDownloading, setManualZipDownloading] = useState(false);
+    const [shareBySession, setShareBySession] = useState({});
+    const [shareLoading, setShareLoading] = useState(false);
+    const [shareFeedback, setShareFeedback] = useState('');
+    const [resultsViewMode, setResultsViewMode] = useState('auto'); // 'auto' | 'compare' | 'albert' | 'chatgpt'
+    const [modalCompareMode, setModalCompareMode] = useState('compare'); // 'compare' | 'albert' | 'chatgpt'
     const [gradingSession, setGradingSession] = useState(null);
     const [gradingStudents, setGradingStudents] = useState([]);
     const [selectedGradingStudentId, setSelectedGradingStudentId] = useState('');
@@ -64,7 +69,26 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             const n = Number(corr.score20);
             return Number.isFinite(n) ? `${n}/20` : `--/20`;
         }
-        return String(corr.grade || 'B').toUpperCase();
+        const g = String(corr.grade || 'B').toUpperCase();
+        const n = Number(corr.score20);
+        return Number.isFinite(n) ? `${g} · ${n}/20` : g;
+    };
+    const inferCorrectionSource = (corr = {}) => {
+        const explicit = String(corr?.source || '').trim().toLowerCase();
+        if (explicit === 'albert' || explicit === 'chatgpt' || explicit === 'gemini') return explicit;
+        const flags = Array.isArray(corr?.qualityFlags) ? corr.qualityFlags : [];
+        if (flags.includes('MANUAL_IMPORT') || flags.includes('CHATGPT') || flags.includes('CHATGPT_IMPORT')) return 'chatgpt';
+        return 'albert';
+    };
+    const getAiVariant = (corr = {}, source = 'albert') => {
+        if (!corr) return null;
+        if (corr?.aiResults && typeof corr.aiResults === 'object' && corr.aiResults[source]) {
+            return { ...corr, ...corr.aiResults[source], originalUrl: corr.originalUrl, source };
+        }
+        if (inferCorrectionSource(corr) === source) {
+            return { ...corr, source };
+        }
+        return null;
     };
     const confidenceLabel = (corr = {}) => {
         const n = Number(corr.ocrConfidence);
@@ -445,28 +469,41 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const clearAssetSelection = () => setSelectedAssetUrls([]);
 
-    const handleLaunchCorrection = async (sessionId) => {
+    const handleLaunchCorrection = async (sessionId, provider = 'albert') => {
         setLoading(true);
-        setStatus("L'IA analyse les copies...");
+        setStatus(provider === 'albert' ? "Albert Vision analyse et corrige les copies..." : "L'IA analyse les copies...");
         try {
-            await fetch(`/api/scans/correct/${sessionId}`, { method: 'POST' });
+            const res = await fetch(`/api/scans/correct/${sessionId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ provider })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || 'Erreur correction IA');
             await loadSessions();
             setView('results');
-        } catch (e) { alert("Erreur IA"); }
+        } catch (e) {
+            alert(e?.message || "Erreur IA");
+        }
         setLoading(false);
     };
-    const handleReCorrectOne = async (sessionId, copyUrl) => {
+    const handleReCorrectOne = async (sessionId, copyUrl, provider = 'albert') => {
         if (!sessionId || !copyUrl) return;
         setReCorrectingUrl(copyUrl);
         try {
-            await fetch(`/api/scans/correct-one/${sessionId}`, {
+            const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ copyUrl })
+                body: JSON.stringify({ copyUrl, provider })
             });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || 'Erreur relance IA');
             await loadSessions();
+            if (activeResult && String(activeResult.originalUrl) === String(copyUrl) && data?.correction) {
+                setActiveResult(data.correction);
+            }
         } catch (e) {
-            alert("Erreur relance IA sur cette copie");
+            alert(e?.message || "Erreur relance IA sur cette copie");
         } finally {
             setReCorrectingUrl('');
         }
@@ -487,47 +524,57 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         }
         setLoading(false);
     };
-    const buildManualPrompt = (session) => {
-        const subjectLines = (session.subjectUrls || []).map((url, idx) => `- Sujet ${idx + 1}: ${url}`).join('\n') || '- Aucun sujet';
-        const copyLines = (session.copyUrls || []).map((url, idx) => `- Copie ${idx + 1}: ${url}`).join('\n') || '- Aucune copie';
+    const buildManualPrompt = (session, shareInfo = null) => {
+        const share = shareInfo || shareBySession[session._id] || null;
+        const shareUrl = String(share?.url || '').trim();
+        const copiesMeta = Array.isArray(share?.copiesMeta) ? share.copiesMeta : [];
+        const copyLines = copiesMeta.length > 0
+            ? copiesMeta.map((c) => `- Copie ${c.copyIndex}${c.hasKnownStudent ? ` (${c.studentName})` : ''}`).join('\n')
+            : ((session.copyUrls || []).map((_url, idx) => `- Copie ${idx + 1}`).join('\n') || '- Aucune copie');
+        const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
         return [
-            `Tu corriges un lot de copies manuscrites pour la session "${session.title || 'Sans titre'}".`,
+            `Tu corriges un lot de copies manuscrites pour le devoir "${session.title || 'Sans titre'}"${session.className ? ` (classe : ${session.className})` : ''}.`,
             '',
-            'Important:',
-            '- L utilisateur va joindre manuellement toutes les images des sujets puis toutes les images des copies.',
-            '- Chaque copie est indexee dans l ordre ci-dessous. Garde exactement ce copyIndex dans la reponse.',
-            '- Releve le nom de l eleve si visible. Sinon mets "Inconnu".',
-            '- Interdiction absolue de resumer a la place de transcrire.',
-            '- Pour chaque copie, lis vraiment l ecriture et fournis une transcription textuelle exploitable.',
-            '- Donne une appreciation concise et exploitable par le professeur.',
-            '- Utilise seulement les notes A+, A, B, C. Ajoute score20 seulement si tu es certain d etre en notation sur 20.',
-            '- `literalTranscription` = transcription fidele, ligne par ligne, au plus proche de l original. Ne jamais mettre un resume generique.',
-            '- `transcription` = meme contenu mais rendu lisible avec orthographe corrigee. Ne jamais mettre un resume generique.',
-            '- Si un mot est illisible, garde `[illisible]` a sa place, mais continue la transcription.',
-            '- `questionFeedback` = tableau de remarques par question si identifiable.',
-            '- `spellingMistakes` = tableau optionnel [{ "wrong": "...", "correct": "..." }].',
+            ...(shareUrl ? [
+                'PAGE CONTENANT TOUTES LES COPIES (sujets + toutes les copies numérotées) :',
+                shareUrl,
+                ''
+            ] : []),
+            'Important :',
+            shareUrl
+                ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée).'
+                : '- L utilisateur va joindre les images des sujets puis les images des copies.',
+            '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
+            '- Relève le nom de l élève si visible (ou utilise celui indiqué). Sinon mets "Inconnu".',
+            '- Interdiction absolue de résumer à la place de transcrire.',
+            '- Pour chaque copie, lis vraiment l écriture manuscrite et fournis une transcription textuelle complète.',
+            '- Donne une appréciation concise et exploitable par le professeur.',
+            '- Utilise seulement les notes A+, A, B, C, et ajoute une note sur 20 dans score20.',
+            '- `literalTranscription` = transcription fidèle, ligne par ligne, au plus proche de l original.',
+            '- `transcription` = même texte complet avec seulement l orthographe et la grammaire corrigées.',
+            '- Si un mot est illisible, garde `[illisible]` à sa place, mais continue la transcription.',
+            '- `questionFeedback` = tableau de remarques précises par question.',
+            '- `spellingMistakes` = tableau [{ "wrong": "...", "correct": "..." }].',
             '',
-            'Consignes du professeur:',
-            String(iaDraftBySession[session._id] || session.aiInstructions || '').trim() || 'Aucune',
+            'Consignes du professeur :',
+            String(iaDraftBySession[session._id] || session.aiInstructions || '').trim() || 'Aucune consigne particulière.',
             '',
-            'Ordre des sujets:',
-            subjectLines,
-            '',
-            'Ordre des copies:',
+            ...(subjectCount > 0 ? [`Sujets joints sur la page : ${subjectCount}`, ''] : []),
+            `Copies à corriger (${(session.copyUrls || []).length}) :`,
             copyLines,
             '',
-            'Reponds uniquement avec ce JSON:',
+            'Réponds uniquement avec ce JSON :',
             '```json',
             '{',
             '  "corrections": [',
             '    {',
             '      "copyIndex": 1,',
-            '      "studentName": "Prenom Nom",',
-            '      "grade": "A|A+|B|C",',
+            '      "studentName": "Prénom Nom",',
+            '      "grade": "A+|A|B|C",',
             '      "score20": 15,',
-            '      "appreciation": "Commentaire global",',
-            '      "literalTranscription": "Texte fidele complet de la copie, pas un resume",',
-            '      "transcription": "Texte complet corrige, pas un resume",',
+            '      "appreciation": "Commentaire global précis",',
+            '      "literalTranscription": "Texte fidèle complet de la copie, pas un résumé",',
+            '      "transcription": "Texte complet corrigé, pas un résumé",',
             '      "questionFeedback": ["Q1 ...", "Q2 ..."],',
             '      "spellingMistakes": [{"wrong": "mot faux", "correct": "mot juste"}]',
             '    }',
@@ -536,33 +583,68 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '```'
         ].join('\n');
     };
+    const handleEnsureSharePage = async (session, { copyPrompt = false, openPage = false, openChatGpt = false } = {}) => {
+        if (!session?._id) return null;
+        setShareLoading(true);
+        setShareFeedback('');
+        try {
+            const res = await fetch(`/api/scans/session-share/${encodeURIComponent(session._id)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' }
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data?.url) throw new Error(data?.error || 'Impossible de générer la page des copies.');
+            setShareBySession((prev) => ({ ...prev, [session._id]: data }));
+            const prompt = buildManualPrompt(session, data);
+            setManualPromptBySession((prev) => ({ ...prev, [session._id]: prompt }));
+            if (copyPrompt) {
+                try {
+                    await navigator.clipboard.writeText(prompt);
+                    setShareFeedback('✅ Page créée et prompt + lien copiés ! Colle dans ChatGPT puis recolle le JSON ici.');
+                } catch (_) {
+                    setShareFeedback('✅ Page créée ! Clique sur « Copier prompt + lien ».');
+                }
+            } else {
+                setShareFeedback('✅ Page des copies prête (valable 14 jours).');
+            }
+            if (openPage) {
+                window.open(data.url, '_blank', 'noopener,noreferrer');
+            }
+            if (openChatGpt) {
+                window.open('https://chatgpt.com/', 'conda-scan-b', 'popup=yes,width=980,height=820,left=80,top=60');
+            }
+            return data;
+        } catch (e) {
+            setShareFeedback(`❌ ${e?.message || 'Erreur lors de la création de la page.'}`);
+            return null;
+        } finally {
+            setShareLoading(false);
+        }
+    };
     const handleLaunchManualMode = async (session) => {
-        const prompt = buildManualPrompt(session);
-        setManualPromptBySession(prev => ({ ...prev, [session._id]: prompt }));
         setActiveSession(session);
         setView('manual');
         setWorkspaceCollapsed(false);
         setManualPreparing(true);
-        try {
-            await navigator.clipboard.writeText(prompt);
-            setStatus("Prompt du mode B copié.");
-        } catch (_) {
-            setStatus("Copie automatique du prompt refusée.");
+        const shareData = await handleEnsureSharePage(session, { copyPrompt: true, openPage: false, openChatGpt: false });
+        if (!shareData) {
+            const fallbackPrompt = buildManualPrompt(session);
+            setManualPromptBySession(prev => ({ ...prev, [session._id]: fallbackPrompt }));
         }
-        try {
-            window.open('https://chatgpt.com/', 'conda-scan-b', 'popup=yes,width=980,height=820,left=80,top=60');
-        } catch (_) {}
-        try {
-            await handleDownloadManualAssets(session);
-        } catch (_) {}
         setManualPreparing(false);
     };
     const handleCopyManualPrompt = async (session) => {
-        const prompt = manualPromptBySession[session._id] || buildManualPrompt(session);
+        let shareData = shareBySession[session._id] || null;
+        if (!shareData) {
+            shareData = await handleEnsureSharePage(session, { copyPrompt: true });
+            if (shareData) return;
+        }
+        const prompt = manualPromptBySession[session._id] || buildManualPrompt(session, shareData);
         setManualPromptBySession(prev => ({ ...prev, [session._id]: prompt }));
         try {
             await navigator.clipboard.writeText(prompt);
-            setStatus("Prompt du mode B copié.");
+            setShareFeedback('✅ Prompt + lien de la page copiés dans le presse-papiers.');
+            setStatus("Prompt ChatGPT copié.");
         } catch (_) {
             alert("Impossible de copier le prompt automatiquement.");
         }
@@ -834,18 +916,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 setWorkspaceCollapsed(false);
                             }}
                             className="act-btn btn-ia"
+                            title="Correction automatique par Albert Vision"
                         >
-                            IA
+                            🤖 Albert
                         </button>
-                        {isDesktopMode && (
-                            <button
-                                onClick={() => handleLaunchManualMode(session)}
-                                className="act-btn btn-manual"
-                                title="Mode B desktop"
-                            >
-                                B
-                            </button>
-                        )}
+                        <button
+                            onClick={() => handleLaunchManualMode(session)}
+                            className="act-btn btn-manual"
+                            title="Mettre toutes les copies sur une page web pour ChatGPT et importer la réponse"
+                        >
+                            🔗 Page ChatGPT
+                        </button>
                         {batchScan ? (
                             <>
                                 <button type="button" onClick={() => void finishStudentBatch(true)} className="act-btn btn-next-student" disabled={localQueue.some((item) => item.status === 'uploading')}>Élève suivant →</button>
@@ -942,18 +1023,76 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             </div>
                         )}
 
-                        {view === 'results' && (
+                        {view === 'results' && (() => {
+                            const list = Array.isArray(session.corrections) ? session.corrections : [];
+                            const albertCount = list.filter((c) => Boolean(getAiVariant(c, 'albert'))).length;
+                            const chatgptCount = list.filter((c) => Boolean(getAiVariant(c, 'chatgpt'))).length;
+                            const hasBoth = albertCount > 0 && chatgptCount > 0;
+                            const effectiveMode = resultsViewMode === 'auto'
+                                ? (hasBoth ? 'compare' : (albertCount > 0 ? 'albert' : (chatgptCount > 0 ? 'chatgpt' : 'albert')))
+                                : resultsViewMode;
+                            return (
                             <div className="results-view">
-                                <div className="results-head">
-                                    <h3 className="results-title">Copies corrigées ({session.corrections?.length || 0})</h3>
-                                    <p className="results-sub">Clique sur une copie pour ouvrir la vue détaillée.</p>
+                                <div className="results-head results-head-flex">
+                                    <div>
+                                        <h3 className="results-title">Copies corrigées ({list.length})</h3>
+                                        <p className="results-sub">Clique sur une copie pour lire le détail ou comparer Albert et ChatGPT côte à côte.</p>
+                                    </div>
+                                    <div className="results-source-switch">
+                                        <button
+                                            type="button"
+                                            className={`results-source-btn ${effectiveMode === 'compare' ? 'active' : ''}`}
+                                            onClick={() => setResultsViewMode('compare')}
+                                            disabled={!hasBoth}
+                                            title={hasBoth ? 'Comparer Albert et ChatGPT côte à côte' : 'Lance Albert et importe ChatGPT pour comparer'}
+                                        >
+                                            ⚖️ Comparer
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={`results-source-btn ${effectiveMode === 'albert' ? 'active' : ''}`}
+                                            onClick={() => setResultsViewMode('albert')}
+                                        >
+                                            🤖 Albert ({albertCount})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={`results-source-btn ${effectiveMode === 'chatgpt' ? 'active' : ''}`}
+                                            onClick={() => setResultsViewMode('chatgpt')}
+                                        >
+                                            💬 ChatGPT ({chatgptCount})
+                                        </button>
+                                    </div>
                                 </div>
                                 <div className="results-grid">
-                                    {session.corrections?.map((corr, i) => (
-                                        <div key={i} className="res-card" onClick={() => setActiveResult(corr)}>
+                                    {list.map((corr, i) => {
+                                        const albertVar = getAiVariant(corr, 'albert');
+                                        const chatgptVar = getAiVariant(corr, 'chatgpt');
+                                        const primary = effectiveMode === 'chatgpt'
+                                            ? (chatgptVar || albertVar || corr)
+                                            : (albertVar || chatgptVar || corr);
+                                        return (
+                                        <div key={i} className="res-card" onClick={() => {
+                                            setModalCompareMode(albertVar && chatgptVar ? 'compare' : (chatgptVar && effectiveMode === 'chatgpt' ? 'chatgpt' : (albertVar ? 'albert' : 'chatgpt')));
+                                            setActiveResult(corr);
+                                        }}>
                                             <div className="res-card-top">
-                                                <span className="res-name">{corr.studentName}{corr.studentClass ? ` • ${corr.studentClass}` : ''}</span>
-                                                <span className={`res-grade ${gradeClass(corr)}`}>{gradeLabel(corr)}</span>
+                                                <span className="res-name">{primary.studentName || corr.studentName}{(primary.studentClass || corr.studentClass) ? ` • ${primary.studentClass || corr.studentClass}` : ''}</span>
+                                                <div className="res-grades-pair">
+                                                    {albertVar && (
+                                                        <span className={`res-grade ${gradeClass(albertVar)}`} title="Note Albert Vision">
+                                                            🤖 {gradeLabel(albertVar)}
+                                                        </span>
+                                                    )}
+                                                    {chatgptVar && (
+                                                        <span className={`res-grade ${gradeClass(chatgptVar)}`} title="Note ChatGPT">
+                                                            💬 {gradeLabel(chatgptVar)}
+                                                        </span>
+                                                    )}
+                                                    {!albertVar && !chatgptVar && (
+                                                        <span className={`res-grade ${gradeClass(corr)}`}>{gradeLabel(corr)}</span>
+                                                    )}
+                                                </div>
                                             </div>
                                             <div className="res-card-actions">
                                                 <button
@@ -961,37 +1100,50 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                     className="res-retry-btn"
                                                     onClick={(e) => {
                                                         e.stopPropagation();
-                                                        handleReCorrectOne(session._id, corr.originalUrl);
+                                                        handleReCorrectOne(session._id, corr.originalUrl, 'albert');
                                                     }}
                                                     disabled={reCorrectingUrl === corr.originalUrl}
-                                                    title="Relancer l'IA pour cette copie uniquement"
+                                                    title="Relancer Albert Vision sur cette copie uniquement"
                                                 >
-                                                    {reCorrectingUrl === corr.originalUrl ? 'IA…' : 'IA ↻'}
+                                                    {reCorrectingUrl === corr.originalUrl ? 'Albert…' : '🤖 Albert ↻'}
                                                 </button>
                                             </div>
-                                            <p className="res-text">{corr.appreciation}</p>
+                                            {effectiveMode === 'compare' && albertVar && chatgptVar ? (
+                                                <div className="res-compare-snippets">
+                                                    <div className="res-snippet-line"><strong>🤖 Albert :</strong> {albertVar.appreciation}</div>
+                                                    <div className="res-snippet-line"><strong>💬 ChatGPT :</strong> {chatgptVar.appreciation}</div>
+                                                </div>
+                                            ) : (
+                                                <p className="res-text">{primary.appreciation}</p>
+                                            )}
                                         </div>
-                                    ))}
-                                    {(!session.corrections || session.corrections.length === 0) && (
-                                        <div className="results-empty">Aucune copie corrigée. Lance l'IA pour générer les résultats.</div>
+                                        );
+                                    })}
+                                    {list.length === 0 && (
+                                        <div className="results-empty">Aucune copie corrigée. Lance <strong>🤖 Albert</strong> ou génère la <strong>🔗 Page ChatGPT</strong> pour importer une correction.</div>
                                     )}
                                 </div>
                             </div>
-                        )}
+                            );
+                        })()}
 
                         {view === 'ia' && (
                             <div className="ia-menu-panel">
+                                <div className="ia-albert-banner">
+                                    <strong>🤖 Correction IA par Albert Vision</strong>
+                                    <p>Albert corrige toutes les copies de ce devoir indépendamment de ChatGPT (sans consommer ton quota Gemini). Si tu importes aussi une correction ChatGPT, tu pourras comparer les deux côte à côte dans <b>Résultats</b>.</p>
+                                </div>
                                 <button
-                                    onClick={() => handleLaunchCorrection(session._id)}
+                                    onClick={() => handleLaunchCorrection(session._id, 'albert')}
                                     className="ia-run-btn"
                                 >
-                                    Lancer l'IA
+                                    🤖 Corriger les {session.copyUrls?.length || 0} copie(s) avec Albert
                                 </button>
                                 <textarea
                                     className="ia-instructions-input"
                                     value={iaDraftBySession[session._id] || ''}
                                     onChange={(e) => setIaDraftBySession(prev => ({ ...prev, [session._id]: e.target.value }))}
-                                    placeholder="Consignes de correction pour cette session (style, niveau d'exigence, feedback attendu par question...)"
+                                    placeholder="Consignes de correction pour cette session (barème, exigences, feedback attendu par question...)"
                                 />
                                 <div className="ia-menu-actions">
                                     <button className="ia-save-btn" onClick={() => handleSaveAIInstructions(session._id)}>Sauvegarder consignes</button>
@@ -999,53 +1151,170 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             </div>
                         )}
 
-                        {view === 'manual' && isDesktopMode && (
+                        {view === 'manual' && (() => {
+                            const shareInfo = shareBySession[session._id] || null;
+                            return (
                             <div className="manual-b-panel">
                                 <div className="manual-b-top">
                                     <div>
-                                        <div className="manual-b-kicker">Mode B desktop</div>
-                                        <h3 className="manual-b-title">Fallback sans API</h3>
+                                        <div className="manual-b-kicker">🔗 Page toutes les copies · ChatGPT</div>
+                                        <h3 className="manual-b-title">Toutes les copies sur une page unique</h3>
                                         <p className="manual-b-text">
-                                            Le prompt est copié puis ChatGPT s'ouvre dans une petite fenêtre. Le professeur y colle le prompt,
-                                            récupère automatiquement tous les sujets et copies téléchargés sur l'ordinateur, puis recolle ici la réponse JSON.
+                                            Toutes les copies ({session.copyUrls?.length || 0}) et les sujets ({session.subjectUrls?.length || 0}) sont réunis sur une page web partageable.
+                                            Colle le prompt + lien dans ChatGPT, puis recolle le JSON ici pour comparer ses corrections avec celles d’Albert.
                                         </p>
                                     </div>
                                     <div className="manual-b-actions">
-                                        <button className="manual-b-btn primary" onClick={() => handleCopyManualPrompt(session)}>Copier le prompt</button>
-                                        <button className="manual-b-btn" onClick={() => handleCopyManualAssetsToClipboard(session)} disabled={manualCopyingClipboard}>
-                                            {manualCopyingClipboard ? 'Copie...' : 'Copier les images'}
+                                        <button
+                                            className="manual-b-btn primary"
+                                            onClick={() => handleCopyManualPrompt(session)}
+                                            disabled={shareLoading}
+                                        >
+                                            {shareLoading ? 'Création de la page…' : '📋 Copier prompt + lien'}
+                                        </button>
+                                        <button
+                                            className="manual-b-btn"
+                                            onClick={() => handleEnsureSharePage(session, { copyPrompt: false, openPage: true })}
+                                            disabled={shareLoading}
+                                        >
+                                            🌐 Ouvrir la page des copies
+                                        </button>
+                                        <button
+                                            className="manual-b-btn"
+                                            onClick={() => window.open('https://chatgpt.com/', 'conda-scan-b', 'popup=yes,width=980,height=820,left=80,top=60')}
+                                        >
+                                            💬 Ouvrir ChatGPT
                                         </button>
                                         <button className="manual-b-btn" onClick={() => handleDownloadManualAssets(session)} disabled={manualZipDownloading}>
-                                            {manualZipDownloading ? 'Zip...' : 'Télécharger le zip'}
+                                            {manualZipDownloading ? 'Zip...' : '📦 Zip (secours)'}
                                         </button>
-                                        <button className="manual-b-btn" onClick={() => window.open('https://chatgpt.com/', 'conda-scan-b', 'popup=yes,width=980,height=820,left=80,top=60')}>Ouvrir ChatGPT</button>
+                                        {isDesktopMode && (
+                                            <button className="manual-b-btn" onClick={() => handleCopyManualAssetsToClipboard(session)} disabled={manualCopyingClipboard}>
+                                                {manualCopyingClipboard ? 'Copie...' : '🖼️ Copier images'}
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
-                                {manualPreparing && <div className="manual-b-hint">Préparation du mode B en cours: prompt copié, fenêtre ouverte, images téléchargées.</div>}
+                                {shareInfo?.url && (
+                                    <div className="manual-share-banner">
+                                        <div className="manual-share-banner-meta">
+                                            <span className="manual-share-badge">Page active · {shareInfo.copyCount} copie(s)</span>
+                                            <a href={shareInfo.url} target="_blank" rel="noopener noreferrer" className="manual-share-url">
+                                                {shareInfo.url}
+                                            </a>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className="manual-b-btn"
+                                            onClick={async () => {
+                                                try {
+                                                    await navigator.clipboard.writeText(shareInfo.url);
+                                                    setShareFeedback('✅ Lien direct de la page copié.');
+                                                } catch (_) {}
+                                            }}
+                                        >
+                                            Copier lien seul
+                                        </button>
+                                    </div>
+                                )}
+                                {(manualPreparing || shareFeedback) && (
+                                    <div className="manual-b-hint">
+                                        {manualPreparing ? 'Création de la page des copies et copie du prompt en cours…' : shareFeedback}
+                                    </div>
+                                )}
                                 <textarea
                                     className="manual-b-prompt"
-                                    value={manualPromptBySession[session._id] || buildManualPrompt(session)}
+                                    value={manualPromptBySession[session._id] || buildManualPrompt(session, shareInfo)}
                                     onChange={(e) => setManualPromptBySession(prev => ({ ...prev, [session._id]: e.target.value }))}
                                 />
                                 <textarea
                                     className="manual-b-import"
                                     value={manualImportBySession[session._id] || ''}
                                     onChange={(e) => setManualImportBySession(prev => ({ ...prev, [session._id]: e.target.value }))}
-                                    placeholder='Colle ici la réponse JSON de ChatGPT, par exemple {"corrections":[...]}'
+                                    placeholder='Colle ici la réponse JSON de ChatGPT (ex: {"corrections":[...]}) — n’efface pas les corrections Albert'
                                 />
                                 <div className="manual-b-actions">
                                     <button className="manual-b-btn success" onClick={() => handleImportManualResults(session._id)} disabled={manualImporting}>
-                                        {manualImporting ? 'Import...' : 'Importer les corrections'}
+                                        {manualImporting ? 'Import...' : '✅ Importer les corrections ChatGPT'}
                                     </button>
                                 </div>
                             </div>
-                        )}
+                            );
+                        })()}
                     </div>
                 )}
 
-                {activeResult && !workspaceCollapsed && (
+                {activeResult && !workspaceCollapsed && (() => {
+                    const albertVar = getAiVariant(activeResult, 'albert');
+                    const chatgptVar = getAiVariant(activeResult, 'chatgpt');
+                    const hasBoth = Boolean(albertVar && chatgptVar);
+                    const effectiveModalMode = modalCompareMode === 'compare'
+                        ? (hasBoth ? 'compare' : (albertVar ? 'albert' : 'chatgpt'))
+                        : (modalCompareMode === 'chatgpt' && chatgptVar ? 'chatgpt' : (albertVar ? 'albert' : 'chatgpt'));
+                    const singleVar = effectiveModalMode === 'chatgpt' ? (chatgptVar || activeResult) : (albertVar || activeResult);
+                    const sharedTabs = getTranscriptTabs(singleVar);
+
+                    const renderCorrectionColumn = (item, heading) => {
+                        if (!item) return null;
+                        const tabs = getTranscriptTabs(item);
+                        const current = tabs.find(t => t.key === transcriptView) || tabs[0];
+                        const isHtmlLegacy = current?.key === 'orthography_corrected' && String(current?.text || '').includes('<span');
+                        const safeText = String(current?.text || '').trim() || "[vide]";
+                        return (
+                            <div className="v132-compare-col">
+                                <div className="v132-compare-col-head">
+                                    <strong>{heading}</strong>
+                                    <span className={`v132-grade-badge ${gradeClass(item)}`}>{gradeLabel(item)}</span>
+                                </div>
+                                <h4 className="v132-label">APPRÉCIATION</h4>
+                                <div className="v132-appreciation-box">{item.appreciation || "Pas d'appréciation."}</div>
+                                <div className="v132-quality-row">
+                                    <span className="v132-quality-chip">{confidenceLabel(item)}</span>
+                                    {Array.isArray(item.qualityFlags) && item.qualityFlags.length > 0 && (
+                                        <span className="v132-quality-flags">{item.qualityFlags.join(' • ')}</span>
+                                    )}
+                                </div>
+                                {transcriptView === 'orthography_corrected' && (
+                                    <>
+                                        <h4 className="v132-label mt-6">✍️ ORTHOGRAPHE</h4>
+                                        {Array.isArray(item.spellingMistakes) && item.spellingMistakes.length > 0 ? (
+                                            <ul className="v132-spelling-list">
+                                                {item.spellingMistakes.map((m, idx) => (
+                                                    <li key={`${m.wrong}-${m.correct}-${idx}`} className="v132-spelling-item">
+                                                        <span className="wrong">{m.wrong || '...'}</span>
+                                                        <span className="arrow">→</span>
+                                                        <span className="correct">{m.correct || '...'}</span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        ) : (
+                                            <div className="v132-empty-spelling">Aucune faute détectée.</div>
+                                        )}
+                                    </>
+                                )}
+                                {transcriptView === 'content_feedback' && Array.isArray(item.questionFeedback) && item.questionFeedback.length > 0 && (
+                                    <>
+                                        <h4 className="v132-label">📌 FEEDBACK PAR QUESTION</h4>
+                                        <ul className="v132-feedback-list">
+                                            {item.questionFeedback.map((fb, idx) => (
+                                                <li key={`${idx}-${fb}`} className="v132-feedback-item">{fb}</li>
+                                            ))}
+                                        </ul>
+                                    </>
+                                )}
+                                <h4 className="v132-label">📝 {current?.label || 'TRANSCRIPTION'}</h4>
+                                {isHtmlLegacy ? (
+                                    <div className="v132-main-text" dangerouslySetInnerHTML={{ __html: safeText }} />
+                                ) : (
+                                    <div className="v132-main-text">{safeText}</div>
+                                )}
+                            </div>
+                        );
+                    };
+
+                    return (
                     <div className="v132-correction-overlay animate-in fade-in" onClick={() => setActiveResult(null)}>
-                        <div className="v132-modal-window" onClick={e => e.stopPropagation()}>
+                        <div className={`v132-modal-window ${effectiveModalMode === 'compare' ? 'is-compare-wide' : ''}`} onClick={e => e.stopPropagation()}>
                             <button className="v132-close-btn" onClick={() => setActiveResult(null)}>✕</button>
                             <div className="v132-image-container custom-scrollbar">
                                 <img src={activeResult.originalUrl} className="v132-copy-img" />
@@ -1054,80 +1323,49 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 <div className="v132-info-row">
                                     <h3 className="v132-student-name">{activeResult.studentName}{activeResult.studentClass ? ` • ${activeResult.studentClass}` : ''}</h3>
                                     <div className="v132-info-actions">
-                                        <div className={`v132-grade-badge ${gradeClass(activeResult)}`}>{gradeLabel(activeResult)}</div>
+                                        {hasBoth && (
+                                            <div className="results-source-switch compact">
+                                                <button type="button" className={`results-source-btn ${effectiveModalMode === 'compare' ? 'active' : ''}`} onClick={() => setModalCompareMode('compare')}>⚖️ Comparer</button>
+                                                <button type="button" className={`results-source-btn ${effectiveModalMode === 'albert' ? 'active' : ''}`} onClick={() => setModalCompareMode('albert')}>🤖 Albert</button>
+                                                <button type="button" className={`results-source-btn ${effectiveModalMode === 'chatgpt' ? 'active' : ''}`} onClick={() => setModalCompareMode('chatgpt')}>💬 ChatGPT</button>
+                                            </div>
+                                        )}
+                                        {!hasBoth && (
+                                            <div className={`v132-grade-badge ${gradeClass(singleVar)}`}>{gradeLabel(singleVar)}</div>
+                                        )}
                                         <button className="v132-close-btn-inline" onClick={() => setActiveResult(null)}>✕</button>
                                     </div>
                                 </div>
                                 <div className="v132-content-box">
-                                    <h4 className="v132-label">🤖 APPRÉCIATION GÉNÉRALE</h4>
-                                    <div className="v132-appreciation-box">{activeResult.appreciation || "Pas d'appréciation."}</div>
-                                    <div className="v132-quality-row">
-                                        <span className="v132-quality-chip">{confidenceLabel(activeResult)}</span>
-                                        {Array.isArray(activeResult.qualityFlags) && activeResult.qualityFlags.length > 0 && (
-                                            <span className="v132-quality-flags">{activeResult.qualityFlags.join(' • ')}</span>
-                                        )}
+                                    <div className="v132-transcript-tabs">
+                                        {sharedTabs.map(tab => (
+                                            <button
+                                                key={tab.key}
+                                                type="button"
+                                                className={`v132-transcript-tab ${transcriptView === tab.key ? 'active' : ''}`}
+                                                onClick={() => setTranscriptView(tab.key)}
+                                            >
+                                                {tab.label}
+                                            </button>
+                                        ))}
                                     </div>
-                                    {transcriptView === 'orthography_corrected' && (
-                                        <>
-                                            <h4 className="v132-label mt-8">✍️ CORRECTIONS D'ORTHOGRAPHE</h4>
-                                            {Array.isArray(activeResult.spellingMistakes) && activeResult.spellingMistakes.length > 0 ? (
-                                                <ul className="v132-spelling-list">
-                                                    {activeResult.spellingMistakes.map((m, idx) => (
-                                                        <li key={`${m.wrong}-${m.correct}-${idx}`} className="v132-spelling-item">
-                                                            <span className="wrong">{m.wrong || '...'}</span>
-                                                            <span className="arrow">→</span>
-                                                            <span className="correct">{m.correct || '...'}</span>
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            ) : (
-                                                <div className="v132-empty-spelling">Aucune faute d'orthographe détectée.</div>
-                                            )}
-                                        </>
+                                    {effectiveModalMode === 'compare' && hasBoth ? (
+                                        <div className="v132-compare-grid">
+                                            {renderCorrectionColumn(albertVar, '🤖 Albert Vision')}
+                                            {renderCorrectionColumn(chatgptVar, '💬 ChatGPT')}
+                                        </div>
+                                    ) : (
+                                        renderCorrectionColumn(
+                                            singleVar,
+                                            effectiveModalMode === 'chatgpt' ? '💬 ChatGPT' : '🤖 Albert Vision'
+                                        )
                                     )}
-                                    {transcriptView === 'content_feedback' && Array.isArray(activeResult.questionFeedback) && activeResult.questionFeedback.length > 0 && (
-                                        <>
-                                            <h4 className="v132-label">📌 FEEDBACK PAR QUESTION</h4>
-                                            <ul className="v132-feedback-list">
-                                                {activeResult.questionFeedback.map((fb, idx) => (
-                                                    <li key={`${idx}-${fb}`} className="v132-feedback-item">{fb}</li>
-                                                ))}
-                                            </ul>
-                                        </>
-                                    )}
-                                    <h4 className="v132-label">📝 TRANSCRIPTIONS</h4>
-                                    {(() => {
-                                        const tabs = getTranscriptTabs(activeResult);
-                                        const current = tabs.find(t => t.key === transcriptView) || tabs[0];
-                                        const isHtmlLegacy = current?.key === 'orthography_corrected' && String(current?.text || '').includes('<span');
-                                        const safeText = String(current?.text || '').trim() || "[vide]";
-                                        return (
-                                            <>
-                                                <div className="v132-transcript-tabs">
-                                                    {tabs.map(tab => (
-                                                        <button
-                                                            key={tab.key}
-                                                            type="button"
-                                                            className={`v132-transcript-tab ${transcriptView === tab.key ? 'active' : ''}`}
-                                                            onClick={() => setTranscriptView(tab.key)}
-                                                        >
-                                                            {tab.label}
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                                {isHtmlLegacy ? (
-                                                    <div className="v132-main-text" dangerouslySetInnerHTML={{ __html: safeText }} />
-                                                ) : (
-                                                    <div className="v132-main-text">{safeText}</div>
-                                                )}
-                                            </>
-                                        );
-                                    })()}
                                 </div>
                             </div>
                         </div>
                     </div>
-                )}
+                    );
+                })()}
             </div>
         );
     };
@@ -1147,7 +1385,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             <div className="flex justify-between items-center mb-10">
                 <div>
                     <h2 className="text-4xl font-black text-slate-800 uppercase tracking-tighter">{correctionWorkspace ? 'Corriger les devoirs ✍️' : 'Correction Vision 📸'}</h2>
-                    <p className="text-sm font-bold text-slate-400 uppercase tracking-widest">{correctionWorkspace ? 'Lancer la correction IA ou importer une correction préparée dans ChatGPT' : 'Scanner et corriger via le Drive Pro'}</p>
+                    <p className="text-sm font-bold text-slate-400 uppercase tracking-widest">{correctionWorkspace ? 'Corriger avec Albert Vision et/ou ouvrir la page des copies pour ChatGPT afin de comparer les deux IA' : 'Scanner et corriger via le Drive Pro'}</p>
                     {globalClass && <p className="scan-class-context">Classe active: {globalClass}</p>}
                 </div>
                 {!correctionWorkspace && <div className="scan-create-actions">
@@ -1192,16 +1430,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 setWorkspaceCollapsed(false);
                                             }}
                                             className="act-btn btn-ia"
+                                            title="Correction automatique par Albert Vision"
                                         >
-                                            IA
+                                            🤖 Albert
                                         </button>}
-                                        {isDesktopMode && !s.isManualOnly && (
+                                        {!s.isManualOnly && (
                                             <button
                                                 onClick={() => handleLaunchManualMode(s)}
                                                 className="act-btn btn-manual"
-                                                title="Mode B desktop"
+                                                title="Générer une page web avec toutes les copies pour ChatGPT et importer la réponse"
                                             >
-                                                B
+                                                🔗 Page ChatGPT
                                             </button>
                                         )}
                                         <button onClick={() => handleDeleteSession(s._id)} className="act-btn btn-delete">✕</button>

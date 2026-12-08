@@ -105,46 +105,66 @@ const AIEngine = {
         if (!apiKey) return "ERROR_KEY";
         const baseUrl = resolveAlbertBaseUrl();
         const userText = promptToText(prompt);
-        if (!userText) return "";
+        const inlineImages = Array.isArray(prompt)
+            ? prompt
+                .filter((part) => part?.inlineData?.data)
+                .map((part) => {
+                    const mime = String(part.inlineData.mimeType || 'image/jpeg').trim();
+                    return `data:${mime};base64,${String(part.inlineData.data).trim()}`;
+                })
+            : [];
+        const extraImages = Array.isArray(options?.images)
+            ? options.images.map((url) => String(url || '').trim()).filter(Boolean)
+            : [];
+        const allImages = [...extraImages, ...inlineImages];
+        if (!userText && allImages.length === 0) return "";
+        const defaultTimeout = allImages.length > 0 ? 90000 : 60000;
+        const timeoutMs = Number(options?.timeoutMs || process.env.ALBERT_API_TIMEOUT_MS || defaultTimeout);
         const controller = new AbortController();
-        const timeoutMs = Number(process.env.ALBERT_API_TIMEOUT_MS || 60000);
-        const timeout = setTimeout(() => controller.abort(), Number.isFinite(timeoutMs) ? timeoutMs : 60000);
+        const timeout = setTimeout(() => controller.abort(), Number.isFinite(timeoutMs) ? timeoutMs : defaultTimeout);
         try {
-            const model = await resolveAlbertModel(apiKey, baseUrl);
+            const model = String(options?.model || '').trim() || await resolveAlbertModel(apiKey, baseUrl);
             options.onStatus?.({
                 phase: 'request',
                 model,
                 message: `Connexion a Albert (${model})...`
             });
-            const body = {
-                model,
-                messages: [
-                    ...(String(systemInstruction || '').trim() ? [{ role: 'system', content: String(systemInstruction || '') }] : []),
-                    {
-                        role: 'user',
-                        content: Array.isArray(options?.images) && options.images.length
-                            ? [
-                                { type: 'text', text: userText },
-                                ...options.images.map((url) => ({ type: 'image_url', image_url: { url } }))
-                            ]
-                            : userText
-                    }
-                ],
-                temperature: Number(options?.temperature ?? process.env.ALBERT_API_TEMPERATURE ?? 0.2),
-                max_tokens: Number(options?.maxOutputTokens ?? options?.numPredict ?? process.env.ALBERT_API_MAX_TOKENS ?? 900)
+            const buildBody = (includeJsonFormat) => {
+                const payload = {
+                    model,
+                    messages: [
+                        ...(String(systemInstruction || '').trim() ? [{ role: 'system', content: String(systemInstruction || '') }] : []),
+                        {
+                            role: 'user',
+                            content: allImages.length > 0
+                                ? [
+                                    { type: 'text', text: userText || 'Analyse cette image.' },
+                                    ...allImages.map((url) => ({ type: 'image_url', image_url: { url } }))
+                                ]
+                                : userText
+                        }
+                    ],
+                    temperature: Number(options?.temperature ?? process.env.ALBERT_API_TEMPERATURE ?? 0.2),
+                    max_tokens: Number(options?.maxOutputTokens ?? options?.numPredict ?? process.env.ALBERT_API_MAX_TOKENS ?? (allImages.length > 0 ? 2200 : 900))
+                };
+                if (includeJsonFormat && options?.responseMimeType === 'application/json') {
+                    payload.response_format = { type: 'json_object' };
+                }
+                return payload;
             };
-            if (options?.responseMimeType === 'application/json') {
-                body.response_format = { type: 'json_object' };
-            }
-            const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+            const sendAlbert = async (includeJsonFormat) => fetch(`${baseUrl}/v1/chat/completions`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${apiKey}`
                 },
                 signal: controller.signal,
-                body: JSON.stringify(body)
+                body: JSON.stringify(buildBody(includeJsonFormat))
             });
+            let response = await sendAlbert(true);
+            if (!response.ok && (response.status === 400 || response.status === 422) && options?.responseMimeType === 'application/json') {
+                response = await sendAlbert(false);
+            }
             if (!response.ok) {
                 const errText = await response.text().catch(() => '');
                 throw new Error(`ALBERT_HTTP_${response.status}: ${errText.slice(0, 500)}`);

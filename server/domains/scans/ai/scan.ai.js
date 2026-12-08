@@ -3,6 +3,32 @@ const AIEngine = require('../../../core/ai.engine');
 const OCREngine = require('../../../core/ocr.engine'); 
 const StructureDrive = require('../../structure/experts/structure.drive'); 
 const { preprocessForScan, splitIntoZones } = require('./image.preprocess');
+let sharpLib = null;
+try {
+    sharpLib = require('sharp');
+} catch (_) {
+    sharpLib = null;
+}
+
+const prepareVisionJpegB64 = async (base64Image = '', { rotateClassroomLandscape = false, maxSide = 1600 } = {}) => {
+    const raw = String(base64Image || '').trim();
+    if (!raw || !sharpLib) return raw;
+    try {
+        const buf = Buffer.from(raw, 'base64');
+        const meta = await sharpLib(buf, { failOnError: false }).metadata();
+        let pipeline = sharpLib(buf, { failOnError: false }).rotate();
+        if (rotateClassroomLandscape && Number(meta?.width || 0) > Number(meta?.height || 0)) {
+            pipeline = sharpLib(buf, { failOnError: false }).rotate(-90);
+        }
+        const out = await pipeline
+            .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 88, mozjpeg: true })
+            .toBuffer();
+        return out.toString('base64');
+    } catch (_) {
+        return raw;
+    }
+};
 
 const streamToBuffer = async (stream) => {
     const chunks = [];
@@ -148,6 +174,7 @@ const buildCanonicalVariants = ({ literal = '', orthography = '', feedback = '' 
 
 const ScanAI = {
     correctCopy: async (copyUrl, subjectUrls, instructions, studentList, options = {}) => {
+        const provider = String(options?.provider || process.env.SCAN_AI_PROVIDER || 'albert').toLowerCase().trim();
         const scanAiV2Enabled = String(process.env.SCAN_AI_V2 || 'true').toLowerCase() !== 'false';
         const zoneSplitEnabled = String(process.env.SCAN_ZONE_SPLIT || 'false').toLowerCase() !== 'false';
         const envOcrMode = String(process.env.SCAN_OCR_MODE || '').trim().toLowerCase();
@@ -159,7 +186,9 @@ const ScanAI = {
         const seedTranscription = String(options.seedTranscription || '').trim();
         const threeTabPipelineEnabled = String(process.env.SCAN_THREE_TAB_PIPELINE || 'true').toLowerCase() !== 'false';
         const teacherId = String(options?.teacherId || '').trim();
-        console.log(`👁️ [SCAN-AI] Correction V2=${scanAiV2Enabled ? 'ON' : 'OFF'} (3 passes)...`);
+        const studentNameHint = String(options?.studentNameHint || '').trim();
+        const isClassroomScan = options?.isClassroomScan === true;
+        console.log(`👁️ [SCAN-AI] Correction provider=${provider} V2=${scanAiV2Enabled ? 'ON' : 'OFF'}...`);
 
         const rosterText = studentList.map(s => `${s.firstName} ${s.lastName}`).join(', ');
 
@@ -183,7 +212,147 @@ const ScanAI = {
         };
 
         const copyB64 = await getImageData(copyUrl);
-        if (!copyB64) return { studentName: "Erreur", grade: "?", appreciation: "Image non chargée" };
+        if (!copyB64) return { studentName: studentNameHint || "Erreur", grade: "?", appreciation: "Image non chargée", source: provider };
+
+        if (provider === 'albert') {
+            try {
+                const uprightCopyB64 = await prepareVisionJpegB64(copyB64, {
+                    rotateClassroomLandscape: isClassroomScan,
+                    maxSide: 1600
+                });
+                const rawSubjectB64List = await Promise.all((subjectUrls || []).slice(0, 2).map(getImageData));
+                const subjectVisionB64List = await Promise.all(
+                    rawSubjectB64List.filter(Boolean).map((b64) => prepareVisionJpegB64(b64, { maxSide: 1400 }))
+                );
+                const albertSystem = `Tu es un PROFESSEUR CORRECTEUR francophone rigoureux (Albert).
+MISSION : lire attentivement la copie manuscrite d'un élève (et le sujet s'il est joint), transcrire fidèlement ce qu'il a écrit, relever ses fautes d'orthographe/syntaxe, puis donner une correction précise et bienveillante selon les consignes du professeur.
+
+RÈGLES STRICTES :
+1) Priorité absolue à ce qui est réellement écrit sur l'image de la copie. N'invente jamais de texte absent.
+2) "literalTranscription" = transcription fidèle ligne par ligne, sans corriger l'orthographe. Si un mot est incertain : [mot?]. Si illisible : [illisible]. Interdiction de résumer.
+3) "orthographyCorrected" = même texte complet avec seulement l'orthographe et la grammaire corrigées (ne pas réécrire les idées).
+4) "spellingMistakes" = liste des principales fautes relevées : [{"wrong":"...","correct":"...","context":"..."}].
+5) "questionFeedback" = remarques précises et actionnables par question / partie.
+6) "appreciation" = appréciation globale claire et exploitable pour l'élève et le professeur.
+7) "grade" = une seule note lettre parmi : "A+", "A", "B", "C".
+8) "score20" = note sur 20 cohérente (nombre entre 0 et 20).
+9) "studentName" = nom de l'élève lu sur la copie (ou l'indice élève fourni) parmi la liste de la classe si disponible.
+
+Réponds UNIQUEMENT avec un objet JSON strict valide (sans texte avant ni après) :
+{
+  "studentName": "Prénom Nom",
+  "grade": "A+|A|B|C",
+  "score20": 14,
+  "confidence": 0.85,
+  "appreciation": "Appréciation globale concise",
+  "literalTranscription": "Transcription fidèle complète ligne par ligne",
+  "orthographyCorrected": "Texte complet avec orthographe corrigée",
+  "spellingMistakes": [{"wrong": "mot faux", "correct": "mot juste", "context": "extrait"}],
+  "questionFeedback": ["Q1 : ...", "Q2 : ..."]
+}`;
+                const promptLines = [
+                    `Consignes du professeur :\n${String(instructions || defaultInstructions).trim()}`,
+                    studentNameHint ? `Indice élève (scanner de classe) : ${studentNameHint}` : '',
+                    rosterText ? `Liste des élèves de la classe : [${rosterText}]` : '',
+                    subjectVisionB64List.length > 0
+                        ? `Les ${subjectVisionB64List.length} première(s) image(s) correspondent au sujet / barème. La DERNIÈRE image est la copie de l'élève à corriger.`
+                        : `L'image jointe est la copie de l'élève à corriger.`
+                ].filter(Boolean).join('\n\n');
+
+                const albertParts = [
+                    { text: promptLines },
+                    ...subjectVisionB64List.map((b64) => ({ inlineData: { mimeType: 'image/jpeg', data: b64 } })),
+                    { inlineData: { mimeType: 'image/jpeg', data: uprightCopyB64 } }
+                ];
+
+                let raw = await AIEngine.ask(albertParts, albertSystem, {
+                    provider: 'albert',
+                    teacherId,
+                    route: '/api/scans/correct',
+                    feature: 'scan_albert_vision',
+                    responseMimeType: 'application/json',
+                    temperature: 0.15,
+                    maxOutputTokens: 2400,
+                    timeoutMs: 95000
+                });
+                let parsed = parseOrFirstObject(raw);
+                if (!parsed || (!parsed.literaltranscription && !parsed.orthographycorrected && !parsed.appreciation)) {
+                    raw = await AIEngine.ask(albertParts, albertSystem, {
+                        provider: 'albert',
+                        teacherId,
+                        route: '/api/scans/correct',
+                        feature: 'scan_albert_vision_retry',
+                        temperature: 0.1,
+                        maxOutputTokens: 2400,
+                        timeoutMs: 95000
+                    });
+                    parsed = parseOrFirstObject(raw);
+                }
+
+                if (!parsed || (!parsed.literaltranscription && !parsed.orthographycorrected && !parsed.appreciation && raw === '[]')) {
+                    throw new Error('Albert Vision n’a renvoyé aucune réponse exploitable.');
+                }
+
+                const studentName = String(parsed.studentname || studentNameHint || '').trim() || 'Inconnu';
+                let literalTranscription = String(parsed.literaltranscription || parsed.literal_transcription || '').trim();
+                let orthographyCorrected = String(parsed.orthographycorrected || parsed.orthography_corrected || parsed.transcription || '').trim();
+                if (!literalTranscription) literalTranscription = orthographyCorrected || fallbackText(raw) || '[illisible]';
+                if (!orthographyCorrected) orthographyCorrected = literalTranscription;
+                const spellingMistakes = normalizeMistakes(parsed.spellingmistakes || parsed.spelling_mistakes || parsed.mistakes);
+                const questionFeedback = Array.isArray(parsed.questionfeedback || parsed.question_feedback)
+                    ? (parsed.questionfeedback || parsed.question_feedback).map((v) => String(v || '').trim()).filter(Boolean)
+                    : [];
+                const appreciation = String(parsed.appreciation || '').trim() || 'Pas d’avis.';
+                const gradeRaw = String(parsed.grade || 'B').trim().toUpperCase();
+                const grade = ['A+', 'A', 'B', 'C'].includes(gradeRaw) ? gradeRaw : 'B';
+                const score20 = Number.isFinite(Number(parsed.score20)) ? Number(parsed.score20) : null;
+                const confidence = Number.isFinite(Number(parsed.confidence)) ? Number(parsed.confidence) : null;
+
+                const substitutionRatio = computeSubstitutionRatio(literalTranscription, orthographyCorrected, spellingMistakes);
+                const qualityFlags = ['ALBERT_VISION', ...buildQualityFlags({
+                    substitutionRatio,
+                    ocrConfidence: Number(confidence),
+                    literalText: literalTranscription
+                })];
+                const feedbackText = questionFeedback.length
+                    ? questionFeedback.map((fb, idx) => `Q${idx + 1}. ${fb}`).join('\n')
+                    : appreciation;
+
+                return {
+                    source: 'albert',
+                    studentName,
+                    grade,
+                    score20,
+                    appreciation,
+                    transcription: orthographyCorrected,
+                    literalTranscription,
+                    spellingMistakes,
+                    questionFeedback,
+                    transcriptionVariants: buildCanonicalVariants({
+                        literal: literalTranscription,
+                        orthography: orthographyCorrected,
+                        feedback: feedbackText
+                    }),
+                    qualityFlags,
+                    ocrConfidence: confidence
+                };
+            } catch (albertErr) {
+                console.error('❌ [SCAN-AI][Albert] failure:', albertErr.message);
+                return {
+                    source: 'albert',
+                    studentName: studentNameHint || 'Erreur',
+                    grade: '?',
+                    score20: null,
+                    appreciation: `Échec analyse Albert : ${albertErr.message}`,
+                    transcription: 'Impossible de générer la correction Albert.',
+                    literalTranscription: '',
+                    spellingMistakes: [],
+                    questionFeedback: [],
+                    qualityFlags: ['ALBERT_ERROR'],
+                    ocrConfidence: null
+                };
+            }
+        }
 
         const preprocess = scanAiV2Enabled
             ? await preprocessForScan(copyB64, { upscale })

@@ -1,6 +1,7 @@
 // @signatures: ProfScansRouter, sessions, upload
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const { ScanSession, Student, ClassroomScan, Classroom } = require('../models/prof.models');
 const ProfDrive = require('../core/drive.prof');
@@ -9,6 +10,39 @@ const MistakeService = require('../../services/mistake.service');
 const multer = require('multer');
 const fs = require('fs');
 const { Readable } = require('stream');
+let sharpLib = null;
+try {
+    sharpLib = require('sharp');
+} catch (_) {
+    sharpLib = null;
+}
+
+const ScanSessionShare = mongoose.models.ScanSessionShare || mongoose.model('ScanSessionShare', new mongoose.Schema({
+    token: { type: String, required: true, unique: true, index: true },
+    sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScanSession', required: true, index: true },
+    createdAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date, required: true, index: { expires: 0 } }
+}));
+
+function resolvePublicOrigin(req) {
+    const envBase = String(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+    if (envBase && /^https?:\/\//i.test(envBase)) return envBase;
+    const rawHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const rawProto = String(req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
+    const proto = isLocal ? (rawProto || 'http') : 'https';
+    return `${proto}://${rawHost}`;
+}
+
+function escapeShareHtml(value = '') {
+    return String(value || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
 const upload = multer({ dest: 'public/uploads/temp' });
 const defaultAiInstructions = `Objectif prioritaire: comprendre le sens réel de ce que l'élève a écrit.
 Ne pas corriger l'orthographe pour l'instant.
@@ -790,37 +824,101 @@ function buildManualImportPayload(raw = '', session) {
     });
 }
 
-async function buildCorrectionForCopy(session, copyUrl, roster, students) {
+function inferCorrectionSource(entry = {}) {
+    const explicit = String(entry?.source || '').trim().toLowerCase();
+    if (explicit === 'albert' || explicit === 'chatgpt' || explicit === 'gemini') return explicit;
+    const flags = Array.isArray(entry?.qualityFlags) ? entry.qualityFlags : [];
+    if (flags.includes('MANUAL_IMPORT')) return 'chatgpt';
+    if (flags.includes('ALBERT_VISION') || flags.includes('ALBERT_ERROR')) return 'albert';
+    return 'gemini';
+}
+
+function extractComparisonSnapshot(entry = {}, source = 'albert') {
+    return {
+        source,
+        correctedAt: entry?.correctedAt || new Date().toISOString(),
+        studentName: String(entry?.studentName || 'Inconnu'),
+        studentId: entry?.studentId || null,
+        studentClass: String(entry?.studentClass || ''),
+        isLycee: Boolean(entry?.isLycee),
+        grade: String(entry?.grade || 'B'),
+        score20: Number.isFinite(Number(entry?.score20)) ? Number(entry.score20) : null,
+        appreciation: String(entry?.appreciation || "Pas d'avis."),
+        transcription: String(entry?.transcription || '...'),
+        literalTranscription: String(entry?.literalTranscription || ''),
+        spellingMistakes: Array.isArray(entry?.spellingMistakes) ? entry.spellingMistakes : [],
+        questionFeedback: Array.isArray(entry?.questionFeedback) ? entry.questionFeedback : [],
+        transcriptionVariants: entry?.transcriptionVariants || null,
+        qualityFlags: Array.isArray(entry?.qualityFlags) ? entry.qualityFlags : [],
+        ocrConfidence: Number.isFinite(Number(entry?.ocrConfidence)) ? Number(entry.ocrConfidence) : null,
+        mistakes: Array.isArray(entry?.mistakes) ? entry.mistakes : (Array.isArray(entry?.spellingMistakes) ? entry.spellingMistakes : [])
+    };
+}
+
+function mergeCorrectionBySource(existingEntry, newEntry, source = 'albert') {
+    const aiResults = existingEntry?.aiResults && typeof existingEntry.aiResults === 'object'
+        ? { ...existingEntry.aiResults }
+        : {};
+    if (existingEntry && Object.keys(aiResults).length === 0) {
+        const prevSource = inferCorrectionSource(existingEntry);
+        aiResults[prevSource] = extractComparisonSnapshot(existingEntry, prevSource);
+    }
+    aiResults[source] = extractComparisonSnapshot(newEntry, source);
+    return {
+        ...newEntry,
+        source,
+        correctedAt: aiResults[source].correctedAt,
+        aiResults
+    };
+}
+
+async function buildCorrectionForCopy(session, copyUrl, roster, students, options = {}) {
     if (!String(copyUrl).includes('/proxy/')) return null;
+    let linkedScan = null;
+    let studentNameHint = '';
+    try {
+        linkedScan = await ClassroomScan.findOne({ imageUrl: copyUrl }).lean();
+        if (linkedScan) {
+            if (linkedScan.studentId) {
+                const byId = roster.find((s) => String(s.id) === String(linkedScan.studentId));
+                if (byId?.fullName) studentNameHint = byId.fullName;
+            }
+            if (!studentNameHint && linkedScan.studentName) {
+                studentNameHint = String(linkedScan.studentName).trim();
+            }
+        }
+    } catch (_) {}
+
+    const provider = String(options?.provider || 'albert').toLowerCase().trim();
     const aiResult = await ScanAI.correctCopy(
         copyUrl,
         session.subjectUrls || [],
         session.aiInstructions || '',
         students,
-        { teacherId: String(session.teacherId || '').trim() }
+        {
+            teacherId: String(session.teacherId || '').trim(),
+            provider,
+            isClassroomScan: Boolean(linkedScan),
+            studentNameHint
+        }
     );
-    let studentName = String(aiResult.studentName || 'Inconnu').trim();
+    let studentName = String(aiResult.studentName || studentNameHint || 'Inconnu').trim();
     const n = norm(studentName);
     let matched = n && n !== 'inconnu'
         ? (roster.find(s => s.fullNameNorm === n) || roster.find(s => s.fullNameNorm.includes(n) || n.includes(s.fullNameNorm)))
         : null;
-    if (!matched) {
-        try {
-            const linkedScan = await ClassroomScan.findOne({ imageUrl: copyUrl }).lean();
-            if (linkedScan) {
-                if (linkedScan.studentId) {
-                    matched = roster.find((s) => String(s.id) === String(linkedScan.studentId)) || null;
-                }
-                if (!matched && linkedScan.studentName) {
-                    const ln = norm(linkedScan.studentName);
-                    matched = roster.find((s) => s.fullNameNorm === ln)
-                        || roster.find((s) => s.fullNameNorm.includes(ln) || ln.includes(s.fullNameNorm))
-                        || null;
-                }
-                if (matched?.fullName) studentName = matched.fullName;
-                else if (linkedScan.studentName) studentName = String(linkedScan.studentName).trim();
-            }
-        } catch (_) {}
+    if (!matched && linkedScan) {
+        if (linkedScan.studentId) {
+            matched = roster.find((s) => String(s.id) === String(linkedScan.studentId)) || null;
+        }
+        if (!matched && linkedScan.studentName) {
+            const ln = norm(linkedScan.studentName);
+            matched = roster.find((s) => s.fullNameNorm === ln)
+                || roster.find((s) => s.fullNameNorm.includes(ln) || ln.includes(s.fullNameNorm))
+                || null;
+        }
+        if (matched?.fullName) studentName = matched.fullName;
+        else if (linkedScan.studentName) studentName = String(linkedScan.studentName).trim();
     }
     const studentClass = matched?.className || '';
     const studentId = matched?.id || null;
@@ -828,10 +926,11 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students) {
     const letter = sanitizeLetterGrade(aiResult.grade || 'B');
     const score20 = lycee
         ? (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : gradeToScore20(letter))
-        : null;
+        : (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : null);
 
     return {
         originalUrl: copyUrl,
+        source: String(aiResult.source || provider),
         studentName: studentName || "Inconnu",
         studentId,
         studentClass,
@@ -867,10 +966,11 @@ function buildCorrectionFromAiResult(aiResult, copyUrl, roster) {
     const letter = sanitizeLetterGrade(aiResult?.grade || 'B');
     const score20 = lycee
         ? (Number.isFinite(Number(aiResult?.score20)) ? Number(aiResult.score20) : gradeToScore20(letter))
-        : null;
+        : (Number.isFinite(Number(aiResult?.score20)) ? Number(aiResult.score20) : null);
 
     return {
         originalUrl: copyUrl,
+        source: String(aiResult?.source || 'chatgpt'),
         studentName: studentName || "Inconnu",
         studentId,
         studentClass,
@@ -895,10 +995,196 @@ function buildCorrectionFromAiResult(aiResult, copyUrl, roster) {
     };
 }
 
+// ==========================================
+// 🔗 PAGE PUBLIQUE DE TOUTES LES COPIES (CHATGPT)
+// ==========================================
+
+async function loadCopyMetaForSession(session) {
+    const copyUrls = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
+    const scanByUrl = new Map();
+    if (copyUrls.length > 0) {
+        const scans = await ClassroomScan.find({ imageUrl: { $in: copyUrls } }).lean();
+        scans.forEach((scan) => {
+            const url = String(scan.imageUrl || '').trim();
+            if (url && !scanByUrl.has(url)) scanByUrl.set(url, scan);
+        });
+    }
+    return copyUrls.map((url, idx) => {
+        const linked = scanByUrl.get(String(url || '').trim()) || null;
+        return {
+            copyIndex: idx + 1,
+            url,
+            studentName: String(linked?.studentName || '').trim() || `Copie ${idx + 1}`,
+            hasKnownStudent: Boolean(String(linked?.studentName || '').trim()),
+            pageIndex: Number(linked?.pageIndex || 1),
+            isClassroomScan: Boolean(linked),
+            correctionPrompt: String(linked?.correctionPrompt || '').trim()
+        };
+    });
+}
+
+router.post('/session-share/:sessionId', async (req, res) => {
+    try {
+        const session = await ScanSession.findById(req.params.sessionId).lean();
+        if (!session) return res.status(404).json({ error: 'Session introuvable' });
+        const copyCount = Array.isArray(session.copyUrls) ? session.copyUrls.length : 0;
+        const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
+        if (copyCount === 0 && subjectCount === 0) {
+            return res.status(400).json({ error: 'Aucune copie ou sujet dans cette session.' });
+        }
+        const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+        let share = await ScanSessionShare.findOne({ sessionId: session._id, expiresAt: { $gt: new Date() } });
+        if (share) {
+            share.expiresAt = expiresAt;
+            await share.save();
+        } else {
+            const token = crypto.randomBytes(24).toString('hex');
+            share = await ScanSessionShare.create({ token, sessionId: session._id, expiresAt });
+        }
+        const origin = resolvePublicOrigin(req);
+        const copiesMeta = await loadCopyMetaForSession(session);
+        return res.json({
+            ok: true,
+            token: share.token,
+            url: `${origin}/api/scans/session-share/${share.token}`,
+            copyCount,
+            subjectCount,
+            copiesMeta,
+            expiresAt: share.expiresAt
+        });
+    } catch (e) {
+        return res.status(500).json({ error: e.message });
+    }
+});
+
+router.get('/session-share/:token/image/:kind/:index', async (req, res) => {
+    try {
+        const share = await ScanSessionShare.findOne({ token: String(req.params.token || ''), expiresAt: { $gt: new Date() } }).lean();
+        if (!share) return res.status(404).end();
+        const session = await ScanSession.findById(share.sessionId).lean();
+        if (!session) return res.status(404).end();
+        const kind = String(req.params.kind || '').toLowerCase();
+        const idx = Number.parseInt(String(req.params.index || '-1'), 10);
+        const list = kind === 'subject'
+            ? (Array.isArray(session.subjectUrls) ? session.subjectUrls : [])
+            : (Array.isArray(session.copyUrls) ? session.copyUrls : []);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return res.status(404).end();
+
+        const targetUrl = String(list[idx] || '').trim();
+        const driveId = proxyUrlToDriveId(targetUrl);
+        if (!driveId) return res.status(404).end();
+
+        const stream = await ProfDrive.getFileStream(driveId);
+        const rawBuf = await streamToBuffer(stream);
+        let outBuf = rawBuf;
+        if (sharpLib) {
+            try {
+                const isClassroomCopy = kind === 'copy' && Boolean(await ClassroomScan.exists({ imageUrl: targetUrl }));
+                const meta = await sharpLib(rawBuf, { failOnError: false }).metadata();
+                let pipeline = sharpLib(rawBuf, { failOnError: false }).rotate();
+                if (isClassroomCopy && Number(meta?.width || 0) > Number(meta?.height || 0)) {
+                    pipeline = sharpLib(rawBuf, { failOnError: false }).rotate(-90);
+                }
+                outBuf = await pipeline
+                    .resize({ width: 1800, height: 1800, fit: 'inside', withoutEnlargement: true })
+                    .jpeg({ quality: 88, mozjpeg: true })
+                    .toBuffer();
+            } catch (_) {
+                outBuf = rawBuf;
+            }
+        }
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.send(outBuf);
+    } catch (_) {
+        if (!res.headersSent) res.status(500);
+        return res.end();
+    }
+});
+
+router.get('/session-share/:token', async (req, res) => {
+    try {
+        const share = await ScanSessionShare.findOne({ token: String(req.params.token || ''), expiresAt: { $gt: new Date() } }).lean();
+        if (!share) return res.status(404).send('Lien expiré ou introuvable.');
+        const session = await ScanSession.findById(share.sessionId).lean();
+        if (!session) return res.status(404).send('Session de copies introuvable.');
+
+        const origin = resolvePublicOrigin(req);
+        const safeToken = encodeURIComponent(share.token);
+        const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
+        const copiesMeta = await loadCopyMetaForSession(session);
+        const instructions = String(session.aiInstructions || '').trim();
+
+        const subjectsHtml = subjects.length > 0
+            ? `<section class="block subjects"><h2>📄 Sujet(s) / Barème (${subjects.length})</h2>${subjects.map((_u, i) => `
+                <figure>
+                    <figcaption>Sujet ${i + 1} / ${subjects.length}</figcaption>
+                    <img src="${origin}/api/scans/session-share/${safeToken}/image/subject/${i}" alt="Sujet ${i + 1}" loading="eager" />
+                </figure>`).join('')}</section>`
+            : '';
+
+        const copiesHtml = copiesMeta.map((copy) => {
+            const label = copy.hasKnownStudent
+                ? `Copie ${copy.copyIndex} — ${escapeShareHtml(copy.studentName)}`
+                : `Copie ${copy.copyIndex}`;
+            return `<section class="block copy" id="copie-${copy.copyIndex}">
+                <h2>✍️ ${label} <span class="idx">copyIndex: ${copy.copyIndex}</span></h2>
+                <figure>
+                    <figcaption>${label}</figcaption>
+                    <img src="${origin}/api/scans/session-share/${safeToken}/image/copy/${copy.copyIndex - 1}" alt="${label}" loading="eager" />
+                </figure>
+            </section>`;
+        }).join('');
+
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.send(`<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Copies à corriger — ${escapeShareHtml(session.title || 'Devoir')}</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#eef2f7;color:#0f172a;font-family:system-ui,-apple-system,sans-serif}
+  header{position:sticky;top:0;z-index:2;padding:20px 24px;background:#0f172a;color:#fff;border-bottom:4px solid #38bdf8}
+  header h1{margin:0;font-size:24px}
+  header p{margin:6px 0 0;color:#bae6fd;font-weight:700;font-size:14px}
+  main{width:min(1280px,100%);margin:0 auto;padding:24px}
+  .instructions{margin:0 0 24px;padding:18px 20px;background:#fffbeb;border:2px solid #f59e0b;border-radius:16px}
+  .instructions h2{margin:0 0 8px;font-size:16px;color:#92400e}
+  .instructions pre{margin:0;white-space:pre-wrap;font-family:inherit;line-height:1.5;color:#1e293b}
+  .block{margin:0 0 36px;padding:20px;background:#fff;border-radius:20px;box-shadow:0 10px 28px rgba(15,23,42,.08);break-after:page}
+  .block h2{margin:0 0 16px;padding:12px 16px;border-radius:12px;background:#1e3a8a;color:#fff;font-size:18px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  .block.subjects h2{background:#0f766e}
+  .idx{font-size:12px;font-weight:800;background:rgba(255,255,255,.18);padding:4px 10px;border-radius:999px}
+  figure{margin:0 0 16px}
+  figcaption{padding:8px 12px;background:#1e293b;color:#fff;font-weight:800;font-size:13px;border-radius:10px 10px 0 0}
+  img{display:block;width:100%;height:auto;background:#fff;border:1px solid #cbd5e1;border-top:none;border-radius:0 0 10px 10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Copies à corriger — ${escapeShareHtml(session.title || 'Devoir')}</h1>
+  <p>${escapeShareHtml(session.className || 'Classe')} · ${copiesMeta.length} copie(s) · ${subjects.length} sujet(s) · lien valable 14 jours</p>
+</header>
+<main>
+  ${instructions ? `<section class="instructions"><h2>📌 Consignes de correction du professeur</h2><pre>${escapeShareHtml(instructions)}</pre></section>` : ''}
+  ${subjectsHtml}
+  ${copiesHtml}
+</main>
+</body>
+</html>`);
+    } catch (e) {
+        return res.status(500).send('Impossible de charger la page des copies.');
+    }
+});
+
 router.post('/correct/:sessionId', async (req, res) => {
     try {
         const session = await ScanSession.findById(req.params.sessionId);
         if (!session) return res.status(404).json({ error: "Session introuvable" });
+        const provider = String(req.body?.provider || 'albert').toLowerCase().trim();
         const students = await Student.find({}, 'firstName lastName currentClass').lean();
         const roster = students.map(s => ({
             id: s._id,
@@ -907,19 +1193,24 @@ router.post('/correct/:sessionId', async (req, res) => {
             className: s.currentClass || ''
         }));
 
-        const finalResults = [];
+        const existingMap = new Map(
+            (Array.isArray(session.corrections) ? session.corrections : [])
+                .map((c) => [String(c.originalUrl || ''), c])
+        );
+
         for (const copyUrl of (session.copyUrls || [])) {
             try {
-                const one = await buildCorrectionForCopy(session, copyUrl, roster, students);
+                const one = await buildCorrectionForCopy(session, copyUrl, roster, students, { provider });
                 if (one) {
-                    finalResults.push(one);
-                    if (one.studentId) {
+                    const merged = mergeCorrectionBySource(existingMap.get(String(copyUrl)), one, provider);
+                    existingMap.set(String(copyUrl), merged);
+                    if (merged.studentId) {
                         await MistakeService.recordForStudent({
-                            studentId: one.studentId,
-                            mistakes: one.spellingMistakes || [],
+                            studentId: merged.studentId,
+                            mistakes: merged.spellingMistakes || [],
                             sourceType: 'scan',
-                            sourceRef: `${session._id}:${copyUrl}`,
-                            context: one.studentName || ''
+                            sourceRef: `${session._id}:${copyUrl}:${provider}`,
+                            context: merged.studentName || ''
                         });
                     }
                 }
@@ -927,7 +1218,10 @@ router.post('/correct/:sessionId', async (req, res) => {
                 console.error("❌ [SCANS] Corr Error:", e.message);
             }
         }
-        session.corrections = finalResults;
+        session.corrections = (session.copyUrls || [])
+            .map((url) => existingMap.get(String(url)))
+            .filter(Boolean);
+        session.markModified('corrections');
         await session.save();
         res.json(session);
     } catch (e) {
@@ -940,6 +1234,7 @@ router.post('/correct-one/:sessionId', async (req, res) => {
         const session = await ScanSession.findById(req.params.sessionId);
         if (!session) return res.status(404).json({ error: "Session introuvable" });
         const copyUrl = String(req.body?.copyUrl || '');
+        const provider = String(req.body?.provider || 'albert').toLowerCase().trim();
         if (!copyUrl) return res.status(400).json({ error: "copyUrl manquant" });
         if (!(session.copyUrls || []).includes(copyUrl)) {
             return res.status(404).json({ error: "Copie introuvable dans la session" });
@@ -952,25 +1247,28 @@ router.post('/correct-one/:sessionId', async (req, res) => {
             fullNameNorm: norm(`${s.firstName || ''} ${s.lastName || ''}`),
             className: s.currentClass || ''
         }));
-        const one = await buildCorrectionForCopy(session, copyUrl, roster, students);
+        const one = await buildCorrectionForCopy(session, copyUrl, roster, students, { provider });
         if (!one) return res.status(400).json({ error: "URL copie invalide" });
-        if (one.studentId) {
+
+        const existing = Array.isArray(session.corrections) ? [...session.corrections] : [];
+        const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
+        const merged = mergeCorrectionBySource(idx >= 0 ? existing[idx] : null, one, provider);
+        if (merged.studentId) {
             await MistakeService.recordForStudent({
-                studentId: one.studentId,
-                mistakes: one.spellingMistakes || [],
+                studentId: merged.studentId,
+                mistakes: merged.spellingMistakes || [],
                 sourceType: 'scan',
-                sourceRef: `${session._id}:${copyUrl}`,
-                context: one.studentName || ''
+                sourceRef: `${session._id}:${copyUrl}:${provider}`,
+                context: merged.studentName || ''
             });
         }
 
-        const existing = Array.isArray(session.corrections) ? session.corrections : [];
-        const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
-        if (idx >= 0) existing[idx] = one;
-        else existing.push(one);
+        if (idx >= 0) existing[idx] = merged;
+        else existing.push(merged);
         session.corrections = existing;
+        session.markModified('corrections');
         await session.save();
-        res.json({ ok: true, correction: one, session });
+        res.json({ ok: true, correction: merged, session });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -1031,11 +1329,12 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
                 context: mergedCorrection.studentName || ''
             });
         }
-        const existing = Array.isArray(session.corrections) ? session.corrections : [];
+        const existing = Array.isArray(session.corrections) ? [...session.corrections] : [];
         const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
         if (idx >= 0) existing[idx] = mergedCorrection;
         else existing.push(mergedCorrection);
         session.corrections = existing;
+        session.markModified('corrections');
         await session.save();
 
         res.json({ ok: true, variants: response, mergedCorrection, session });
@@ -1064,11 +1363,31 @@ router.post('/manual-import/:sessionId', async (req, res) => {
         );
 
         for (const row of imported) {
-            const one = buildCorrectionFromAiResult(row.aiResult, row.copyUrl, roster);
-            const merged = {
+            const one = buildCorrectionFromAiResult({ ...row.aiResult, source: 'chatgpt' }, row.copyUrl, roster);
+            if (!one.studentId) {
+                try {
+                    const linkedScan = await ClassroomScan.findOne({ imageUrl: row.copyUrl }).lean();
+                    if (linkedScan) {
+                        const matchedById = linkedScan.studentId
+                            ? roster.find((s) => String(s.id) === String(linkedScan.studentId))
+                            : null;
+                        if (matchedById) {
+                            one.studentId = matchedById.id;
+                            one.studentName = matchedById.fullName;
+                            one.studentClass = matchedById.className;
+                            one.isLycee = isLyceeClass(matchedById.className);
+                        } else if (linkedScan.studentName && norm(one.studentName) === 'inconnu') {
+                            one.studentName = String(linkedScan.studentName).trim();
+                        }
+                    }
+                } catch (_) {}
+            }
+            const rawMerged = {
                 ...one,
-                qualityFlags: ['MANUAL_IMPORT', ...(Array.isArray(one.qualityFlags) ? one.qualityFlags : [])]
+                source: 'chatgpt',
+                qualityFlags: ['MANUAL_IMPORT', 'CHATGPT', ...(Array.isArray(one.qualityFlags) ? one.qualityFlags.filter((f) => f !== 'MANUAL_IMPORT') : [])]
             };
+            const merged = mergeCorrectionBySource(existingMap.get(String(row.copyUrl)), rawMerged, 'chatgpt');
             existingMap.set(String(row.copyUrl), merged);
             if (merged.studentId) {
                 await MistakeService.recordForStudent({
@@ -1084,6 +1403,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
         session.corrections = (session.copyUrls || [])
             .map(url => existingMap.get(String(url)))
             .filter(Boolean);
+        session.markModified('corrections');
         await session.save();
         res.json({ ok: true, importedCount: imported.length, session });
     } catch (e) {
