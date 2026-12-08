@@ -953,6 +953,57 @@ const buildStudentSheetPreviewHtml = (sheet = null) => {
     return root.innerHTML;
 };
 
+// Produit une version texte 100 % lisible d'une fiche bloc (sans placeholders [[mot|indice]],
+// ni syntaxe de texte à trous) pour la copier directement dans un générateur vidéo ou chanson.
+const stripPlaceholdersForSpeech = (rawText = '') => {
+    let text = String(rawText || '').replace(/\u00a0/g, ' ');
+    // 1. Syntaxe [[Réponse attendue|Indice court]] ou [[Réponse attendue]] -> Réponse attendue
+    text = text.replace(/\[\[\s*([^|\]]+?)\s*(?:\|[^\]]*)?\]\]/g, (_match, answer) => String(answer || '').trim());
+    // 2. Syntaxe de texte à trous entre guillemets : "mot|indice", "mot_indice", "mot1"+"mot2"
+    text = text.replace(/["“«]([^"”»]+)["”»](?:\s*\+\s*["“«]([^"”»]+)["”»])*/g, (fullMatch) => {
+        if (!/[|_+]/.test(fullMatch)) return fullMatch;
+        const parsed = parseFillBlankForTest(fullMatch);
+        if (!parsed.blanks.length) return fullMatch;
+        return parsed.blanks
+            .map((blank) => (Array.isArray(blank.items) ? blank.items.filter(Boolean).join(', ') : ''))
+            .filter(Boolean)
+            .join(' ');
+    });
+    return text;
+};
+
+const buildReadableSheetCopyText = (sheet = null) => {
+    if (!sheet) return '';
+    const htmlSource = String(sheet?.sheetTextHtml || '').trim();
+    let extracted = '';
+    if (htmlSource && typeof DOMParser !== 'undefined') {
+        try {
+            const cleanHtml = buildStudentSheetPreviewHtml(sheet);
+            const doc = new DOMParser().parseFromString(`<div id="readable-sheet-copy">${cleanHtml}</div>`, 'text/html');
+            const root = doc.getElementById('readable-sheet-copy');
+            if (root) {
+                root.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+                root.querySelectorAll('div, p, li, h1, h2, h3, h4, h5, h6, tr').forEach((block) => {
+                    block.append(doc.createTextNode('\n'));
+                });
+                extracted = String(root.textContent || '');
+            }
+        } catch (_) {
+            extracted = '';
+        }
+    }
+    if (!extracted.trim()) {
+        extracted = String(sheet?.sheetText || '');
+    }
+    return stripPlaceholdersForSpeech(extracted)
+        .replace(/\r/g, '')
+        .split('\n')
+        .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+};
+
 // Les titres sont mis en forme par leur bloc, et non avec un <strong> autour
 // de toute la ligne : sinon chaque mot d'un titre deviendrait une réponse du
 // texte à trous. Cette fonction est également utilisée pendant la découpe en
@@ -2045,6 +2096,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
     const [extractingSheetText, setExtractingSheetText] = useState(false);
     const [savingSheetText, setSavingSheetText] = useState(false);
     const [uploadingSheetMedia, setUploadingSheetMedia] = useState(false);
+    const [copiedSheetBlockKey, setCopiedSheetBlockKey] = useState('');
+    const copiedSheetTimerRef = useRef(null);
     const [draggedBlockMedia, setDraggedBlockMedia] = useState(null); // { role: 'video'|'song'|'reading', index: number }
     const [dragOverBlockMedia, setDragOverBlockMedia] = useState(null);
     const [lessonSongSunoInput, setLessonSongSunoInput] = useState('');
@@ -3293,6 +3346,36 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         setSelectedSegmentLabel('');
         setSelectedSegmentTranscript('');
         refreshKnownSegments(fingerprint, step.id);
+    };
+
+    const copyReadableSheetBlock = async (targetSheet, keyId = '') => {
+        const readable = buildReadableSheetCopyText(targetSheet);
+        if (!readable) {
+            alert('Cette fiche ne contient pas encore de texte lisible à copier.');
+            return;
+        }
+        try {
+            if (navigator?.clipboard?.writeText) {
+                await navigator.clipboard.writeText(readable);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = readable;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+            }
+            const token = String(keyId || targetSheet?.id || 'copied');
+            setCopiedSheetBlockKey(token);
+            if (copiedSheetTimerRef.current) clearTimeout(copiedSheetTimerRef.current);
+            copiedSheetTimerRef.current = setTimeout(() => {
+                setCopiedSheetBlockKey((prev) => (prev === token ? '' : prev));
+            }, 1800);
+        } catch (error) {
+            alert(`Copie impossible : ${error?.message || 'accès au presse-papiers refusé'}`);
+        }
     };
 
     const isVideoFileLike = (file) => Boolean(
@@ -8458,7 +8541,26 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                             }}
                                             onDragEnd={() => setDragStepIdx(null)}
                                         >
-                                            {s.type === 'sheet' ? '📄' : s.type === 'video' ? '🎬' : s.type === 'quiz' ? '🎮' : (s.trainingMode ? '🏋️' : '❓')} {s.title || `Étape ${idx + 1}`}
+                                            <span className="min-w-0 flex-1 truncate pr-1">
+                                                {s.type === 'sheet' ? '📄' : s.type === 'video' ? '🎬' : s.type === 'quiz' ? '🎮' : (s.trainingMode ? '🏋️' : '❓')} {s.title || `Étape ${idx + 1}`}
+                                            </span>
+                                            {s.type === 'sheet' && !s.isGeneralSheetMaster && !s.informationalOnly && (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        void copyReadableSheetBlock(s, `sidebar_${s.id || idx}`);
+                                                    }}
+                                                    title="Copier le texte lisible de ce bloc (sans placeholder) pour vidéos et chansons"
+                                                    className={`mr-7 shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-black uppercase tracking-wide transition ${
+                                                        copiedSheetBlockKey === `sidebar_${s.id || idx}`
+                                                            ? 'border-emerald-400 bg-emerald-100 text-emerald-800'
+                                                            : 'border-sky-300 bg-white text-sky-700 hover:bg-sky-50 hover:border-sky-400'
+                                                    }`}
+                                                >
+                                                    {copiedSheetBlockKey === `sidebar_${s.id || idx}` ? '✓ Copié' : '📋 Copier'}
+                                                </button>
+                                            )}
                                             <div className="flex ml-auto gap-1">
                                                 <button className="v84-del-btn" onClick={(e) => { e.stopPropagation(); moveStepInSection(idx, -1, sec.id); }}>↑</button>
                                                 <button className="v84-del-btn" onClick={(e) => { e.stopPropagation(); moveStepInSection(idx, 1, sec.id); }}>↓</button>
@@ -9013,6 +9115,18 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                         <div className="flex items-center gap-1">
                                                                             <button
                                                                                 type="button"
+                                                                                onClick={() => void copyReadableSheetBlock(candidate, `video_block_${candidate.id || index}`)}
+                                                                                title="Copier le texte lisible de ce bloc (sans placeholder) pour la vidéo"
+                                                                                className={`rounded-lg border px-2 py-0.5 text-[11px] font-black transition ${
+                                                                                    copiedSheetBlockKey === `video_block_${candidate.id || index}`
+                                                                                        ? 'border-emerald-400 bg-emerald-100 text-emerald-800'
+                                                                                        : 'border-sky-300 bg-white text-sky-700 hover:bg-sky-50'
+                                                                                }`}
+                                                                            >
+                                                                                {copiedSheetBlockKey === `video_block_${candidate.id || index}` ? '✓ Copié' : '📋 Copier'}
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
                                                                                 disabled={prevBlockStepIndex === null}
                                                                                 onClick={() => prevBlockStepIndex !== null && swapSheetBlockMedia(index, prevBlockStepIndex, 'video')}
                                                                                 title="Monter la vidéo vers le bloc précédent"
@@ -9255,6 +9369,18 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                                             <span>Bloc {blockIndex + 1}</span>
                                                                         </span>
                                                                         <div className="flex items-center gap-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => void copyReadableSheetBlock(candidate, `song_block_${candidate.id || index}`)}
+                                                                                title="Copier le texte lisible de ce bloc (sans placeholder) pour la chanson"
+                                                                                className={`rounded-lg border px-2 py-0.5 text-[11px] font-black transition ${
+                                                                                    copiedSheetBlockKey === `song_block_${candidate.id || index}`
+                                                                                        ? 'border-emerald-400 bg-emerald-100 text-emerald-800'
+                                                                                        : 'border-sky-300 bg-white text-sky-700 hover:bg-sky-50'
+                                                                                }`}
+                                                                            >
+                                                                                {copiedSheetBlockKey === `song_block_${candidate.id || index}` ? '✓ Copié' : '📋 Copier'}
+                                                                            </button>
                                                                             <button
                                                                                 type="button"
                                                                                 disabled={prevBlockStepIndex === null}
