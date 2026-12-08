@@ -755,12 +755,17 @@ router.post('/scans/upload', scanUpload.single('file'), async (req, res) => {
             homeworkNumber = (highest?.homeworkNumber || 0) + 1;
         }
 
+        const term = [1, 2, 3].includes(Number(req.body?.term))
+            ? Number(req.body.term)
+            : (Date.now() >= Date.parse('2026-11-30T00:00:00.000Z') ? 2 : 1);
+
         const scan = await ClassroomScan.create({
             studentId: studentId && mongoose.Types.ObjectId.isValid(studentId) ? studentId : null,
             studentName: String(req.body.studentName || '').trim(),
             classId: classId && mongoose.Types.ObjectId.isValid(classId) ? classId : null,
             className: String(req.body.className || '').trim(),
             teacherId: String(req.body.teacherId || '').trim(),
+            term,
             imageUrl,
             driveFileId: driveFile.id,
             title: String(req.body.title || `Page ${pageIndex}`).trim(),

@@ -117,6 +117,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const loadSessions = async () => {
         const params = new URLSearchParams();
         if (teacherId) params.set('teacherId', teacherId);
+        if (normalizedGlobalClassId) params.set('syncClassId', normalizedGlobalClassId);
         params.set('term', String(activeTerm));
         params.set('includeUnassigned', '1');
         const res = await fetch(`/api/scans/sessions?${params.toString()}`);
@@ -322,6 +323,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         formData.append('classId', normalizedGlobalClassId);
         formData.append('className', globalClass || '');
         formData.append('teacherId', teacherId);
+        formData.append('term', String(activeTerm || 1));
         try {
             const res = await fetch('/api/scans/upload-classroom', { method: 'POST', body: formData });
             const data = await res.json();

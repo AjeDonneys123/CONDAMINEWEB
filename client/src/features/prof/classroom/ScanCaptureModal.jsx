@@ -7,6 +7,7 @@ export default function ScanCaptureModal({
     classId = '',
     className = '',
     teacherId = '',
+    activeTerm = 1,
     onOpenGallery = null,
     onScanUploaded = null,
     onExit = null
@@ -181,6 +182,7 @@ export default function ScanCaptureModal({
             if (classId) formData.append('classId', classId);
             if (className) formData.append('className', className);
             if (teacherId) formData.append('teacherId', teacherId);
+            formData.append('term', String(activeTerm || 1));
 
             setCapturing(false);
             void fetch('/api/scans/upload-classroom', {
@@ -240,6 +242,7 @@ export default function ScanCaptureModal({
             if (classId) formData.append('classId', classId);
             if (className) formData.append('className', className);
             if (teacherId) formData.append('teacherId', teacherId);
+            formData.append('term', String(activeTerm || 1));
 
             const res = await fetch('/api/scans/upload-classroom', {
                 method: 'POST',

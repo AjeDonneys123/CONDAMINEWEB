@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
-const { ScanSession, Student, ClassroomScan } = require('../models/prof.models');
+const { ScanSession, Student, ClassroomScan, Classroom } = require('../models/prof.models');
 const ProfDrive = require('../core/drive.prof');
 const ScanAI = require('../../domains/scans/ai/scan.ai');
 const MistakeService = require('../../services/mistake.service');
@@ -18,18 +18,226 @@ Rester proche des mots originaux quand ils sont lisibles.`;
  * 📸 BLOC PROF : LOGIQUE SCANS (/api/scans)
  */
 
+const TERM2_START_DATE = new Date('2026-11-30T00:00:00.000Z');
+
+function buildClassroomAssignmentKey(scan = {}) {
+    const classPart = String(scan.classId || scan.className || 'no-class').trim();
+    const assignmentPart = String(scan.assignmentInstanceId || '').trim()
+        || `hw_${Math.max(1, Number(scan.homeworkNumber) || 1)}`;
+    return `${classPart}::${assignmentPart}`;
+}
+
+async function syncClassroomScansToSessions({ teacherId = '', classId = '', term = 1 } = {}) {
+    const safeTeacherId = String(teacherId || '').trim();
+    const safeClassId = String(classId || '').trim();
+    const validClassObjectId = safeClassId && mongoose.Types.ObjectId.isValid(safeClassId) ? safeClassId : '';
+
+    if (term === 2) {
+        // Les scans de classe créés depuis le début du T2 (30 nov. 2026) sans term explicite
+        // avaient hérité de la valeur par défaut term: 1 ; on les rattache au T2.
+        await ClassroomScan.updateMany(
+            { createdAt: { $gte: TERM2_START_DATE }, $or: [{ term: { $exists: false } }, { term: 1 }] },
+            { $set: { term: 2 } }
+        );
+    }
+
+    const scopeClauses = [];
+    if (safeTeacherId) scopeClauses.push({ teacherId: safeTeacherId });
+    if (validClassObjectId) scopeClauses.push({ classId: validClassObjectId });
+
+    if (safeTeacherId && Classroom) {
+        try {
+            const ownedClasses = await Classroom.find({ teacherId: safeTeacherId }, '_id').lean();
+            const ownedIds = ownedClasses.map((c) => c._id).filter(Boolean);
+            if (ownedIds.length > 0) scopeClauses.push({ classId: { $in: ownedIds } });
+        } catch (_) {}
+    }
+
+    if (scopeClauses.length === 0) return;
+
+    const scanQuery = {
+        $and: [
+            { $or: scopeClauses },
+            term === 1
+                ? { $or: [{ term: 1 }, { term: { $exists: false } }] }
+                : { term }
+        ]
+    };
+
+    const scans = await ClassroomScan.find(scanQuery)
+        .sort({ createdAt: 1, pageIndex: 1 })
+        .lean();
+
+    if (!scans.length) return;
+
+    const classNameById = new Map();
+    const missingClassIds = Array.from(new Set(
+        scans
+            .filter((s) => s.classId && !String(s.className || '').trim())
+            .map((s) => String(s.classId))
+            .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    ));
+    if (missingClassIds.length > 0 && Classroom) {
+        try {
+            const classDocs = await Classroom.find({ _id: { $in: missingClassIds } }, 'name').lean();
+            classDocs.forEach((c) => classNameById.set(String(c._id), String(c.name || '').trim()));
+        } catch (_) {}
+    }
+
+    const groups = new Map();
+    for (const scan of scans) {
+        const url = String(scan.imageUrl || '').trim();
+        if (!url) continue;
+        const key = buildClassroomAssignmentKey(scan);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(scan);
+    }
+
+    const keys = Array.from(groups.keys());
+    const existingSessions = await ScanSession.find({ classroomAssignmentKey: { $in: keys } });
+    const existingByKey = new Map(existingSessions.map((s) => [String(s.classroomAssignmentKey), s]));
+
+    for (const [key, list] of groups.entries()) {
+        const first = list[0];
+        const copyUrls = [];
+        const seenCopy = new Set();
+        const subjectUrls = [];
+        const seenSubject = new Set();
+        const studentNames = [];
+        const seenStudents = new Set();
+
+        let assignmentName = '';
+        let correctionPrompt = '';
+        let resolvedClassId = null;
+        let resolvedClassName = '';
+        let resolvedTeacherId = safeTeacherId;
+        let homeworkNumber = 0;
+
+        for (const scan of list) {
+            const img = String(scan.imageUrl || '').trim();
+            if (img && !seenCopy.has(img)) {
+                seenCopy.add(img);
+                copyUrls.push(img);
+            }
+            const promptImg = String(scan.correctionPromptImageUrl || '').trim();
+            if (promptImg && !seenSubject.has(promptImg)) {
+                seenSubject.add(promptImg);
+                subjectUrls.push(promptImg);
+            }
+            const sName = String(scan.studentName || '').trim();
+            if (sName && !seenStudents.has(sName.toLowerCase())) {
+                seenStudents.add(sName.toLowerCase());
+                studentNames.push(sName);
+            }
+            if (!assignmentName && String(scan.assignmentName || '').trim()) {
+                assignmentName = String(scan.assignmentName).trim();
+            }
+            if (!correctionPrompt && String(scan.correctionPrompt || '').trim()) {
+                correctionPrompt = String(scan.correctionPrompt).trim();
+            }
+            if (!resolvedClassId && scan.classId) resolvedClassId = scan.classId;
+            if (!resolvedClassName && String(scan.className || '').trim()) {
+                resolvedClassName = String(scan.className).trim();
+            }
+            if (!resolvedTeacherId && String(scan.teacherId || '').trim()) {
+                resolvedTeacherId = String(scan.teacherId).trim();
+            }
+            if (!homeworkNumber && Number(scan.homeworkNumber) > 0) {
+                homeworkNumber = Number(scan.homeworkNumber);
+            }
+        }
+
+        if (!resolvedClassName && resolvedClassId) {
+            resolvedClassName = classNameById.get(String(resolvedClassId)) || '';
+        }
+
+        const studentSummary = studentNames.length > 0
+            ? (studentNames.length <= 3
+                ? studentNames.join(', ')
+                : `${studentNames.slice(0, 3).join(', ')} (+${studentNames.length - 3})`)
+            : '';
+        const defaultTitle = assignmentName
+            || `Devoir ${homeworkNumber || 1}${studentSummary ? ` · ${studentSummary}` : ''}`;
+
+        const existing = existingByKey.get(key);
+        if (!existing) {
+            await ScanSession.create({
+                title: defaultTitle,
+                teacherId: resolvedTeacherId || safeTeacherId,
+                term,
+                classId: resolvedClassId || null,
+                className: resolvedClassName,
+                date: first.createdAt || new Date(),
+                copyUrls,
+                subjectUrls,
+                aiInstructions: correctionPrompt || defaultAiInstructions,
+                classroomAssignmentKey: key,
+                isManualOnly: false
+            });
+            continue;
+        }
+
+        if (existing.archived) continue;
+
+        let dirty = false;
+        const currentCopies = Array.isArray(existing.copyUrls) ? existing.copyUrls : [];
+        const currentCopySet = new Set(currentCopies);
+        const missingCopies = copyUrls.filter((u) => !currentCopySet.has(u));
+        if (missingCopies.length > 0) {
+            existing.copyUrls = [...currentCopies, ...missingCopies];
+            dirty = true;
+        }
+
+        const currentSubjects = Array.isArray(existing.subjectUrls) ? existing.subjectUrls : [];
+        const currentSubjectSet = new Set(currentSubjects);
+        const missingSubjects = subjectUrls.filter((u) => !currentSubjectSet.has(u));
+        if (missingSubjects.length > 0) {
+            existing.subjectUrls = [...currentSubjects, ...missingSubjects];
+            dirty = true;
+        }
+
+        if (!existing.classId && resolvedClassId) {
+            existing.classId = resolvedClassId;
+            dirty = true;
+        }
+        if (!existing.className && resolvedClassName) {
+            existing.className = resolvedClassName;
+            dirty = true;
+        }
+        if (!existing.teacherId && (resolvedTeacherId || safeTeacherId)) {
+            existing.teacherId = resolvedTeacherId || safeTeacherId;
+            dirty = true;
+        }
+        if (assignmentName && existing.title !== assignmentName && /^Devoir \d+/.test(String(existing.title || ''))) {
+            existing.title = assignmentName;
+            dirty = true;
+        }
+        if (existing.term !== term && Number(first.term || 1) === term) {
+            existing.term = term;
+            dirty = true;
+        }
+
+        if (dirty) await existing.save();
+    }
+}
+
 router.get('/sessions', async (req, res) => {
     const teacherId = String(req.query?.teacherId || '').trim();
     const classId = String(req.query?.classId || '').trim();
+    const syncClassId = String(req.query?.syncClassId || classId || '').trim();
     const includeUnassigned = String(req.query?.includeUnassigned || '').trim() === '1';
-    const query = {};
+    const query = { archived: { $ne: true } };
     const term = [1, 2, 3].includes(Number(req.query?.term)) ? Number(req.query.term) : 1;
     query.term = term;
     if (term === 2) {
         const start = new Date(); start.setHours(0, 0, 0, 0);
         const end = new Date(start); end.setDate(end.getDate() + 1);
         await ScanSession.updateMany({ date: { $gte: start, $lt: end }, $or: [{ term: { $exists: false } }, { term: 1 }] }, { $set: { term: 2 } });
-        await ClassroomScan.updateMany({ createdAt: { $gte: start, $lt: end }, $or: [{ term: { $exists: false } }, { term: 1 }] }, { $set: { term: 2 } });
+    }
+    try {
+        await syncClassroomScansToSessions({ teacherId, classId: syncClassId, term });
+    } catch (syncErr) {
+        console.warn('⚠️ [SCANS] Sync ClassroomScan -> ScanSession:', syncErr.message);
     }
     if (teacherId) query.teacherId = teacherId;
     if (classId) {
@@ -140,7 +348,14 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
 
 router.delete('/sessions/:id', async (req, res) => {
     try {
-        await ScanSession.findByIdAndDelete(req.params.id);
+        const existing = await ScanSession.findById(req.params.id);
+        if (!existing) return res.json({ ok: true });
+        if (existing.classroomAssignmentKey) {
+            existing.archived = true;
+            await existing.save();
+        } else {
+            await ScanSession.findByIdAndDelete(req.params.id);
+        }
         res.json({ ok: true });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -212,12 +427,17 @@ router.post('/upload-classroom', upload.single('file'), async (req, res) => {
             homeworkNumber = (highest?.homeworkNumber || 0) + 1;
         }
 
+        const term = [1, 2, 3].includes(Number(req.body?.term))
+            ? Number(req.body.term)
+            : (Date.now() >= TERM2_START_DATE.getTime() ? 2 : 1);
+
         const scan = await ClassroomScan.create({
             studentId,
             studentName: String(req.body.studentName || '').trim(),
             classId,
             className: String(req.body.className || '').trim(),
             teacherId: String(req.body.teacherId || '').trim(),
+            term,
             imageUrl,
             driveFileId: driveFile.id,
             title: `Page ${pageIndex}`,
@@ -228,6 +448,15 @@ router.post('/upload-classroom', upload.single('file'), async (req, res) => {
             pageIndex,
             createdAt: new Date()
         });
+        try {
+            await syncClassroomScansToSessions({
+                teacherId: scan.teacherId,
+                classId: scan.classId ? String(scan.classId) : '',
+                term
+            });
+        } catch (syncErr) {
+            console.warn('⚠️ [SCANS] Sync immédiat après upload-classroom:', syncErr.message);
+        }
         try { fs.unlinkSync(req.file.path); } catch (_) {}
         res.json({ ok: true, scan });
     } catch (e) {
@@ -570,10 +799,29 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students) {
         students,
         { teacherId: String(session.teacherId || '').trim() }
     );
-    const studentName = String(aiResult.studentName || 'Inconnu').trim();
+    let studentName = String(aiResult.studentName || 'Inconnu').trim();
     const n = norm(studentName);
-    const matched = roster.find(s => s.fullNameNorm === n)
-        || roster.find(s => s.fullNameNorm.includes(n) || n.includes(s.fullNameNorm));
+    let matched = n && n !== 'inconnu'
+        ? (roster.find(s => s.fullNameNorm === n) || roster.find(s => s.fullNameNorm.includes(n) || n.includes(s.fullNameNorm)))
+        : null;
+    if (!matched) {
+        try {
+            const linkedScan = await ClassroomScan.findOne({ imageUrl: copyUrl }).lean();
+            if (linkedScan) {
+                if (linkedScan.studentId) {
+                    matched = roster.find((s) => String(s.id) === String(linkedScan.studentId)) || null;
+                }
+                if (!matched && linkedScan.studentName) {
+                    const ln = norm(linkedScan.studentName);
+                    matched = roster.find((s) => s.fullNameNorm === ln)
+                        || roster.find((s) => s.fullNameNorm.includes(ln) || ln.includes(s.fullNameNorm))
+                        || null;
+                }
+                if (matched?.fullName) studentName = matched.fullName;
+                else if (linkedScan.studentName) studentName = String(linkedScan.studentName).trim();
+            }
+        } catch (_) {}
+    }
     const studentClass = matched?.className || '';
     const studentId = matched?.id || null;
     const lycee = isLyceeClass(studentClass);

@@ -2039,6 +2039,7 @@ export default function ClassroomManager({ globalClassId, user, activeTerm = 1 }
                 classId={globalClassId}
                 className={classroomInfo?.name || ''}
                 teacherId={user?.id || user?._id || ''}
+                activeTerm={activeTerm}
                 onOpenGallery={() => handleOpenScanGallery(scanTargetStudent)}
                 onExit={() => {
                     setScanCaptureOpen(false);
