@@ -6736,9 +6736,43 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         const preservedVideos = (formData.steps || [])
             .filter((step) => step?.type === 'video')
             .map((step) => ({ ...step }));
+        const extractOwnBlockMedia = (sheet) => {
+            const items = Array.isArray(sheet?.sheetMediaItems)
+                ? sheet.sheetMediaItems
+                    .filter((media) => String(media?.url || '').trim())
+                    .map((media) => ({ ...media }))
+                : [];
+            const legacyUrl = !sheet?.sheetMediaInheritedFromGeneral ? String(sheet?.sheetMediaUrl || '').trim() : '';
+            const legacy = legacyUrl ? {
+                url: legacyUrl,
+                name: String(sheet?.sheetMediaName || ''),
+                type: String(sheet?.sheetMediaType || ''),
+                startSec: Math.max(0, Number(sheet?.sheetMediaStartSec || 0)),
+                endSec: Math.max(0, Number(sheet?.sheetMediaEndSec || 0))
+            } : null;
+            return { items, legacy, hasAny: items.length > 0 || Boolean(legacy) };
+        };
+        const previousBlockSheetsBySection = new Map();
+        let preservedBlockMediaCount = 0;
+        (formData.steps || []).forEach((candidate) => {
+            if (candidate?.type !== 'sheet' || candidate?.isGeneralSheetMaster === true || candidate?.informationalOnly === true) return;
+            const secId = String(candidate?.sectionId || '');
+            if (!secId) return;
+            const media = extractOwnBlockMedia(candidate);
+            const list = previousBlockSheetsBySection.get(secId) || [];
+            list.push({
+                tierIndex: Number(candidate?.tierIndex || 0),
+                title: String(candidate?.title || ''),
+                media,
+                used: false
+            });
+            previousBlockSheetsBySection.set(secId, list);
+            if (media.hasAny) preservedBlockMediaCount += Math.max(1, media.items.length);
+        });
+        const hasPreservedMedia = preservedVideos.length > 0 || preservedBlockMediaCount > 0;
         const hasExistingWork = (formData.steps || []).length > 0;
         if (hasExistingWork && !window.confirm(
-            `Cette génération va remplacer les fiches, questions et quiz actuels. ${preservedVideos.length ? 'Les vidéos existantes seront conservées au début de leur partie.' : ''} Continuer ?`
+            `Cette génération va remplacer les fiches, questions et quiz actuels. ${hasPreservedMedia ? 'Les vidéos, chansons et audios existants (leçons et blocs) seront conservés.' : ''} Continuer ?`
         )) return;
 
         const sections = [];
@@ -6747,11 +6781,30 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             .map((section, index) => ({ ...section, order: Number.isFinite(Number(section?.order)) ? Number(section.order) : index }))
             .sort((a, b) => Number(a.order) - Number(b.order));
         const reusedSectionIds = new Set();
+        // Réserver d'abord la synthèse finale et l'introduction pour éviter
+        // qu'une leçon ou l'introduction ne récupère le mauvais identifiant.
+        const previousFinalSection = previousSections.find((section) => /synth[eè]se\s+finale/i.test(String(section?.name || '')));
+        if (previousFinalSection?.id) reusedSectionIds.add(String(previousFinalSection.id));
+        const previousIntroSection = previousSections.find((section) => !reusedSectionIds.has(String(section.id)) && /^introduction$/i.test(String(section?.name || '').trim()))
+            || previousSections.find((section) => !reusedSectionIds.has(String(section.id)) && Number(section.order) === 0);
+        const previousLessonSections = previousSections.filter((section) => (
+            !reusedSectionIds.has(String(section.id))
+            && String(section.id) !== String(previousIntroSection?.id || '')
+        ));
         // Réutiliser l'identifiant de la section placée au même rang permet de
-        // garder les vidéos existantes attachées à leur séquence.
-        const createSection = (index, name) => {
-            const previous = previousSections.find((section) => Number(section.order) === index && !reusedSectionIds.has(String(section.id)))
-                || previousSections.find((section) => !reusedSectionIds.has(String(section.id)));
+        // garder les vidéos, chansons et médias de blocs attachés à leur leçon.
+        const createSection = (index, name, kind = 'lesson') => {
+            let previous = null;
+            if (kind === 'intro') {
+                previous = previousIntroSection && !reusedSectionIds.has(String(previousIntroSection.id))
+                    ? previousIntroSection
+                    : null;
+            } else {
+                const lessonCandidate = previousLessonSections[index - 1];
+                previous = (lessonCandidate && !reusedSectionIds.has(String(lessonCandidate.id)) ? lessonCandidate : null)
+                    || previousSections.find((section) => Number(section.order) === index && !reusedSectionIds.has(String(section.id)))
+                    || previousLessonSections.find((section) => !reusedSectionIds.has(String(section.id)));
+            }
             if (previous?.id) {
                 reusedSectionIds.add(String(previous.id));
                 return { ...previous, name, order: index };
@@ -6793,13 +6846,9 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             });
         };
 
-        const planSection = createSection(0, 'Introduction');
+        const planSection = createSection(0, 'Introduction', 'intro');
         const planSectionId = planSection.id;
         sections.push(planSection);
-        // La synthèse reçoit sa propre section : elle ne doit pas récupérer par
-        // erreur l'identifiant d'une ancienne section contenant une vidéo.
-        const previousFinalSection = previousSections.find((section) => /synth[eè]se\s+finale/i.test(String(section?.name || '')));
-        if (previousFinalSection?.id) reusedSectionIds.add(String(previousFinalSection.id));
         const finalSection = previousFinalSection?.id
             ? { ...previousFinalSection, name: 'Synthèse finale', order: parsed.parts.length + 1 }
             : { id: uid(), name: 'Synthèse finale', order: parsed.parts.length + 1, visible: true };
@@ -6807,6 +6856,9 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         const qcmBlockIndex = allGeneralBlocks.findIndex((block) => /^(?:❓\s*)?(?:NIVEAU\s+FACILE\s*[—\-–:]\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block?.text || '').trim()));
         const generalQuizBlocks = qcmBlockIndex >= 0 ? allGeneralBlocks.slice(qcmBlockIndex) : [];
         const previousMaster = (formData.steps || []).find((candidate) => candidate?.type === 'sheet' && candidate?.isGeneralSheetMaster === true);
+        const previousMasterItems = Array.isArray(previousMaster?.sheetMediaItems)
+            ? previousMaster.sheetMediaItems.filter((item) => String(item?.url || '').trim()).map((item) => ({ ...item }))
+            : [];
         const selectedGeneralMedia = generalSheetMedia || (previousMaster?.sheetMediaUrl ? {
             url: previousMaster.sheetMediaUrl,
             name: previousMaster.sheetMediaName,
@@ -6814,6 +6866,21 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             startSec: previousMaster.sheetMediaStartSec,
             endSec: previousMaster.sheetMediaEndSec
         } : null);
+        const resolvedMasterMediaItems = (() => {
+            if (!previousMasterItems.length) return [];
+            const selectedUrl = String(selectedGeneralMedia?.url || '').trim();
+            if (!selectedUrl || previousMasterItems.some((item) => String(item?.url || '').trim() === selectedUrl)) {
+                return previousMasterItems;
+            }
+            return [{
+                id: uid(),
+                url: selectedUrl,
+                name: String(selectedGeneralMedia?.name || ''),
+                type: String(selectedGeneralMedia?.type || ''),
+                startSec: Math.max(0, Number(selectedGeneralMedia?.startSec || 0)),
+                endSec: Math.max(0, Number(selectedGeneralMedia?.endSec || 0))
+            }, ...previousMasterItems];
+        })();
         const masterSheet = {
             ...emptyStep('sheet'),
             id: previousMaster?.id || uid(),
@@ -6826,6 +6893,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             generalSheetDocumentTitle: parsed.documentTitle,
             generalSheetQuizText: generalQuizBlocks.map((block) => block.text).join('\n').trim(),
             generalSheetQuizHtml: generalQuizBlocks.map((block) => block.html).join(''),
+            sheetMediaItems: resolvedMasterMediaItems,
             sheetMediaUrl: String(selectedGeneralMedia?.url || ''),
             sheetMediaName: String(selectedGeneralMedia?.name || ''),
             sheetMediaType: String(selectedGeneralMedia?.type || ''),
@@ -6849,9 +6917,10 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
         parsed.parts.forEach((part, index) => {
             const romanPart = toRomanPartNumber(index + 1);
             const lessonNumber = index + 1;
-            const section = createSection(lessonNumber, `Leçon ${lessonNumber} · ${part.title}`);
+            const section = createSection(lessonNumber, `Leçon ${lessonNumber} · ${part.title}`, 'lesson');
             const sectionId = section.id;
             sections.push(section);
+            const prevSectionBlocks = previousBlockSheetsBySection.get(String(sectionId)) || [];
             const thirds = splitSheetIntoThirds({ sheetText: part.text, sheetTextHtml: part.html });
             const quizGroup = (parsed.quizGroups || []).find((group) => String(group?.key || '') === String(lessonNumber));
             const allLessonEasy = Array.isArray(quizGroup?.questions) ? quizGroup.questions : [];
@@ -6863,8 +6932,14 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 ? parsed.mediumChoiceGroups[String(lessonNumber)]
                 : [];
             let mediumCursor = 0;
+            const createdPartSheets = [];
 
             thirds.forEach((tier, tIdx) => {
+                const matchedPrevBlock = prevSectionBlocks.find((entry) => !entry.used && entry.tierIndex === Number(tier.tierIndex))
+                    || (prevSectionBlocks[tIdx] && !prevSectionBlocks[tIdx].used ? prevSectionBlocks[tIdx] : null)
+                    || prevSectionBlocks.find((entry) => !entry.used && entry.media.hasAny);
+                if (matchedPrevBlock) matchedPrevBlock.used = true;
+                const ownMedia = matchedPrevBlock?.media?.hasAny ? matchedPrevBlock.media : null;
                 const partSheet = {
                     ...emptyStep('sheet'),
                     sectionId,
@@ -6878,13 +6953,15 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     generalSheetGenerated: true,
                     generalSheetParentId: masterSheet.id,
                     generalSheetPartIndex: index,
-                    sheetMediaUrl: masterSheet.sheetMediaUrl,
-                    sheetMediaName: masterSheet.sheetMediaName,
-                    sheetMediaType: masterSheet.sheetMediaType,
-                    sheetMediaStartSec: masterSheet.sheetMediaStartSec,
-                    sheetMediaEndSec: masterSheet.sheetMediaEndSec,
-                    sheetMediaInheritedFromGeneral: Boolean(masterSheet.sheetMediaUrl)
+                    sheetMediaItems: ownMedia ? ownMedia.items : [],
+                    sheetMediaUrl: ownMedia ? String(ownMedia.legacy?.url || '') : masterSheet.sheetMediaUrl,
+                    sheetMediaName: ownMedia ? String(ownMedia.legacy?.name || '') : masterSheet.sheetMediaName,
+                    sheetMediaType: ownMedia ? String(ownMedia.legacy?.type || '') : masterSheet.sheetMediaType,
+                    sheetMediaStartSec: ownMedia ? Number(ownMedia.legacy?.startSec || 0) : masterSheet.sheetMediaStartSec,
+                    sheetMediaEndSec: ownMedia ? Number(ownMedia.legacy?.endSec || 0) : masterSheet.sheetMediaEndSec,
+                    sheetMediaInheritedFromGeneral: ownMedia ? false : Boolean(masterSheet.sheetMediaUrl)
                 };
+                createdPartSheets.push(partSheet);
                 steps.push(partSheet);
                 const tierChoiceKey = `${lessonNumber}:${tier.tierIndex}`;
                 const explicitTierChoices = Array.isArray(parsed.mediumChoicesByTier?.[tierChoiceKey])
@@ -6911,17 +6988,72 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     explicitTierMediumQuestions || mediumQuestionBuckets[tIdx] || []
                 );
             });
+
+            // Si la nouvelle version de cette leçon a moins de blocs qu'avant,
+            // rattacher les médias (vidéos/chansons/audios) des blocs excédentaires
+            // au dernier bloc de la leçon afin qu'aucun média ne soit jamais perdu.
+            const leftoverMediaEntries = prevSectionBlocks.filter((entry) => !entry.used && entry.media.hasAny);
+            if (leftoverMediaEntries.length > 0 && createdPartSheets.length > 0) {
+                const targetSheet = createdPartSheets[createdPartSheets.length - 1];
+                const mergedItems = Array.isArray(targetSheet.sheetMediaItems) ? [...targetSheet.sheetMediaItems] : [];
+                const seenUrls = new Set(mergedItems.map((m) => String(m?.url || '').trim()).filter(Boolean));
+                if (String(targetSheet.sheetMediaUrl || '').trim() && !targetSheet.sheetMediaInheritedFromGeneral) {
+                    seenUrls.add(String(targetSheet.sheetMediaUrl).trim());
+                }
+                leftoverMediaEntries.forEach((entry) => {
+                    entry.used = true;
+                    entry.media.items.forEach((item) => {
+                        const url = String(item?.url || '').trim();
+                        if (!url || seenUrls.has(url)) return;
+                        seenUrls.add(url);
+                        mergedItems.push(item);
+                    });
+                    if (entry.media.legacy?.url && !seenUrls.has(entry.media.legacy.url)) {
+                        seenUrls.add(entry.media.legacy.url);
+                        mergedItems.push({ id: uid(), ...entry.media.legacy });
+                    }
+                });
+                targetSheet.sheetMediaItems = mergedItems;
+                if (mergedItems.length > 0 && targetSheet.sheetMediaInheritedFromGeneral) {
+                    targetSheet.sheetMediaUrl = '';
+                    targetSheet.sheetMediaName = '';
+                    targetSheet.sheetMediaType = '';
+                    targetSheet.sheetMediaStartSec = 0;
+                    targetSheet.sheetMediaEndSec = 0;
+                    targetSheet.sheetMediaInheritedFromGeneral = false;
+                }
+            }
         });
         sections.push(finalSection);
 
-        // Une vidéo est une ressource indépendante de la fiche : elle ne doit
-        // jamais être remplacée par une régénération. Les sections restantes
-        // qui contiennent une vidéo sont donc aussi conservées.
+        // Une vidéo ou un média de bloc (vidéo, chanson, lecture audio) est une
+        // ressource indépendante de la fiche : elle ne doit jamais être effacée
+        // par une régénération. Les anciennes sections contenant encore un média
+        // non réaffecté sont donc conservées.
         previousSections.forEach((previous) => {
-            const hasVideo = preservedVideos.some((video) => String(video?.sectionId || '') === String(previous.id));
-            if (!hasVideo || reusedSectionIds.has(String(previous.id))) return;
-            reusedSectionIds.add(String(previous.id));
+            const secKey = String(previous.id);
+            const hasVideo = preservedVideos.some((video) => String(video?.sectionId || '') === secKey);
+            const unusedBlockMedia = (previousBlockSheetsBySection.get(secKey) || []).filter((entry) => !entry.used && entry.media.hasAny);
+            if ((!hasVideo && unusedBlockMedia.length === 0) || reusedSectionIds.has(secKey)) return;
+            reusedSectionIds.add(secKey);
             sections.push({ ...previous, order: sections.length });
+            unusedBlockMedia.forEach((entry, idx) => {
+                entry.used = true;
+                steps.push({
+                    ...emptyStep('sheet'),
+                    sectionId: secKey,
+                    title: entry.title || `Médias conservés · Bloc ${idx + 1}`,
+                    sheetText: '',
+                    sheetTextHtml: '',
+                    sheetMediaItems: entry.media.items,
+                    sheetMediaUrl: String(entry.media.legacy?.url || ''),
+                    sheetMediaName: String(entry.media.legacy?.name || ''),
+                    sheetMediaType: String(entry.media.legacy?.type || ''),
+                    sheetMediaStartSec: Number(entry.media.legacy?.startSec || 0),
+                    sheetMediaEndSec: Number(entry.media.legacy?.endSec || 0),
+                    sheetMediaInheritedFromGeneral: false
+                });
+            });
         });
         const validSectionIds = new Set(sections.map((section) => String(section.id)));
         const videosBySection = new Map();
@@ -6953,10 +7085,15 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ sections, steps: orderedSteps })
-            }).catch((err) => console.error('Erreur auto-sauvegarde structure:', err));
-            api.post(`/learning/${formData._id}/sync-scenes`).catch(() => {});
-        }
-        if (formData.generalSheetCourseId) {
+            })
+                .then(() => {
+                    api.post(`/learning/${formData._id}/sync-scenes`).catch(() => {});
+                    if (formData.generalSheetCourseId) {
+                        api.post(`/learning/sync-by-course/${formData.generalSheetCourseId}`).catch(() => {});
+                    }
+                })
+                .catch((err) => console.error('Erreur auto-sauvegarde structure:', err));
+        } else if (formData.generalSheetCourseId) {
             api.post(`/learning/sync-by-course/${formData.generalSheetCourseId}`).catch(() => {});
         }
     };
