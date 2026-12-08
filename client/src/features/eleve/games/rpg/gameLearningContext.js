@@ -102,7 +102,10 @@ const sanitizeQuizList = (rows = [], prefix = 'quiz') => (Array.isArray(rows) ? 
 const sanitizeQuiz = (step = {}) => sanitizeQuizList(step.quizQuestions, step.id || 'quiz');
 
 const sanitizeEasyQuizFromQuestionStep = (step = {}) => {
-  const direct = sanitizeQuizList(step.easyQuizQuestions, `${step.id || 'q'}-easy`);
+  const direct = [
+    ...sanitizeQuizList(step.easyQuizQuestions, `${step.id || 'q'}-easy`),
+    ...sanitizeQuizList(step.mediumQuizQuestions, `${step.id || 'q'}-medium`)
+  ];
   if (direct.length > 0) return direct;
   const pairs = Array.isArray(step.questionAnswerPairs) ? step.questionAnswerPairs : [];
   const allAnswers = [];

@@ -185,6 +185,8 @@ const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = [])
     const sheetHtmls = [];
     const easyQuestions = [];
     const seenQuizKeys = new Set();
+    const mediumQuestions = [];
+    const seenMediumKeys = new Set();
     const fillPairs = [];
     const seenPairKeys = new Set();
 
@@ -214,6 +216,13 @@ const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = [])
                     seenQuizKeys.add(key);
                     easyQuestions.push({ ...q, id: `rev_eq_${lIdx}_${sIdx}_${qIdx}` });
                 });
+                (Array.isArray(step?.mediumQuizQuestions) ? step.mediumQuizQuestions : []).forEach((q, qIdx) => {
+                    const qText = String(q?.question || '').trim();
+                    const key = qText.toLowerCase().replace(/\s+/g, ' ');
+                    if (!qText || seenMediumKeys.has(key)) return;
+                    seenMediumKeys.add(key);
+                    mediumQuestions.push({ ...q, id: `rev_mq_${lIdx}_${sIdx}_${qIdx}` });
+                });
                 (Array.isArray(step?.questionAnswerPairs) ? step.questionAnswerPairs : []).forEach((pair, pIdx) => {
                     const pText = String(pair?.question || '').trim();
                     const key = pText.toLowerCase().replace(/\s+/g, ' ');
@@ -225,7 +234,7 @@ const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = [])
         });
     });
 
-    if (easyQuestions.length === 0 && fillPairs.length === 0) return null;
+    if (easyQuestions.length === 0 && mediumQuestions.length === 0 && fillPairs.length === 0) return null;
 
     const reviewSheetStep = {
         id: reviewTierKey,
@@ -246,6 +255,7 @@ const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = [])
         autoLinkedSheetId: reviewTierKey,
         learningDifficulty: easyQuestions.length > 0 ? 'easy' : 'medium',
         easyQuizQuestions: easyQuestions,
+        mediumQuizQuestions: mediumQuestions,
         questionAnswerPairs: fillPairs,
         tierIndex: 1,
         tierTotal: 1,

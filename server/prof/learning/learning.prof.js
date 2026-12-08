@@ -931,6 +931,7 @@ const sanitizeSteps = (steps = []) => {
                     : (step?.trainingMode === true ? 'training' : 'medium'),
                 trainingMode: step?.trainingMode === true || String(step?.learningDifficulty || '').toLowerCase() === 'training',
                 easyQuizQuestions: sanitizeQuizQuestionsList(step?.easyQuizQuestions, `easy_${idx + 1}`),
+                mediumQuizQuestions: sanitizeQuizQuestionsList(step?.mediumQuizQuestions, `medium_${idx + 1}`),
                 autoLinkedSheetId: String(step?.autoLinkedSheetId || '').trim().slice(0, 160),
                 autoLinkedSheetMode: String(step?.autoLinkedSheetMode || '').toLowerCase() === 'plan' ? 'plan' : 'full',
                 autoRevisionKind: String(step?.autoRevisionKind || '').toLowerCase() === 'plan' ? 'plan' : 'full',
@@ -2035,8 +2036,11 @@ router.get('/game-question-bank', async (req, res) => {
             (Array.isArray(module.steps) ? module.steps : []).forEach((step) => {
                 const bankList = String(step?.type || '') === 'quiz'
                     ? (Array.isArray(step?.quizQuestions) ? step.quizQuestions : [])
-                    : (String(step?.type || '') === 'question' && Array.isArray(step?.easyQuizQuestions)
-                        ? step.easyQuizQuestions
+                    : (String(step?.type || '') === 'question'
+                        ? [
+                            ...(Array.isArray(step?.easyQuizQuestions) ? step.easyQuizQuestions : []),
+                            ...(Array.isArray(step?.mediumQuizQuestions) ? step.mediumQuizQuestions : [])
+                        ]
                         : []);
                 bankList.forEach((question) => {
                     if (!String(question?.question || '').trim()) return;
@@ -2446,6 +2450,9 @@ router.patch('/:id/step-data', async (req, res) => {
         }
         if (Array.isArray(patch.easyQuizQuestions)) {
             target.easyQuizQuestions = sanitizeQuizQuestionsList(patch.easyQuizQuestions, `easy_${idx + 1}`);
+        }
+        if (Array.isArray(patch.mediumQuizQuestions)) {
+            target.mediumQuizQuestions = sanitizeQuizQuestionsList(patch.mediumQuizQuestions, `medium_${idx + 1}`);
         }
         if (patch.startSec !== undefined) {
             target.startSec = Math.max(0, Number(patch.startSec || 0));

@@ -1350,8 +1350,23 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
     });
     const mediumChoiceGroups = new Map();
     const mediumChoicesByTier = new Map();
+    const mediumQuizGroups = [];
+    const mediumQuizByTier = new Map();
     let currentMediumLessonKey = '1';
     let currentMediumTierKey = '';
+    let mediumQuizGroup = null;
+    let mediumQuizQuestion = null;
+    const ensureMediumQuizGroup = (key = '') => {
+        if (mediumQuizGroup && mediumQuizGroup.key === String(key || '1')) return mediumQuizGroup;
+        const found = mediumQuizGroups.find((g) => g.key === String(key || '1'));
+        if (found) {
+            mediumQuizGroup = found;
+            return mediumQuizGroup;
+        }
+        mediumQuizGroup = { key: String(key || '1'), title: '', questions: [] };
+        mediumQuizGroups.push(mediumQuizGroup);
+        return mediumQuizGroup;
+    };
     mediumBlocks.forEach((block) => {
         const text = String(block.text || '').trim();
         if (!text) return;
@@ -1361,8 +1376,37 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
             currentMediumLessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
             const tierMatch = String(lessonMatch[2] || '').match(/(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*(\d+)/i);
             currentMediumTierKey = tierMatch ? `${currentMediumLessonKey}:${Number(tierMatch[1])}` : '';
+            ensureMediumQuizGroup(currentMediumLessonKey);
+            mediumQuizQuestion = null;
             return;
         }
+        const standaloneMediumTier = text.match(/^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
+        if (standaloneMediumTier) {
+            currentMediumTierKey = `${currentMediumLessonKey}:${Number(standaloneMediumTier[1])}`;
+            mediumQuizQuestion = null;
+            return;
+        }
+        // Nouveau format : Niveau Moyen — Questions précises (1- ... a) b) c) d))
+        const medQuestionMatch = text.match(/^\d+\s*[.)\-]\s*(.+)$/);
+        if (medQuestionMatch) {
+            mediumQuizQuestion = { id: uid(), question: String(medQuestionMatch[1] || '').trim(), choices: [], correctIndex: -1 };
+            ensureMediumQuizGroup(currentMediumLessonKey).questions.push(mediumQuizQuestion);
+            if (currentMediumTierKey) {
+                const list = mediumQuizByTier.get(currentMediumTierKey) || [];
+                list.push(mediumQuizQuestion);
+                mediumQuizByTier.set(currentMediumTierKey, list);
+            }
+            return;
+        }
+        const medChoiceMatch = text.match(/^(?:[-•]\s*)?([A-D])\s*[.)\-]\s*(.+)$/i);
+        if (medChoiceMatch && mediumQuizQuestion) {
+            const choice = String(medChoiceMatch[2] || '').trim();
+            const choiceIndex = mediumQuizQuestion.choices.length;
+            mediumQuizQuestion.choices.push(choice);
+            if (/<(?:strong|b)\b/i.test(String(block.html || ''))) mediumQuizQuestion.correctIndex = choiceIndex;
+            return;
+        }
+        // Rétrocompatibilité : ancien format CHOIX : a | b | c | d
         const choicesMatch = text.match(/^CHOIX\s*:\s*(.+)$/i);
         if (choicesMatch) {
             const opts = String(choicesMatch[1] || '')
@@ -1383,10 +1427,19 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
             }
         }
     });
+    mediumQuizGroups.forEach((group) => {
+        group.questions = cleanQuizList(group.questions);
+    });
+    const cleanedMediumQuizByTier = {};
+    mediumQuizByTier.forEach((list, key) => {
+        cleanedMediumQuizByTier[key] = cleanQuizList(list);
+    });
     return {
         documentTitle: firstContent,
         quizGroups,
         quizByTier: cleanedQuizByTier,
+        mediumQuizGroups,
+        mediumQuizByTier: cleanedMediumQuizByTier,
         mediumChoiceGroups: Object.fromEntries(mediumChoiceGroups.entries()),
         mediumChoicesByTier: Object.fromEntries(mediumChoicesByTier.entries()),
         parts: parts.map((part) => ({
@@ -6705,12 +6758,15 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             }
             return { id: uid(), name, order: index, visible: true };
         };
-        const addLinkedQuestion = (sheetStep, mode = 'full', title = '', mediumChoices = [], distractorPool = [], easyQuestions = [], tierMeta = {}) => {
+        const addLinkedQuestion = (sheetStep, mode = 'full', title = '', mediumChoices = [], distractorPool = [], easyQuestions = [], tierMeta = {}, mediumQuestions = []) => {
             const revision = sheetToRevisionQuestion(sheetStep, mode);
             const blankChoices = buildBlankChoicesForQuestion(revision.text, mediumChoices, distractorPool, { autoFill: true });
             const resolvedEasy = Array.isArray(easyQuestions) && easyQuestions.length > 0
                 ? padQuizQuestions(easyQuestions)
                 : buildAutoEasyQcmFromSheet(sheetStep, distractorPool);
+            const resolvedMedium = Array.isArray(mediumQuestions) && mediumQuestions.length > 0
+                ? padQuizQuestions(mediumQuestions)
+                : [];
             steps.push({
                 ...emptyStep('question'),
                 sectionId: sheetStep.sectionId,
@@ -6725,6 +6781,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 sourceSheetUrl: `sheet:${sheetStep.id}`,
                 questionCount: 1,
                 easyQuizQuestions: resolvedEasy,
+                mediumQuizQuestions: resolvedMedium,
                 questionAnswerPairs: [{
                     question: revision.text,
                     answer: '',
@@ -6799,6 +6856,9 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             const quizGroup = (parsed.quizGroups || []).find((group) => String(group?.key || '') === String(lessonNumber));
             const allLessonEasy = Array.isArray(quizGroup?.questions) ? quizGroup.questions : [];
             const easyBuckets = splitArrayIntoThirds(allLessonEasy, thirds.length);
+            const mediumQuizGroup = (parsed.mediumQuizGroups || []).find((group) => String(group?.key || '') === String(lessonNumber));
+            const allLessonMediumQuestions = Array.isArray(mediumQuizGroup?.questions) ? mediumQuizGroup.questions : [];
+            const mediumQuestionBuckets = splitArrayIntoThirds(allLessonMediumQuestions, thirds.length);
             const allLessonMediumChoices = Array.isArray(parsed.mediumChoiceGroups?.[String(lessonNumber)])
                 ? parsed.mediumChoiceGroups[String(lessonNumber)]
                 : [];
@@ -6833,6 +6893,9 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                 const explicitTierEasy = Array.isArray(parsed.quizByTier?.[tierChoiceKey]) && parsed.quizByTier[tierChoiceKey].length > 0
                     ? parsed.quizByTier[tierChoiceKey]
                     : null;
+                const explicitTierMediumQuestions = Array.isArray(parsed.mediumQuizByTier?.[tierChoiceKey]) && parsed.mediumQuizByTier[tierChoiceKey].length > 0
+                    ? parsed.mediumQuizByTier[tierChoiceKey]
+                    : null;
                 const blankCount = parseFillBlankForTest(sheetToFillBlankText(partSheet)).blanks.length;
                 const mediumChoices = explicitTierChoices
                     || allLessonMediumChoices.slice(mediumCursor, mediumCursor + blankCount);
@@ -6844,7 +6907,8 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
                     mediumChoices,
                     allPartDistractorPool,
                     explicitTierEasy || easyBuckets[tIdx] || [],
-                    { tierIndex: tier.tierIndex, tierTotal: tier.tierTotal }
+                    { tierIndex: tier.tierIndex, tierTotal: tier.tierTotal },
+                    explicitTierMediumQuestions || mediumQuestionBuckets[tIdx] || []
                 );
             });
         });
@@ -7337,37 +7401,48 @@ d)
   • INTERDICTION ABSOLUE de piocher des mots au hasard dans le reste de la fiche s'ils n'ont pas la même catégorie que la réponse attendue.
 - Chaque proposition (a, b, c, d) doit être écrite sur sa propre ligne.
 - Ne produire aucune correction séparée : la bonne réponse est uniquement identifiable grâce au gras.
-FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — TEXTE À TROUS AVEC CHOIX
-Après le dernier QCM, écrire exactement :
-NIVEAU MOYEN — TEXTE À TROUS
+FORMAT IMPÉRATIF — PARTIE 3 : NIVEAU MOYEN — QUESTIONS PRÉCISES
+Après le dernier QCM du niveau facile, écrire exactement :
+NIVEAU MOYEN — QUESTIONS PRÉCISES
 Créer un bloc par leçon puis par fraction RÉELLEMENT PRÉSENTE, miroir exact du découpage de la partie 1 :
 LEÇON 1 — BLOC D'APPRENTISSAGE 1
 [si présent] LEÇON 1 — BLOC D'APPRENTISSAGE 2
 [si présent] LEÇON 1 — BLOC D'APPRENTISSAGE 3
-- Pour chaque trou, recopier la phrase de la fiche et fournir exactement quatre choix juste dessous sous la forme « CHOIX : mot 1 | mot 2 | mot 3 | mot 4 ».
-- Côté élève, un seul trou est demandé à la fois : les 4 choix doivent TOUS s'insérer grammaticalement et logiquement dans la phrase à la place du trou (4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu, 4 noms communs de même genre/nombre pour un nom commun — JAMAIS de mot hors catégorie !).
-- Un seul choix est correct ; les 3 distracteurs doivent être plausibles et sans ambiguïté.
-- Inclure les notions fondamentales et les approfondissements.
-- L'ensemble des fractions doit couvrir toute la leçon dans chacun des niveaux.
-- Le niveau DIFFICILE sera généré automatiquement par CondaWeb à partir de ce niveau moyen en masquant les quatre choix : ne crée aucun bloc difficile séparé.
+RÈGLES STRICTES DU NIVEAU MOYEN
+- NE PAS produire de texte à trous dans ce niveau : écrire des QUESTIONS PRÉCISES, courtes, directes et 100 % autonomes (1 question = 1 notion précise du bloc, sans jamais dévoiler les réponses des autres questions du bloc).
+- Couvrir TOUT le bloc : notions fondamentales en rouge ET approfondissements en noir (en général 3 à 5 questions précises par bloc, de sorte que chaque information mise en gras dans la fiche soit interrogée au moins une fois entre Facile et Moyen).
+- Numéroter les questions :
+1-
+2-
+3-
+...
+- Chaque question comporte exactement quatre propositions sur des lignes séparées :
+a)
+b)
+c)
+d)
+- Une seule réponse est correcte : mettre en gras uniquement la bonne réponse, et toute la bonne réponse (sans indice placeholder).
+- Même règle absolue de cohérence des 4 choix que pour le niveau facile : 4 propositions de la MÊME catégorie sémantique et grammaticale (4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu, 4 notions/causes/définitions comparables pour une notion — JAMAIS de mot hors catégorie).
+- Ne produire aucune correction séparée : la bonne réponse est uniquement identifiable grâce au gras.
+- Le niveau DIFFICILE (texte à trous sans choix, avec masquage des autres trous pour éviter tout indice) sera généré automatiquement par CondaWeb à partir des mots en gras **[[Réponse attendue|Indice court]]** de la PARTIE 1 (Superfiche) : ne crée aucun bloc difficile séparé et aucune ligne CHOIX.
 À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire avant le titre de la fiche.
-À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire après la dernière ligne CHOIX du niveau moyen.
+À l'intérieur du bloc FICHE CONDAWEB, ne rien écrire après la dernière proposition d) du niveau moyen.
 
 VÉRIFICATION AVANT DE RÉPONDRE
 - Le titre et tout le contenu portent bien sur « ${chapterTitle} ».
 - Chaque slide « Leçon n » de la trace écrite correspond à une et une seule grande partie, dans le même ordre.
 - Les autres slides ont seulement servi à illustrer ou préciser la leçon concernée, sans modifier le plan.
-- Chaque mot ou expression en gras dans la fiche comporte obligatoirement son indice sous la forme **[[Réponse attendue|Indice court]]** (ex. **[[1789|Date]]**, **[[Athènes|Cité]]**).
+- Chaque mot ou expression en gras dans la fiche comporte obligatoirement son indice sous la forme **[[Réponse attendue|Indice court]]** (ex. **[[1789|Date]]**, **[[Athènes|Cité]]**) car CondaWeb s'en sert pour générer automatiquement le niveau DIFFICILE (texte à trous sans choix).
 - Chaque leçon est organisée en blocs de 3 à 5 informations atomiques grâce aux marqueurs explicites === BLOC D'APPRENTISSAGE 1 ===, === BLOC D'APPRENTISSAGE 2 === et, si nécessaire, === BLOC D'APPRENTISSAGE 3 ===.
 - En 3e/2de, les sous-parties utiles ont été décidées à partir du sens de la leçon et des objectifs du programme, sans nombre imposé ni découpage artificiel ; lorsqu'elles existent, elles forment un plan argumentatif cohérent, aucun bloc d'apprentissage ne les coupe et les exercices respectent les mêmes frontières.
 - Toute liste importante est décomposée et chacun de ses éléments apparaît comme réponse attendue dans les exercices.
 - Chaque information mise en gras dans la fiche est interrogée au moins une fois dans le niveau FACILE ou MOYEN ; aucune connaissance exigible ne reste seulement décorative dans le texte.
 - Chaque fraction de la fiche possède son correspondant exact dans le NIVEAU FACILE et le NIVEAU MOYEN, et aucun bloc correspondant ne manque.
 - L'essentiel (notions fondamentales en gras rouge) est clairement distingué du secondaire (approfondissements en gras noir).
-- Dans le niveau facile, chaque question est simple, autonome, porte uniquement sur l'essentiel, et ses 4 choix sont strictement de la même catégorie (ex: 4 dates pour une date, 4 personnages pour un personnage, 4 lieux pour un lieu) ; seule la bonne réponse est en gras brut, sans indice placeholder.
-- Dans le niveau moyen, chaque trou dispose exactement de 4 choix cohérents et grammaticalement compatibles sous la forme « CHOIX : ... | ... | ... | ... ».
-- Aucun bloc difficile séparé n'est produit : CondaWeb retire automatiquement les choix du niveau moyen.
-- Chaque grande partie possède son bloc LEÇON correspondant dans le QCM et dans le niveau moyen.
+- Dans le niveau facile, chaque question est simple, autonome, porte uniquement sur l'essentiel, et ses 4 choix sont strictement de la même catégorie ; seule la bonne réponse est en gras brut, sans indice placeholder.
+- Dans le niveau moyen, il s'agit uniquement de QUESTIONS PRÉCISES autonomes (aucun texte à trous, aucune ligne CHOIX) couvrant tout le bloc (essentiel + approfondissements), avec 4 choix cohérents et seule la bonne réponse en gras brut, sans indice placeholder.
+- Aucun bloc difficile séparé n'est produit : CondaWeb génère automatiquement le texte à trous sans choix du niveau difficile à partir de la superfiche (partie 1).
+- Chaque grande partie possède son bloc LEÇON correspondant dans le niveau FACILE et dans le niveau MOYEN.
 - Le bloc FICHE CONDAWEB est directement copiable dans CondaWeb, sans introduction, sans sources et sans conclusion ajoutée.
 - La fiche et les exercices sont adaptés au niveau ${targetLevel || 'indiqué'} de l'élève.`;
         // L'ouverture doit être synchrone avec le clic pour ne pas être bloquée
@@ -10068,7 +10143,11 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 className={`rounded-xl border-2 px-3 py-2.5 text-left transition ${questionLevelTab === 'medium' ? 'border-blue-500 bg-blue-50 text-blue-900 shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300'}`}
                                             >
                                                 <div className="text-[12px] font-black">🔵 Moyen</div>
-                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">Texte à trous + 4 choix</span>
+                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">
+                                                    {(Array.isArray(step.mediumQuizQuestions) && step.mediumQuizQuestions.length > 0)
+                                                        ? `Questions précises (${step.mediumQuizQuestions.length})`
+                                                        : 'Questions précises / Trous'}
+                                                </span>
                                             </button>
                                             <button
                                                 type="button"
@@ -10076,7 +10155,7 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                                 className={`rounded-xl border-2 px-3 py-2.5 text-left transition ${questionLevelTab === 'hard' ? 'border-violet-500 bg-violet-50 text-violet-900 shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-violet-300'}`}
                                             >
                                                 <div className="text-[12px] font-black">🟣 Difficile</div>
-                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">Sans choix (auto)</span>
+                                                <span className="mt-0.5 block text-[10px] font-bold opacity-75">Texte à trous sans choix</span>
                                             </button>
                                         </div>
                                     </div>
@@ -10152,23 +10231,86 @@ VÉRIFICATION AVANT DE RÉPONDRE
                                         );
                                         return (
                                             <div className="mt-4 rounded-2xl border-2 border-violet-200 bg-violet-50/50 p-4">
-                                                <div className="mb-1 text-base font-black text-violet-900">🟣 Niveau difficile · généré automatiquement</div>
+                                                <div className="mb-1 text-base font-black text-violet-900">🟣 Niveau difficile · Texte à trous sans choix (généré depuis la fiche)</div>
                                                 <div className="mb-3 text-xs font-bold text-violet-800">
-                                                    Reprend exactement les trous du niveau Moyen, mais sans les 4 propositions. La correction tolère les accents, la ponctuation et 1 caractère d’écart, et enregistre les mots mal orthographiés dans les mots à apprendre de l’élève.
+                                                    Généré automatiquement à partir des mots en gras de la fiche du bloc, sans propositions et avec masquage des autres trous non encore trouvés ([ … ]) pour éviter tout spoil. La correction tolère les accents, la ponctuation et 1 caractère d’écart.
                                                 </div>
                                                 {firstFill ? (
                                                     <FillBlankStudentTester key={`hard_preview_${step.id}_${firstFill}`} question={firstFill} onClose={() => setQuestionLevelTab('medium')} />
                                                 ) : (
                                                     <div className="rounded-xl border border-violet-200 bg-white p-3 text-xs font-bold text-slate-500">
-                                                        Configure d’abord le texte à trous dans l’onglet « 🔵 Moyen ».
+                                                        Aucun texte à trous généré pour ce bloc.
                                                     </div>
                                                 )}
                                             </div>
                                         );
                                     })()}
 
-                                    {questionLevelTab === 'medium' && <>
-                                    <div className="hw-section-title mt-4">🔵 Niveau moyen · Texte à trous et 4 choix par trou</div>
+                                    {questionLevelTab === 'medium' && (() => {
+                                        const mediumList = padQuizQuestions(step.mediumQuizQuestions || []);
+                                        const updateMediumList = (nextList) => updateStep(activeStep, { mediumQuizQuestions: nextList });
+                                        return (
+                                            <div className="mt-4 rounded-2xl border-2 border-blue-200 bg-blue-50/50 p-4">
+                                                <div className="mb-1 text-base font-black text-blue-900">🔵 Niveau moyen · Questions précises à 4 réponses (tout le bloc)</div>
+                                                <div className="mb-4 text-xs font-bold text-blue-700">
+                                                    Questions courtes et autonomes couvrant tout le bloc (essentiel + approfondissements), sans texte à trous et sans spoil des questions suivantes.
+                                                </div>
+                                                <div className="space-y-4">
+                                                    {mediumList.map((quizQuestion, questionIndex) => (
+                                                        <div key={quizQuestion.id || questionIndex} className="rounded-xl border border-blue-200 bg-white p-3 shadow-sm">
+                                                            <div className="mb-2 flex items-center gap-2">
+                                                                <span className="font-black text-blue-800">Question {questionIndex + 1}</span>
+                                                                <button
+                                                                    type="button"
+                                                                    className="v84-del-btn ml-auto"
+                                                                    onClick={() => updateMediumList(mediumList.filter((_, index) => index !== questionIndex))}
+                                                                >✕</button>
+                                                            </div>
+                                                            <textarea
+                                                                className="v84-ans-input min-h-[72px]"
+                                                                value={quizQuestion.question || ''}
+                                                                onChange={(event) => updateMediumList(mediumList.map((row, index) => index === questionIndex ? { ...row, question: event.target.value } : row))}
+                                                                placeholder="Question précise sur une notion de ce bloc d'apprentissage"
+                                                            />
+                                                            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+                                                                {[0, 1, 2, 3].map((choiceIndex) => {
+                                                                    const choice = quizQuestion.choices[choiceIndex] ?? '';
+                                                                    return (
+                                                                        <label key={choiceIndex} className={`flex items-center gap-2 rounded-xl border p-2 ${Number(quizQuestion.correctIndex) === choiceIndex ? 'border-blue-500 bg-blue-50' : 'border-slate-200 bg-white'}`}>
+                                                                            <input
+                                                                                type="radio"
+                                                                                name={`medium-correct-${step.id}-${questionIndex}`}
+                                                                                checked={Number(quizQuestion.correctIndex) === choiceIndex}
+                                                                                onChange={() => updateMediumList(mediumList.map((row, index) => index === questionIndex ? { ...row, correctIndex: choiceIndex } : row))}
+                                                                            />
+                                                                            <input
+                                                                                className="min-w-0 flex-1 bg-transparent font-bold outline-none"
+                                                                                value={choice}
+                                                                                onChange={(event) => {
+                                                                                    const choices = [...quizQuestion.choices];
+                                                                                    choices[choiceIndex] = event.target.value;
+                                                                                    updateMediumList(mediumList.map((row, index) => index === questionIndex ? { ...row, choices } : row));
+                                                                                }}
+                                                                                placeholder={`Réponse ${String.fromCharCode(65 + choiceIndex)}`}
+                                                                            />
+                                                                        </label>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="v84-add-q-btn mt-4 w-full !border-blue-300 !bg-white !text-blue-800"
+                                                    onClick={() => updateMediumList([...mediumList, { id: uid(), question: '', choices: ['', '', '', ''], correctIndex: 0 }])}
+                                                >+ Ajouter une question précise (Moyen)</button>
+                                            </div>
+                                        );
+                                    })()}
+
+                                    {questionLevelTab === 'hard' && <>
+                                    <div className="hw-section-title mt-4">🟣 Texte à trous source (utilisé pour Difficile · et ancien Moyen si aucune question précise)</div>
                                     {questionSectionsFromDb.length > 0 ? (
                                         <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-3 max-h-[440px] overflow-auto">
                                             {questionSectionsFromDb.map((section) => (

@@ -102,9 +102,16 @@ const buildCoherentStudentChoices = (expectedRaw = '', savedChoices = [], seedKe
         .map((entry) => entry.value);
 };
 
-const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) => {
-    // Reconstruit uniquement la ligne/phrase contenant targetIndex,
-    // avec les autres trous de la meme ligne affiches comme texte normal (jamais avec |indice).
+const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0, completedBlankIndexes = null) => {
+    // Reconstruit uniquement la ligne/phrase contenant targetIndex.
+    // Anti-spoil : les autres trous de la même ligne non encore validés sont masqués par "[ … ]"
+    // afin de ne jamais afficher la réponse de la question suivante.
+    const renderOtherBlank = (idx) => {
+        if (completedBlankIndexes instanceof Set && completedBlankIndexes.has(idx)) {
+            return stripPlaceholderFromChoice(blanks[idx]?.raw || '');
+        }
+        return '[ … ]';
+    };
     let before = '';
     for (let i = targetIndex; i >= 0; i -= 1) {
         const chunk = String(parts[i] || '');
@@ -114,7 +121,7 @@ const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) =>
             break;
         }
         before = chunk + before;
-        if (i > 0) before = stripPlaceholderFromChoice(blanks[i - 1]?.raw || '') + before;
+        if (i > 0) before = renderOtherBlank(i - 1) + before;
     }
     let after = '';
     for (let i = targetIndex + 1; i < parts.length; i += 1) {
@@ -125,7 +132,7 @@ const extractSingleBlankSentence = (parts = [], blanks = [], targetIndex = 0) =>
             break;
         }
         after += chunk;
-        if (i < blanks.length) after += stripPlaceholderFromChoice(blanks[i]?.raw || '');
+        if (i < blanks.length) after += renderOtherBlank(i);
     }
     const cleanBefore = before
         .replace(/^\s*(?:partie\s+)?(?:VIII|VII|VI|IV|III|II|IX|X|V|I)(?:\s*[.):\-–—]\s*|\s+)[^\n]*$/i, '')
@@ -3154,31 +3161,38 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             const stepEasyQuestions = (Array.isArray(currentStep?.easyQuizQuestions) ? currentStep.easyQuizQuestions : [])
                 .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2)
                 .map(stabilizeQuizChoiceOrder);
+            const stepMediumQuestions = (Array.isArray(currentStep?.mediumQuizQuestions) ? currentStep.mediumQuizQuestions : [])
+                .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2)
+                .map(stabilizeQuizChoiceOrder);
             const defaultMode = requestedDifficulty === 'hard'
                 ? 'hard'
                 : requestedDifficulty === 'medium'
                     ? 'medium'
                     : stepEasyQuestions.length > 0 ? 'easy' : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
             const effectiveMode = fillDifficultyOverride[stepKey] || defaultMode;
-            if (effectiveMode === 'easy' && stepEasyQuestions.length > 0) {
-                const selectedMap = easyQuizSelections[stepKey] || {};
-                const remainingIdx = stepEasyQuestions.findIndex((q, qIdx) => {
+            const activePreciseQuestions = effectiveMode === 'easy'
+                ? stepEasyQuestions
+                : (effectiveMode === 'medium' ? stepMediumQuestions : []);
+            const preciseStateKey = effectiveMode === 'medium' ? `${stepKey}::medium` : stepKey;
+            if ((effectiveMode === 'easy' || effectiveMode === 'medium') && activePreciseQuestions.length > 0) {
+                const selectedMap = easyQuizSelections[preciseStateKey] || {};
+                const remainingIdx = activePreciseQuestions.findIndex((q, qIdx) => {
                     const qKey = String(q.id || qIdx);
                     const chosen = selectedMap[qKey];
                     return !Number.isInteger(chosen) || chosen !== Number(q.correctIndex || 0);
                 });
                 if (remainingIdx >= 0) {
-                    const remainingCount = stepEasyQuestions.filter((q, qIdx) => {
+                    const remainingCount = activePreciseQuestions.filter((q, qIdx) => {
                         const qKey = String(q.id || qIdx);
                         const chosen = selectedMap[qKey];
                         return !Number.isInteger(chosen) || chosen !== Number(q.correctIndex || 0);
                     }).length;
-                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: remainingIdx }));
+                    setEasyQuizCursor((prev) => ({ ...prev, [preciseStateKey]: remainingIdx }));
                     setGateHint(`Il reste encore ${remainingCount} question${remainingCount > 1 ? 's' : ''} à réussir avant de valider ce bloc.`);
                     return;
                 }
-                recordTierLevelPassed(currentStep, 'easy');
-                awardLearningStars(`easy-done:${stepKey}`, 20);
+                recordTierLevelPassed(currentStep, effectiveMode);
+                awardLearningStars(`${effectiveMode}-done:${stepKey}`, effectiveMode === 'medium' ? 30 : 20);
                 await finishQuestionPage();
                 return;
             }
@@ -5181,7 +5195,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             const stepEasyQuestions = (Array.isArray(currentStep?.easyQuizQuestions) ? currentStep.easyQuizQuestions : [])
                                 .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2)
                                 .map(stabilizeQuizChoiceOrder);
-                            if (hasOnlyFillBlanks || stepEasyQuestions.length > 0) {
+                            const stepMediumQuestions = (Array.isArray(currentStep?.mediumQuizQuestions) ? currentStep.mediumQuizQuestions : [])
+                                .filter((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2)
+                                .map(stabilizeQuizChoiceOrder);
+                            if (hasOnlyFillBlanks || stepEasyQuestions.length > 0 || stepMediumQuestions.length > 0) {
                                 const stepKey = String(currentStep.id || stepIndex);
                             const defaultMode = requestedDifficulty === 'hard'
                                 ? 'hard'
@@ -5220,37 +5237,42 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     );
                                 };
 
-                                if (effectiveMode === 'easy' && stepEasyQuestions.length > 0) {
-                                    const selectedMap = easyQuizSelections[stepKey] || {};
-                                    const wrongMap = easyQuizWrongChoices[stepKey] || {};
-                                    const cursor = Math.max(0, Math.min(stepEasyQuestions.length - 1, Number(easyQuizCursor[stepKey] || 0)));
-                                    const quizQuestion = stepEasyQuestions[cursor];
+                                const activePreciseQuestions = effectiveMode === 'easy'
+                                    ? stepEasyQuestions
+                                    : (effectiveMode === 'medium' ? stepMediumQuestions : []);
+                                const preciseStateKey = effectiveMode === 'medium' ? `${stepKey}::medium` : stepKey;
+                                const isMediumPrecise = effectiveMode === 'medium';
+
+                                if ((effectiveMode === 'easy' || effectiveMode === 'medium') && activePreciseQuestions.length > 0) {
+                                    const selectedMap = easyQuizSelections[preciseStateKey] || {};
+                                    const wrongMap = easyQuizWrongChoices[preciseStateKey] || {};
+                                    const cursor = Math.max(0, Math.min(activePreciseQuestions.length - 1, Number(easyQuizCursor[preciseStateKey] || 0)));
+                                    const quizQuestion = activePreciseQuestions[cursor];
                                     const qKey = String(quizQuestion.id || cursor);
                                     const chosen = selectedMap[qKey];
                                     const correctIndex = Number(quizQuestion.correctIndex || 0);
                                     const isAnsweredRight = Number.isInteger(chosen) && chosen === correctIndex;
                                     const wrongList = Array.isArray(wrongMap[qKey]) ? wrongMap[qKey] : [];
                                     const choices = (Array.isArray(quizQuestion.choices) ? quizQuestion.choices : []).slice(0, 4);
-                                    const isEasyQuestionAnswered = (q, idx, selMap) => {
+                                    const isPreciseQuestionAnswered = (q, idx, selMap) => {
                                         const k = String(q?.id || idx);
                                         return Number.isInteger(selMap[k]) && selMap[k] === Number(q?.correctIndex || 0);
                                     };
-                                    const findNextUnansweredEasyIdx = (selMap, fromIdx) => {
-                                        const total = stepEasyQuestions.length;
+                                    const findNextUnansweredPreciseIdx = (selMap, fromIdx) => {
+                                        const total = activePreciseQuestions.length;
                                         for (let offset = 1; offset < total; offset += 1) {
                                             const candidateIdx = (fromIdx + offset) % total;
-                                            if (!isEasyQuestionAnswered(stepEasyQuestions[candidateIdx], candidateIdx, selMap)) {
+                                            if (!isPreciseQuestionAnswered(activePreciseQuestions[candidateIdx], candidateIdx, selMap)) {
                                                 return candidateIdx;
                                             }
                                         }
-                                        return isEasyQuestionAnswered(stepEasyQuestions[fromIdx], fromIdx, selMap) ? -1 : fromIdx;
+                                        return isPreciseQuestionAnswered(activePreciseQuestions[fromIdx], fromIdx, selMap) ? -1 : fromIdx;
                                     };
-                                    const answeredCount = stepEasyQuestions.filter((q, idx) => isEasyQuestionAnswered(q, idx, selectedMap)).length;
-                                    const nextRemainingEasyIdx = findNextUnansweredEasyIdx(selectedMap, cursor);
-                                    const allEasyDone = answeredCount === stepEasyQuestions.length;
-                                    const pct = Math.round((answeredCount / stepEasyQuestions.length) * 100);
+                                    const answeredCount = activePreciseQuestions.filter((q, idx) => isPreciseQuestionAnswered(q, idx, selectedMap)).length;
+                                    const nextRemainingIdx = findNextUnansweredPreciseIdx(selectedMap, cursor);
+                                    const allPreciseDone = answeredCount === activePreciseQuestions.length;
 
-                                    const handleSelectEasy = (cIdx) => {
+                                    const handleSelectPrecise = (cIdx) => {
                                         if (isAnsweredRight) return;
                                         setGateHint('');
                                         if (cIdx === correctIndex) {
@@ -5258,20 +5280,20 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             const nextSelections = { ...selectedMap, [qKey]: cIdx };
                                             setEasyQuizSelections((prev) => ({
                                                 ...prev,
-                                                [stepKey]: nextSelections
+                                                [preciseStateKey]: nextSelections
                                             }));
-                                            awardLearningStars(`easy-q:${stepKey}:${qKey}`, 4);
-                                            const nextAnsweredCount = stepEasyQuestions.filter((q, idx) => isEasyQuestionAnswered(q, idx, nextSelections)).length;
-                                            const nextIdx = findNextUnansweredEasyIdx(nextSelections, cursor);
-                                            if (nextAnsweredCount >= stepEasyQuestions.length) {
-                                                recordTierLevelPassed(currentStep, 'easy');
-                                                awardLearningStars(`easy-done:${stepKey}`, 20);
+                                            awardLearningStars(`${effectiveMode}-q:${stepKey}:${qKey}`, 4);
+                                            const nextAnsweredCount = activePreciseQuestions.filter((q, idx) => isPreciseQuestionAnswered(q, idx, nextSelections)).length;
+                                            const nextIdx = findNextUnansweredPreciseIdx(nextSelections, cursor);
+                                            if (nextAnsweredCount >= activePreciseQuestions.length) {
+                                                recordTierLevelPassed(currentStep, effectiveMode);
+                                                awardLearningStars(`${effectiveMode}-done:${stepKey}`, isMediumPrecise ? 30 : 20);
                                                 window.setTimeout(() => {
-                                                    setLearningVictory({ level: 'easy', stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                                    setLearningVictory({ level: effectiveMode, stepKey, isLastStep: stepIndex >= steps.length - 1 });
                                                 }, 450);
                                             } else if (nextIdx >= 0 && nextIdx !== cursor) {
                                                 window.setTimeout(() => {
-                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextIdx }));
+                                                    setEasyQuizCursor((prev) => ({ ...prev, [preciseStateKey]: nextIdx }));
                                                 }, 550);
                                             }
                                         } else {
@@ -5279,17 +5301,17 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             if (registerLearningMistakes(1)) return;
                                             setEasyQuizWrongChoices((prev) => ({
                                                 ...prev,
-                                                [stepKey]: { ...(prev[stepKey] || {}), [qKey]: [...new Set([...wrongList, cIdx])] }
+                                                [preciseStateKey]: { ...(prev[preciseStateKey] || {}), [qKey]: [...new Set([...wrongList, cIdx])] }
                                             }));
-                                            const nextIdx = findNextUnansweredEasyIdx(selectedMap, cursor);
+                                            const nextIdx = findNextUnansweredPreciseIdx(selectedMap, cursor);
                                             window.setTimeout(() => {
                                                 setEasyQuizWrongChoices((prev) => {
-                                                    const stepMap = { ...(prev[stepKey] || {}) };
+                                                    const stepMap = { ...(prev[preciseStateKey] || {}) };
                                                     delete stepMap[qKey];
-                                                    return { ...prev, [stepKey]: stepMap };
+                                                    return { ...prev, [preciseStateKey]: stepMap };
                                                 });
                                                 if (nextIdx >= 0 && nextIdx !== cursor) {
-                                                    setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextIdx }));
+                                                    setEasyQuizCursor((prev) => ({ ...prev, [preciseStateKey]: nextIdx }));
                                                 }
                                             }, 650);
                                         }
@@ -5297,8 +5319,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
 
                                     return (
                                         <div className="mx-auto max-w-2xl">
-                                            {renderExerciseHeader(cursor, stepEasyQuestions.length, answeredCount, 'bg-emerald-500')}
-                                            <article key={`${stepKey}_easy_${qKey}`} className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                                            {renderExerciseHeader(cursor, activePreciseQuestions.length, answeredCount, isMediumPrecise ? 'bg-blue-600' : 'bg-emerald-500')}
+                                            <article key={`${preciseStateKey}_${qKey}`} className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
                                                 <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
                                                     {quizQuestion.question}
                                                 </div>
@@ -5314,7 +5336,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                                 disabled={isAnsweredRight || isWrongPicked}
                                                                 onClick={(e) => {
                                                                     e.currentTarget.blur();
-                                                                    handleSelectEasy(cIdx);
+                                                                    handleSelectPrecise(cIdx);
                                                                 }}
                                                                 className={`flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left text-sm font-bold transition focus:outline-none sm:text-base ${
                                                                     isCorrectPicked
@@ -5340,12 +5362,12 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                         );
                                                     })}
                                                 </div>
-                                                {isAnsweredRight && !allEasyDone && nextRemainingEasyIdx >= 0 && (
+                                                {isAnsweredRight && !allPreciseDone && nextRemainingIdx >= 0 && (
                                                     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm font-black text-emerald-800">
                                                         <span>✓ Bonne réponse !</span>
                                                         <button
                                                             type="button"
-                                                            onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: nextRemainingEasyIdx }))}
+                                                            onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [preciseStateKey]: nextRemainingIdx }))}
                                                             className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700"
                                                         >
                                                             Question suivante →
@@ -5358,21 +5380,21 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     </div>
                                                 )}
                                             </article>
-                                            {stepEasyQuestions.length > 1 && (
+                                            {activePreciseQuestions.length > 1 && (
                                                 <div className="mt-4 flex items-center justify-between text-xs font-bold text-slate-500">
                                                     <button
                                                         type="button"
                                                         disabled={cursor <= 0}
-                                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.max(0, cursor - 1) }))}
+                                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [preciseStateKey]: Math.max(0, cursor - 1) }))}
                                                         className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                                                     >
                                                         ← Précédente
                                                     </button>
-                                                    <span>{answeredCount} / {stepEasyQuestions.length} réussie{answeredCount > 1 ? 's' : ''}</span>
+                                                    <span>{answeredCount} / {activePreciseQuestions.length} réussie{answeredCount > 1 ? 's' : ''}</span>
                                                     <button
                                                         type="button"
-                                                        disabled={cursor >= stepEasyQuestions.length - 1}
-                                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [stepKey]: Math.min(stepEasyQuestions.length - 1, cursor + 1) }))}
+                                                        disabled={cursor >= activePreciseQuestions.length - 1}
+                                                        onClick={() => setEasyQuizCursor((prev) => ({ ...prev, [preciseStateKey]: Math.min(activePreciseQuestions.length - 1, cursor + 1) }))}
                                                         className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                                                     >
                                                         Suivante →
@@ -5383,11 +5405,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     );
                                 }
 
+                                const completedMapForMask = fillCardCompleted[stepKey] || {};
                                 const cards = [];
                                 questionItems.forEach((item) => {
                                     const parsed = parseFillBlankText(item.question);
+                                    const completedBlankIndexes = new Set();
+                                    parsed.blanks.forEach((_b, idx) => {
+                                        if (completedMapForMask[`${item.id}::${idx}`] === true) completedBlankIndexes.add(idx);
+                                    });
                                     parsed.blanks.forEach((blank, bIdx) => {
-                                        const sentence = extractSingleBlankSentence(parsed.parts, parsed.blanks, bIdx);
+                                        const sentence = extractSingleBlankSentence(parsed.parts, parsed.blanks, bIdx, completedBlankIndexes);
                                         const cardId = `${item.id}::${bIdx}`;
                                         const choices = effectiveMode !== 'hard'
                                             ? buildCoherentStudentChoices(parsed.answers[bIdx], item.blankChoices?.[bIdx], cardId, moduleBlankAnswerPool)
@@ -5891,6 +5918,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                     && (
                         (questionItems.length > 0 && questionItems.every((item) => item.validationType === 'fill_blanks'))
                         || (Array.isArray(currentStep?.easyQuizQuestions) && currentStep.easyQuizQuestions.some((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2))
+                        || (Array.isArray(currentStep?.mediumQuizQuestions) && currentStep.mediumQuizQuestions.some((q) => String(q?.question || '').trim() && Array.isArray(q?.choices) && q.choices.filter((c) => String(c || '').trim()).length >= 2))
                     )
                 );
                 if (isTieredLessonSheet || hasInteractiveEasyOrFill) return null;
