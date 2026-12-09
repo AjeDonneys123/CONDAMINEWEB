@@ -39,6 +39,9 @@
     box-shadow: 0 20px 40px rgba(0,0,0,0.05);
     border-color: #e2e8f0;
 }
+.session-card.is-active-workspace:hover {
+    transform: none;
+}
 
 .session-card-top { display: flex; flex-direction: column; gap: 10px; }
 .session-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -507,9 +510,10 @@
     background: #f8fafc;
 }
 
-/* MODALE HD V133 */
-.v132-correction-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.98); z-index: 30000; display: flex; align-items: center; justify-content: center; padding: 10px; backdrop-filter: blur(15px); }
-.v132-modal-window { background: white; width: 100%; max-width: 1400px; height: 98vh; border-radius: 40px; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+/* VUE INTÉGRÉE COPIE HD (SANS PLEIN ÉCRAN) */
+.scan-workspace-inline.is-result-open { margin-top: 0; border-color: #0f172a; background: #0f172a; }
+.v132-correction-overlay { position: relative; width: 100%; background: #0f172a; display: flex; align-items: stretch; justify-content: center; padding: 12px; }
+.v132-modal-window { background: white; width: 100%; max-width: 100%; height: min(82vh, 880px); min-height: 600px; border-radius: 26px; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .v132-close-btn {
     position: absolute;
     top: 12px;
@@ -769,7 +773,7 @@
         border-width: 6px;
         border-radius: 22px;
     }
-    .v132-modal-window { border-radius: 18px; height: 95vh; }
+    .v132-modal-window { border-radius: 18px; height: 82vh; min-height: 500px; }
     .v132-image-container { padding: 10px; }
     .v132-text-panel { padding: 10px; }
     .results-grid { grid-template-columns: 1fr; }
@@ -918,7 +922,7 @@
     text-decoration: underline;
 }
 .v132-modal-window.is-compare-wide {
-    width: min(1480px, 97vw);
+    width: 100%;
 }
 .v132-compare-grid {
     display: grid;

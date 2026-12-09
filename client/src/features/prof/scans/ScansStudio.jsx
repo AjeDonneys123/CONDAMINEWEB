@@ -1047,8 +1047,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const renderWorkspace = (session) => {
         const uploaded = view === 'sujets' ? (session.subjectUrls || []) : (session.copyUrls || []);
+        const showingResultDetail = Boolean(activeResult && !workspaceCollapsed);
         return (
-            <div className={`scan-workspace-inline animate-in view-${view} ${batchScan ? 'is-batch-workspace' : ''}`}>
+            <div className={`scan-workspace-inline view-${view} ${batchScan ? 'is-batch-workspace' : ''} ${showingResultDetail ? 'is-result-open' : ''}`}>
                 {loading && (
                     <div className="scan-loading-overlay">
                         <div className="scan-spinner"></div>
@@ -1056,6 +1057,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                     </div>
                 )}
 
+                {!showingResultDetail && (
                 <div className="workspace-header">
                     <button
                         type="button"
@@ -1101,8 +1103,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         <button onClick={handleUploadQueue} className="ws-save-btn">SAUVEGARDER ({localQueue.length})</button>
                     )}
                 </div>
+                )}
 
-                {!workspaceCollapsed && (
+                {!workspaceCollapsed && !showingResultDetail && (
                     <div className="workspace-content">
                         {correctionProgress && String(correctionProgress.sessionId) === String(session._id) && (() => {
                             const prog = correctionProgress;
@@ -1591,8 +1594,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                     };
 
                     return (
-                    <div className="v132-correction-overlay animate-in fade-in" onClick={() => setActiveResult(null)}>
-                        <div className={`v132-modal-window ${effectiveModalMode === 'compare' ? 'is-compare-wide' : ''}`} onClick={e => e.stopPropagation()}>
+                    <div className="v132-correction-overlay">
+                        <div className={`v132-modal-window ${effectiveModalMode === 'compare' ? 'is-compare-wide' : ''}`}>
                             <button className="v132-close-btn" onClick={() => setActiveResult(null)}>✕</button>
                             <div className="v132-image-container custom-scrollbar">
                                 <img src={activeResult.originalUrl} className="v132-copy-img" />
@@ -1682,7 +1685,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                     const isCollapsed = !!collapsedSessions[s._id];
                     const isActiveWorkspace = activeSession?._id === s._id && view !== 'list';
                     return (
-                    <div key={s._id} className="session-card">
+                    <div key={s._id} className={`session-card ${isActiveWorkspace ? 'is-active-workspace' : ''}`}>
                         {!isActiveWorkspace && (
                             <>
                                 <div className="session-card-top">
