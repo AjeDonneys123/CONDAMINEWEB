@@ -8,7 +8,6 @@ const fetch = require('node-fetch');
 // Charger .env AVANT les modules qui initialisent Google Drive / IA au require.
 dotenv.config();
 
-const { getAiGuardStatus } = require('./services/aiGuard.service');
 const AIEngine = require('./core/ai.engine');
 const ProfDrive = require('./prof/core/drive.prof');
 
@@ -169,27 +168,8 @@ app.get('/api/system/latest-commit', (req, res) => {
     }
 });
 
-app.get('/api/system/apply-status', async (req, res) => {
-    try {
-        const ai = await getAiGuardStatus({});
-        if (ai.blocked) {
-            return res.json({
-                status: 'ERROR',
-                message: "Quota IA gratuit consommé: génération bloquée.",
-                details: `${ai.spentUsd.toFixed(4)}$ / ${ai.budgetUsd.toFixed(2)}$ aujourd'hui`
-            });
-        }
-        if (ai.warning) {
-            return res.json({
-                status: 'WARNING',
-                message: "Quota IA presque consommé aujourd'hui.",
-                details: `${ai.remainingUsd.toFixed(3)}$ restants (${ai.remainingPct.toFixed(1)}%)`
-            });
-        }
-        return res.json({ status: "OK", message: "Kernel Stable" });
-    } catch (_) {
-        return res.json({ status: "OK", message: "Kernel Stable" });
-    }
+app.get('/api/system/apply-status', (req, res) => {
+    return res.json({ status: "OK", message: "Kernel Stable" });
 });
 
 app.get('/api/system/ai-status', async (req, res) => {

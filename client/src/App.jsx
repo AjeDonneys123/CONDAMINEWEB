@@ -1,6 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import Login from './features/auth/Login';
-import SystemStatus from './features/prof/components/SystemStatus';
 import AutoConsoleBugReporter from './features/shared/AutoConsoleBugReporter';
 import { setPageSpanishMode } from './utils/spanishPageTranslator';
 import './App.css';
@@ -169,7 +168,6 @@ export default function App() {
   if (!user) return (
       <div className="app-wrapper">
           <div className="public-home">
-              <SystemStatus />
               <section className="public-hero">
                   <div className="public-hero-panel">
                       <Login onLoginSuccess={setUser} />
@@ -195,7 +193,6 @@ export default function App() {
 
   return (
     <div className="app-wrapper">
-      <SystemStatus />
       <AutoConsoleBugReporter user={user} />
       
       {/* BANDEAU DE SÉCURITÉ V99 (Pousse le contenu vers le bas) */}
