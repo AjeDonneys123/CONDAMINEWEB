@@ -24,9 +24,72 @@ const ScanSessionShare = mongoose.models.ScanSessionShare || mongoose.model('Sca
     token: { type: String, required: true, unique: true, index: true },
     sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScanSession', required: true, index: true },
     imageCodes: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+    maskTopPct: { type: Number, default: 12, min: 0, max: 35 },
+    anonymousMap: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     createdAt: { type: Date, default: Date.now },
     expiresAt: { type: Date, required: true, index: { expires: 0 } }
 }));
+
+const DEFAULT_ANONYMIZE_MASK_TOP_PCT = 12;
+
+function sanitizeMaskTopPct(value) {
+    if (value === undefined || value === null || value === '') return DEFAULT_ANONYMIZE_MASK_TOP_PCT;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return DEFAULT_ANONYMIZE_MASK_TOP_PCT;
+    return Math.max(0, Math.min(35, Math.round(n)));
+}
+
+function anonymizeShareTitle(title = '', copiesMeta = []) {
+    let raw = String(title || 'Devoir').trim();
+    if (!raw) return 'Devoir';
+    // Strip auto-generated " · Prénom NOM, ..." suffixes from ClassroomScan sync titles
+    if (raw.includes('·')) {
+        const [head, ...restParts] = raw.split('·');
+        const rest = restParts.join('·').trim();
+        const hasKnownNameInRest = (Array.isArray(copiesMeta) ? copiesMeta : []).some((c) => {
+            const name = String(c?.studentName || '').trim();
+            if (!name || !c?.hasKnownStudent) return false;
+            const tokens = name.split(/\s+/).filter((t) => t.length >= 3);
+            return tokens.some((t) => rest.toLowerCase().includes(t.toLowerCase()));
+        });
+        if (hasKnownNameInRest || /\(\+\d+\)/.test(rest)) {
+            raw = head.trim() || 'Devoir';
+        }
+    }
+    // Strip any remaining known student names from the title
+    (Array.isArray(copiesMeta) ? copiesMeta : []).forEach((c) => {
+        if (!c?.hasKnownStudent || !c?.studentName) return;
+        const escaped = String(c.studentName).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (escaped) raw = raw.replace(new RegExp(escaped, 'ig'), '').trim();
+    });
+    return raw.replace(/[\s·\-–—,]+$/g, '').trim() || 'Devoir';
+}
+
+function buildAnonymousMapFromCopies(copiesMeta = []) {
+    const out = {};
+    (Array.isArray(copiesMeta) ? copiesMeta : []).forEach((copy) => {
+        const idx = Number(copy?.copyIndex || 0);
+        if (!idx) return;
+        out[String(idx)] = {
+            copyIndex: idx,
+            anonymousLabel: `Élève #${idx}`,
+            primaryUrl: String(copy.url || ''),
+            pageUrls: Array.isArray(copy.pageUrls) ? copy.pageUrls : [String(copy.url || '')].filter(Boolean),
+            pageCount: Math.max(1, Number(copy.pageCount || copy.pageUrls?.length || 1)),
+            studentId: copy.studentId || null,
+            studentName: copy.hasKnownStudent ? String(copy.studentName || '').trim() : '',
+            hasKnownStudent: Boolean(copy.hasKnownStudent)
+        };
+    });
+    return out;
+}
+
+function isAnonymousPlaceholderName(name = '') {
+    const clean = norm(name);
+    if (!clean || clean === 'inconnu' || clean === 'anonyme') return true;
+    return /^(?:eleve|anonyme|copie|etudiant|student)\s*n?\s*#?\s*\d+$/.test(clean)
+        || /^#?\d+$/.test(clean);
+}
 
 const SHARE_CACHE_DIR = path.join(os.tmpdir(), 'conda-scan-share-cache');
 try { fs.mkdirSync(SHARE_CACHE_DIR, { recursive: true }); } catch (_) {}
@@ -102,6 +165,8 @@ const PIXEL_FONT_5X7 = {
     'Z': ['11111','00001','00010','00100','01000','10000','11111'],
     ':': ['00000','00100','00100','00000','00100','00100','00000'],
     '-': ['00000','00000','00000','11111','00000','00000','00000'],
+    '#': ['01010','11111','01010','01010','11111','01010','00000'],
+    '/': ['00001','00010','00010','00100','01000','01000','10000'],
     ' ': ['00000','00000','00000','00000','00000','00000','00000']
 };
 
@@ -138,11 +203,43 @@ function buildVerificationBannerSvg(leftText = '', rightText = '', width = 1200,
     );
 }
 
-function shareCacheKey(token, kind, idx, code = '') {
+function buildRedactionOverlaySvg(labelText = 'NOM MASQUE', width = 1200, height = 160) {
+    const safeWidth = Math.max(320, Math.min(2400, Number(width || 1200)));
+    const safeHeight = Math.max(36, Math.min(800, Number(height || 160)));
+    const scale = safeWidth >= 700 ? 4 : 3;
+    const str = String(labelText || 'NOM MASQUE').toUpperCase();
+    const totalTextPx = str.length * 6 * scale;
+    const startX = Math.max(16, Math.floor((safeWidth - totalTextPx) / 2));
+    const topPad = Math.max(8, Math.floor((safeHeight - 7 * scale) / 2));
+    const rects = [];
+    let cursorX = startX;
+    for (const ch of str) {
+        const glyph = PIXEL_FONT_5X7[ch] || PIXEL_FONT_5X7[' '];
+        for (let row = 0; row < 7; row += 1) {
+            for (let col = 0; col < 5; col += 1) {
+                if (glyph[row][col] === '1') {
+                    rects.push(`<rect x="${cursorX + col * scale}" y="${topPad + row * scale}" width="${scale}" height="${scale}" fill="#94a3b8"/>`);
+                }
+            }
+        }
+        cursorX += 6 * scale;
+    }
+    return Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${safeWidth}" height="${safeHeight}">`
+        + `<rect width="${safeWidth}" height="${safeHeight}" fill="#1e293b"/>`
+        + `<rect x="0" y="${safeHeight - 3}" width="${safeWidth}" height="3" fill="#475569"/>`
+        + rects.join('')
+        + `</svg>`
+    );
+}
+
+function shareCacheKey(token, kind, idx, code = '', maskTopPct = DEFAULT_ANONYMIZE_MASK_TOP_PCT, anonLabel = '') {
     const safeToken = String(token || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const safeKind = kind === 'subject' ? 'subject' : 'copy';
     const safeCode = normalizeVerificationCode(code) || 'plain';
-    return `${safeToken}_${safeKind}_${idx}_${safeCode}`;
+    const safeMask = safeKind === 'copy' ? `m${sanitizeMaskTopPct(maskTopPct)}` : 'm0';
+    const safeAnon = safeKind === 'copy' && anonLabel ? `_${String(anonLabel).replace(/[^a-zA-Z0-9]/g, '')}` : '';
+    return `${safeToken}_${safeKind}_${idx}_${safeCode}_${safeMask}${safeAnon}`;
 }
 
 function readShareCacheBuffer(key) {
@@ -208,7 +305,17 @@ async function downloadDriveBufferWithRetry(driveId) {
     throw lastErr || new Error('Téléchargement Drive impossible');
 }
 
-async function getOrBuildShareImageBuffer({ token, session, kind, idx, code = '', classroomUrlSet = null }) {
+async function getOrBuildShareImageBuffer({
+    token,
+    session,
+    kind,
+    idx,
+    code = '',
+    maskTopPct = DEFAULT_ANONYMIZE_MASK_TOP_PCT,
+    anonNumber = null,
+    pageTag = '',
+    classroomUrlSet = null
+}) {
     const list = kind === 'subject'
         ? (Array.isArray(session?.subjectUrls) ? session.subjectUrls : [])
         : (Array.isArray(session?.copyUrls) ? session.copyUrls : []);
@@ -225,7 +332,10 @@ async function getOrBuildShareImageBuffer({ token, session, kind, idx, code = ''
         throw err;
     }
     const verifCode = kind === 'copy' ? normalizeVerificationCode(code) : '';
-    const cacheKey = shareCacheKey(token, kind, idx, verifCode);
+    const safeMaskPct = kind === 'copy' ? sanitizeMaskTopPct(maskTopPct) : 0;
+    const studentNum = Number.isInteger(Number(anonNumber)) && Number(anonNumber) > 0 ? Number(anonNumber) : (idx + 1);
+    const leftBannerLabel = pageTag ? `ELEVE #${studentNum} ${pageTag}` : `ELEVE #${studentNum}`;
+    const cacheKey = shareCacheKey(token, kind, idx, verifCode, safeMaskPct, leftBannerLabel);
     const cached = readShareCacheBuffer(cacheKey);
     if (cached) return cached;
 
@@ -251,25 +361,58 @@ async function getOrBuildShareImageBuffer({ token, session, kind, idx, code = ''
                 const resized = await pipeline
                     .resize({ width: 1500, height: 1500, fit: 'inside', withoutEnlargement: true })
                     .toBuffer({ resolveWithObject: true });
-                if (kind === 'copy' && verifCode) {
+
+                const imgWidth = resized.info.width || 1200;
+                const imgHeight = resized.info.height || 1500;
+
+                if (kind === 'copy') {
                     const bannerHeight = 48;
-                    const bannerSvg = buildVerificationBannerSvg(
-                        `COPIE ${idx + 1}`,
-                        `CODE ${verifCode}`,
-                        resized.info.width || 1200,
-                        bannerHeight
-                    );
-                    outBuf = await sharpLib(resized.data, { failOnError: false })
-                        .extend({ top: bannerHeight, bottom: 0, left: 0, right: 0, background: '#0f172a' })
-                        .composite([{ input: bannerSvg, top: 0, left: 0 }])
-                        .jpeg({ quality: 84 })
-                        .toBuffer();
+                    const maskHeight = safeMaskPct > 0
+                        ? Math.max(40, Math.round((imgHeight * safeMaskPct) / 100))
+                        : 0;
+                    let workingBuf = resized.data;
+                    if (maskHeight > 0) {
+                        workingBuf = await sharpLib(workingBuf, { failOnError: false })
+                            .composite([{
+                                input: buildRedactionOverlaySvg(
+                                    `NOM MASQUE - ELEVE #${studentNum}`,
+                                    imgWidth,
+                                    maskHeight
+                                ),
+                                top: 0,
+                                left: 0
+                            }])
+                            .toBuffer();
+                    }
+                    let finalPipe = sharpLib(workingBuf, { failOnError: false });
+                    if (verifCode) {
+                        finalPipe = finalPipe
+                            .extend({
+                                top: bannerHeight,
+                                bottom: 0,
+                                left: 0,
+                                right: 0,
+                                background: '#0f172a'
+                            })
+                            .composite([{
+                                input: buildVerificationBannerSvg(
+                                    leftBannerLabel,
+                                    `CODE ${verifCode}`,
+                                    imgWidth,
+                                    bannerHeight
+                                ),
+                                top: 0,
+                                left: 0
+                            }]);
+                    }
+                    outBuf = await finalPipe.jpeg({ quality: 84 }).toBuffer();
                 } else {
                     outBuf = await sharpLib(resized.data, { failOnError: false })
                         .jpeg({ quality: 84 })
                         .toBuffer();
                 }
-            } catch (_) {
+            } catch (sharpErr) {
+                console.warn('[scans share image] sharp pipeline error:', sharpErr?.message || sharpErr);
                 outBuf = rawBuf;
             }
         }
@@ -285,16 +428,49 @@ async function getOrBuildShareImageBuffer({ token, session, kind, idx, code = ''
     }
 }
 
-async function prewarmShareSessionImages({ token, session, imageCodes = {} }) {
+function buildCopyMetaByUrlIndex(copiesMeta = []) {
+    const map = new Map();
+    (Array.isArray(copiesMeta) ? copiesMeta : []).forEach((copy) => {
+        const pages = Array.isArray(copy.pages) && copy.pages.length > 0
+            ? copy.pages
+            : [{ pageNumber: 1, urlIndex: copy.copyIndex - 1 }];
+        pages.forEach((p) => {
+            map.set(Number(p.urlIndex), {
+                anonNumber: Number(copy.copyIndex),
+                pageTag: pages.length > 1 ? `P${p.pageNumber}/${pages.length}` : ''
+            });
+        });
+    });
+    return map;
+}
+
+async function prewarmShareSessionImages({
+    token,
+    session,
+    imageCodes = {},
+    maskTopPct = DEFAULT_ANONYMIZE_MASK_TOP_PCT,
+    copiesMeta = null
+}) {
     const subjects = Array.isArray(session?.subjectUrls) ? session.subjectUrls : [];
     const copies = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
     const classroomScans = copies.length > 0
         ? await ClassroomScan.find({ imageUrl: { $in: copies } }, 'imageUrl').lean().catch(() => [])
         : [];
     const classroomUrlSet = new Set(classroomScans.map((s) => String(s?.imageUrl || '').trim()).filter(Boolean));
+    const resolvedMeta = Array.isArray(copiesMeta) ? copiesMeta : await loadCopyMetaForSession(session);
+    const metaByIdx = buildCopyMetaByUrlIndex(resolvedMeta);
     const tasks = [
-        ...subjects.map((_u, idx) => ({ kind: 'subject', idx, code: '' })),
-        ...copies.map((_u, idx) => ({ kind: 'copy', idx, code: imageCodes[`copy:${idx}`] || '' }))
+        ...subjects.map((_u, idx) => ({ kind: 'subject', idx, code: '', anonNumber: null, pageTag: '' })),
+        ...copies.map((_u, idx) => {
+            const info = metaByIdx.get(idx) || { anonNumber: idx + 1, pageTag: '' };
+            return {
+                kind: 'copy',
+                idx,
+                code: imageCodes[`copy:${idx}`] || '',
+                anonNumber: info.anonNumber,
+                pageTag: info.pageTag
+            };
+        })
     ];
     let readyCount = 0;
     const failedImages = [];
@@ -311,6 +487,9 @@ async function prewarmShareSessionImages({ token, session, imageCodes = {} }) {
                     kind: current.kind,
                     idx: current.idx,
                     code: current.code,
+                    maskTopPct,
+                    anonNumber: current.anonNumber,
+                    pageTag: current.pageTag,
                     classroomUrlSet
                 });
                 readyCount += 1;
@@ -1041,7 +1220,116 @@ function stripMarkdownFences(raw = '') {
     return fenced ? String(fenced[1] || '').trim() : txt;
 }
 
+function isPromptTemplateRow(row = null) {
+    if (!row || typeof row !== 'object') return false;
+    const literal = String(row?.literalTranscription || row?.literal_final || '').trim().toLowerCase();
+    const corrected = String(row?.transcription || row?.orthography_corrected || '').trim().toLowerCase();
+    const appreciation = String(row?.appreciation || row?.comment || row?.feedback || '').trim().toLowerCase();
+    const code = normalizeVerificationCode(row?.imageCode || row?.code || row?.verificationCode || '');
+    const hasPlaceholderText = literal.includes('texte fidèle complet de la copie, pas un résumé')
+        || literal.includes('texte fidele complet de la copie, pas un resume')
+        || corrected.includes('texte complet corrigé, pas un résumé')
+        || corrected.includes('texte complet corrige, pas un resume')
+        || appreciation === 'commentaire global précis'
+        || appreciation === 'commentaire global precis';
+    const hasPlaceholderCode = code === 'XXXX' || code === 'CODE_LU_SUR_L_IMAGE';
+    return hasPlaceholderText || (hasPlaceholderCode && (appreciation.length < 30 || hasPlaceholderText));
+}
+
+function getParsedCorrectionRows(parsed) {
+    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed?.corrections)) return parsed.corrections;
+    return [];
+}
+
+function extractAllTopLevelJsonCandidates(raw = '') {
+    const txt = String(raw || '');
+    const candidates = [];
+    let i = 0;
+    while (i < txt.length) {
+        const ch = txt[i];
+        if (ch !== '{' && ch !== '[') {
+            i += 1;
+            continue;
+        }
+        const openCh = ch;
+        const closeCh = ch === '{' ? '}' : ']';
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        let end = -1;
+        for (let j = i; j < txt.length; j += 1) {
+            const c = txt[j];
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c === '\\') {
+                    escaped = true;
+                } else if (c === '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c === '"') {
+                inString = true;
+            } else if (c === openCh) {
+                depth += 1;
+            } else if (c === closeCh) {
+                depth -= 1;
+                if (depth === 0) {
+                    end = j;
+                    break;
+                }
+            }
+        }
+        if (end > i) {
+            const slice = txt.slice(i, end + 1);
+            try {
+                const parsed = JSON.parse(slice);
+                if (getParsedCorrectionRows(parsed).length > 0) {
+                    candidates.push(parsed);
+                }
+            } catch (_) {}
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    return candidates;
+}
+
 function extractJsonPayload(raw = '') {
+    const txt = String(raw || '').trim();
+    const parsedCandidates = [];
+
+    const fencedMatches = Array.from(txt.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
+    for (const m of fencedMatches) {
+        const block = String(m[1] || '').trim();
+        if (!block) continue;
+        try {
+            const parsed = JSON.parse(block);
+            if (getParsedCorrectionRows(parsed).length > 0) {
+                parsedCandidates.push(parsed);
+            }
+        } catch (_) {}
+    }
+
+    const balancedCandidates = extractAllTopLevelJsonCandidates(txt);
+    for (const cand of balancedCandidates) {
+        parsedCandidates.push(cand);
+    }
+
+    if (parsedCandidates.length > 0) {
+        const nonTemplate = parsedCandidates.filter((cand) => {
+            const rows = getParsedCorrectionRows(cand);
+            return rows.length > 0 && !rows.every((r) => isPromptTemplateRow(r));
+        });
+        if (nonTemplate.length > 0) {
+            return nonTemplate[nonTemplate.length - 1];
+        }
+        throw new Error("Tu as collé le prompt d'exemple au lieu de la réponse JSON de ChatGPT ! Copie uniquement la réponse JSON générée par ChatGPT puis recolle-la ici.");
+    }
+
     const cleaned = stripMarkdownFences(raw);
     try {
         return JSON.parse(cleaned);
@@ -1079,10 +1367,12 @@ function hasUsableTranscription(value = '') {
 
 function buildManualImportPayload(raw = '', session, groupedCopies = null) {
     const parsed = extractJsonPayload(raw);
-    const rows = Array.isArray(parsed)
-        ? parsed
-        : (Array.isArray(parsed?.corrections) ? parsed.corrections : []);
+    const rows = getParsedCorrectionRows(parsed).filter((row) => !isPromptTemplateRow(row));
     if (!Array.isArray(rows) || rows.length === 0) {
+        const rawRows = getParsedCorrectionRows(parsed);
+        if (rawRows.length > 0 && rawRows.every((r) => isPromptTemplateRow(r))) {
+            throw new Error("Tu as collé le prompt d'exemple au lieu de la réponse JSON de ChatGPT ! Copie uniquement la réponse JSON générée par ChatGPT puis recolle-la ici.");
+        }
         throw new Error("Aucune correction exploitable trouvée");
     }
 
@@ -1561,13 +1851,24 @@ router.post('/session-share/:sessionId', async (req, res) => {
         const copyCount = Array.isArray(session.copyUrls) ? session.copyUrls.length : 0;
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
         const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+        const copiesMeta = await loadCopyMetaForSession(session);
+        const anonymousMap = buildAnonymousMapFromCopies(copiesMeta);
+        const hasExplicitMask = req.body?.maskTopPct !== undefined && req.body?.maskTopPct !== null && req.body?.maskTopPct !== '';
         let share = await ScanSessionShare.findOne({ sessionId: session._id, expiresAt: { $gt: new Date() } });
+        const resolvedMaskTopPct = hasExplicitMask
+            ? sanitizeMaskTopPct(req.body.maskTopPct)
+            : sanitizeMaskTopPct(share?.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
         if (share) {
             const ensuredCodes = ensureShareImageCodes(share.imageCodes, copyCount);
+            const maskChanged = Number(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT) !== resolvedMaskTopPct;
+            const hadAnonMap = share.anonymousMap && typeof share.anonymousMap === 'object' && Object.keys(share.anonymousMap).length > 0;
             share.expiresAt = expiresAt;
-            if (ensuredCodes.changed) {
-                // Rotate token when new verification codes are added so external fetchers
-                // (ChatGPT CDN/proxy) never serve stale pre-banner cached images.
+            share.maskTopPct = resolvedMaskTopPct;
+            share.anonymousMap = anonymousMap;
+            share.markModified('anonymousMap');
+            if (ensuredCodes.changed || maskChanged || !hadAnonMap) {
+                // Rotate token whenever verification codes or redaction height change
+                // so ChatGPT CDN/proxy never serves stale unredacted/pre-banner images.
                 share.token = crypto.randomBytes(24).toString('hex');
                 share.imageCodes = ensuredCodes.codes;
                 share.markModified('imageCodes');
@@ -1580,21 +1881,28 @@ router.post('/session-share/:sessionId', async (req, res) => {
                 token,
                 sessionId: session._id,
                 imageCodes: ensuredCodes.codes,
+                maskTopPct: resolvedMaskTopPct,
+                anonymousMap,
                 expiresAt
             });
         }
         const prewarm = await prewarmShareSessionImages({
             token: share.token,
             session,
-            imageCodes: share.imageCodes || {}
+            imageCodes: share.imageCodes || {},
+            maskTopPct: resolvedMaskTopPct,
+            copiesMeta
         });
         const origin = resolvePublicOrigin(req);
-        const copiesMeta = await loadCopyMetaForSession(session);
         return res.json({
             ok: true,
             token: share.token,
             url: `${origin}/api/scans/session-share/${share.token}`,
             manifestUrl: `${origin}/api/scans/session-share/${share.token}/manifest.json`,
+            anonymizedTitle: anonymizeShareTitle(session.title || 'Devoir', copiesMeta),
+            anonymized: true,
+            maskTopPct: resolvedMaskTopPct,
+            anonymousMap,
             copyCount: copiesMeta.length,
             totalPageCount: copyCount,
             subjectCount,
@@ -1624,15 +1932,18 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
         const safeToken = encodeURIComponent(share.token);
         const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
         const copiesMeta = await loadCopyMetaForSession(session);
+        const maskTopPct = sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
+        const safeTitle = anonymizeShareTitle(session.title || 'Devoir', copiesMeta);
         const imgVersionTag = (kind, idx) => {
             const secret = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : 'sub';
-            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:v2`).digest('hex').slice(0, 8);
+            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:m${maskTopPct}:v3`).digest('hex').slice(0, 8);
         };
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cache-Control', 'public, max-age=300');
         return res.json({
             ok: true,
-            title: session.title || 'Devoir',
+            anonymized: true,
+            title: safeTitle,
             className: session.className || '',
             answerKeyLevel: inferLevelLabel(session.className || '', session.answerKeyLevel || ''),
             answerKey: String(session.answerKey || '').trim(),
@@ -1643,7 +1954,7 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
             })),
             copies: copiesMeta.map((c) => ({
                 copyIndex: c.copyIndex,
-                studentName: c.studentName,
+                studentName: `Élève #${c.copyIndex}`,
                 pageCount: c.pageCount,
                 url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${c.pages?.[0]?.urlIndex ?? (c.copyIndex - 1)}?v=${imgVersionTag('copy', c.pages?.[0]?.urlIndex ?? (c.copyIndex - 1))}`,
                 pages: (c.pages || []).map((p) => ({
@@ -1683,17 +1994,33 @@ const handleServeShareImage = async (req, res) => {
         const share = await ScanSessionShare.findOne({ token, expiresAt: { $gt: new Date() } }).lean();
         if (!share) return res.status(404).end();
         const verifCode = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : '';
-        const cacheHit = readShareCacheBuffer(shareCacheKey(token, kind, idx, verifCode));
-        if (cacheHit) return sendJpeg(cacheHit);
+        const maskTopPct = kind === 'copy' ? sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT) : 0;
 
         const session = await ScanSession.findById(share.sessionId).lean();
         if (!session) return res.status(404).end();
+        let anonNumber = idx + 1;
+        let pageTag = '';
+        if (kind === 'copy') {
+            const copiesMeta = await loadCopyMetaForSession(session);
+            const info = buildCopyMetaByUrlIndex(copiesMeta).get(idx);
+            if (info) {
+                anonNumber = info.anonNumber;
+                pageTag = info.pageTag;
+            }
+        }
+        const leftBannerLabel = pageTag ? `ELEVE #${anonNumber} ${pageTag}` : `ELEVE #${anonNumber}`;
+        const cacheHit = readShareCacheBuffer(shareCacheKey(token, kind, idx, verifCode, maskTopPct, leftBannerLabel));
+        if (cacheHit) return sendJpeg(cacheHit);
+
         const outBuf = await getOrBuildShareImageBuffer({
             token,
             session,
             kind,
             idx,
-            code: verifCode
+            code: verifCode,
+            maskTopPct,
+            anonNumber,
+            pageTag
         });
         return sendJpeg(outBuf);
     } catch (e) {
@@ -1712,24 +2039,28 @@ router.get('/session-share/:token', async (req, res) => {
         const session = await ScanSession.findById(share.sessionId).lean();
         if (!session) return res.status(404).send('Session de copies introuvable.');
 
-        // Warm all images in background in case the server restarted and cleared /tmp cache.
-        void prewarmShareSessionImages({
-            token: share.token,
-            session,
-            imageCodes: share.imageCodes || {}
-        }).catch(() => {});
-
         const origin = resolvePublicOrigin(req);
         const safeToken = encodeURIComponent(share.token);
         const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
         const copiesMeta = await loadCopyMetaForSession(session);
+        const maskTopPct = sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
+        const safeTitle = anonymizeShareTitle(session.title || 'Devoir', copiesMeta);
         const instructions = String(session.aiInstructions || '').trim();
         const answerKey = String(session.answerKey || '').trim();
         const answerKeyLevel = inferLevelLabel(session.className || '', session.answerKeyLevel || '');
 
+        // Warm all images in background in case the server restarted and cleared /tmp cache.
+        void prewarmShareSessionImages({
+            token: share.token,
+            session,
+            imageCodes: share.imageCodes || {},
+            maskTopPct,
+            copiesMeta
+        }).catch(() => {});
+
         const imgVersionTag = (kind, idx) => {
             const secret = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : 'sub';
-            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:v2`).digest('hex').slice(0, 8);
+            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:m${maskTopPct}:v3`).digest('hex').slice(0, 8);
         };
         const subjectsHtml = subjects.length > 0
             ? `<section class="block subjects"><h2>📄 Sujet(s) / Barème (${subjects.length})</h2>${subjects.map((_u, i) => {
@@ -1746,17 +2077,16 @@ router.get('/session-share/:token', async (req, res) => {
             const pages = Array.isArray(copy.pages) && copy.pages.length > 0
                 ? copy.pages
                 : [{ pageNumber: 1, urlIndex: copy.copyIndex - 1, url: copy.url }];
+            const anonName = `Élève #${copy.copyIndex}`;
             const multiSuffix = pages.length > 1 ? ` (${pages.length} pages — UN SEUL DEVOIR)` : '';
-            const label = copy.hasKnownStudent
-                ? `Copie ${copy.copyIndex} — ${escapeShareHtml(copy.studentName)}${multiSuffix}`
-                : `Copie ${copy.copyIndex}${multiSuffix}`;
+            const label = `Copie n°${copy.copyIndex} — ${anonName}${multiSuffix}`;
             const figuresHtml = pages.map((page) => {
                 const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/copy/${page.urlIndex}?v=${imgVersionTag('copy', page.urlIndex)}`;
                 const figLabel = pages.length > 1
-                    ? `${copy.hasKnownStudent ? escapeShareHtml(copy.studentName) : `Copie ${copy.copyIndex}`} — Page ${page.pageNumber} / ${pages.length}`
+                    ? `${anonName} — Page ${page.pageNumber} / ${pages.length}`
                     : label;
                 return `<figure>
-                    <figcaption>${figLabel} · <a href="${imgUrl}" style="color:#7dd3fc">Lien direct image (contient le code de vérification)</a></figcaption>
+                    <figcaption>${figLabel} · <a href="${imgUrl}" style="color:#7dd3fc">Lien direct image (anonyme + code de vérification)</a></figcaption>
                     <img src="${imgUrl}" alt="${figLabel}" loading="eager" />
                 </figure>`;
             }).join('');
@@ -1773,7 +2103,7 @@ router.get('/session-share/:token', async (req, res) => {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Copies à corriger — ${escapeShareHtml(session.title || 'Devoir')}</title>
+<title>Copies anonymisées — ${escapeShareHtml(safeTitle)}</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;background:#eef2f7;color:#0f172a;font-family:system-ui,-apple-system,sans-serif}
@@ -1798,8 +2128,8 @@ router.get('/session-share/:token', async (req, res) => {
 </head>
 <body>
 <header>
-  <h1>Copies à corriger — ${escapeShareHtml(session.title || 'Devoir')}</h1>
-  <p>${escapeShareHtml(session.className || 'Classe')} · ${copiesMeta.length} copie(s) · ${subjects.length} sujet(s) · lien valable 14 jours</p>
+  <h1>🛡️ Copies anonymisées — ${escapeShareHtml(safeTitle)}</h1>
+  <p>${escapeShareHtml(session.className || 'Classe')} · ${copiesMeta.length} copie(s) anonymisée(s) · ${subjects.length} sujet(s) · noms masqués (${maskTopPct}%) · lien valable 14 jours</p>
 </header>
 <main>
   ${answerKey ? `<section class="answer-key"><h2>📘 Corrigé de référence obligatoire (adapté au niveau ${escapeShareHtml(answerKeyLevel)})</h2><pre>${escapeShareHtml(answerKey)}</pre></section>` : ''}
@@ -2086,11 +2416,18 @@ router.post('/manual-import/:sessionId', async (req, res) => {
         const groupedCopies = await loadCopyMetaForSession(session);
         const share = await ScanSessionShare.findOne({ sessionId: session._id, expiresAt: { $gt: new Date() } }).lean();
         const shareCodes = (share && share.imageCodes && typeof share.imageCodes === 'object') ? share.imageCodes : {};
+        const shareAnonMap = (share && share.anonymousMap && typeof share.anonymousMap === 'object') ? share.anonymousMap : {};
         const imported = buildManualImportPayload(req.body?.rawText || '', session, groupedCopies);
+        console.log('[manual-import] Corrections reçues:', imported.map((r) => ({
+            copyIndex: r.copyIndex,
+            imageCode: r.imageCode,
+            studentName: r.aiResult?.studentName
+        })));
         const importedByUrl = new Map();
         const secondaryUrlsToDrop = new Set();
         let verifiedCount = 0;
         let unverifiedCount = 0;
+        let deanonymizedCount = 0;
         const unverifiedDetails = [];
         const skippedInaccessible = [];
 
@@ -2118,7 +2455,40 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             }
 
             const one = buildCorrectionFromAiResult({ ...row.aiResult, source: 'chatgpt' }, row.copyUrl, roster);
-            if (!one.studentId) {
+            // Automatic de-anonymization: map anonymous copyIndex / "Élève #N" back to the real student!
+            const anonEntry = shareAnonMap[String(row.copyIndex)] || null;
+            const groupEntry = groupedCopies.find((g) => Number(g.copyIndex) === Number(row.copyIndex))
+                || groupedCopies.find((g) => g.url === row.copyUrl)
+                || null;
+            const shouldRestoreRealName = !one.studentId || isAnonymousPlaceholderName(one.studentName);
+            if (shouldRestoreRealName) {
+                const candidateSid = anonEntry?.studentId || groupEntry?.studentId || null;
+                const candidateName = String(
+                    (anonEntry?.hasKnownStudent ? anonEntry?.studentName : '')
+                    || (groupEntry?.hasKnownStudent ? groupEntry?.studentName : '')
+                    || ''
+                ).trim();
+                let matchedStudent = candidateSid
+                    ? roster.find((s) => String(s.id) === String(candidateSid))
+                    : null;
+                if (!matchedStudent && candidateName) {
+                    const cn = norm(candidateName);
+                    matchedStudent = roster.find((s) => s.fullNameNorm === cn)
+                        || roster.find((s) => s.fullNameNorm.includes(cn) || cn.includes(s.fullNameNorm))
+                        || null;
+                }
+                if (matchedStudent) {
+                    one.studentId = matchedStudent.id;
+                    one.studentName = matchedStudent.fullName;
+                    one.studentClass = matchedStudent.className;
+                    one.isLycee = isLyceeClass(matchedStudent.className);
+                    deanonymizedCount += 1;
+                } else if (candidateName) {
+                    one.studentName = candidateName;
+                    deanonymizedCount += 1;
+                }
+            }
+            if (!one.studentId || isAnonymousPlaceholderName(one.studentName)) {
                 try {
                     const linkedScan = await ClassroomScan.findOne({ imageUrl: { $in: row.pageUrls || [row.copyUrl] } }).lean();
                     if (linkedScan) {
@@ -2130,11 +2500,18 @@ router.post('/manual-import/:sessionId', async (req, res) => {
                             one.studentName = matchedById.fullName;
                             one.studentClass = matchedById.className;
                             one.isLycee = isLyceeClass(matchedById.className);
-                        } else if (linkedScan.studentName && norm(one.studentName) === 'inconnu') {
+                            deanonymizedCount += 1;
+                        } else if (linkedScan.studentName && isAnonymousPlaceholderName(one.studentName)) {
                             one.studentName = String(linkedScan.studentName).trim();
+                            deanonymizedCount += 1;
                         }
                     }
                 } catch (_) {}
+            }
+            // Also restore real student name if ChatGPT wrote "Élève #N" inside appreciation text
+            if (one.studentName && !isAnonymousPlaceholderName(one.studentName)) {
+                const anonPattern = new RegExp(`(?:[ÉE]l[èe]ve|Anonyme)\\s*(?:n[°o]?\\s*)?#?\\s*${row.copyIndex}\\b`, 'gi');
+                one.appreciation = String(one.appreciation || '').replace(anonPattern, one.studentName);
             }
             const verificationFlag = hasExpected
                 ? (codeVerified ? 'IMAGE_VERIFIED' : 'IMAGE_UNVERIFIED')
@@ -2151,6 +2528,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
                 qualityFlags: [
                     'MANUAL_IMPORT',
                     'CHATGPT',
+                    'ANONYMIZED_SHARE',
                     ...(verificationFlag ? [verificationFlag] : []),
                     ...(Array.isArray(one.qualityFlags) ? one.qualityFlags.filter((f) => f !== 'MANUAL_IMPORT') : [])
                 ]
@@ -2191,6 +2569,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             importedCount: importedByUrl.size,
             verifiedCount,
             unverifiedCount,
+            deanonymizedCount,
             unverifiedDetails,
             skippedInaccessible,
             session: { ...outSession, groupedCopies }

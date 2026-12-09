@@ -31,6 +31,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [selectedAssetUrls, setSelectedAssetUrls] = useState([]);
     const [manualZipDownloading, setManualZipDownloading] = useState(false);
     const [shareBySession, setShareBySession] = useState({});
+    const [maskTopPctBySession, setMaskTopPctBySession] = useState({});
     const [shareLoading, setShareLoading] = useState(false);
     const [shareFeedback, setShareFeedback] = useState('');
     const [resultsViewMode, setResultsViewMode] = useState('auto'); // 'auto' | 'compare' | 'albert' | 'chatgpt'
@@ -917,28 +918,44 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         }
         setLoading(false);
     };
+    const anonymizeClientTitle = (session, copiesMeta = []) => {
+        let raw = String(session?.title || 'Devoir').trim();
+        if (!raw) return 'Devoir';
+        if (raw.includes('·')) {
+            const [head, ...restParts] = raw.split('·');
+            const rest = restParts.join('·').trim();
+            const hasName = (Array.isArray(copiesMeta) ? copiesMeta : []).some((c) => {
+                if (!c?.hasKnownStudent || !c?.studentName) return false;
+                return String(c.studentName).split(/\s+/).filter((t) => t.length >= 3).some((t) => rest.toLowerCase().includes(t.toLowerCase()));
+            });
+            if (hasName || /\(\+\d+\)/.test(rest)) raw = head.trim() || 'Devoir';
+        }
+        return raw.replace(/[\s·\-–—,]+$/g, '').trim() || 'Devoir';
+    };
+
     const buildManualPrompt = (session, shareInfo = null) => {
         const share = shareInfo || shareBySession[session._id] || null;
         const shareUrl = String(share?.url || '').trim();
         const copiesMeta = Array.isArray(share?.copiesMeta) && share.copiesMeta.length > 0
             ? share.copiesMeta
             : getGroupedCopies(session);
+        const safeTitle = String(share?.anonymizedTitle || anonymizeClientTitle(session, copiesMeta)).trim() || 'Devoir';
         const copyLines = copiesMeta.length > 0
             ? copiesMeta.map((c) => {
                 const pagesNote = Number(c.pageCount || c.pageUrls?.length || 1) > 1
                     ? ` — ${Number(c.pageCount || c.pageUrls?.length)} pages à corriger ensemble comme UN SEUL devoir`
                     : '';
-                return `- Copie ${c.copyIndex}${c.hasKnownStudent ? ` (${c.studentName}${pagesNote})` : (pagesNote ? ` (${pagesNote.replace(/^ — /, '')})` : '')}`;
+                return `- Copie ${c.copyIndex} (Élève #${c.copyIndex}${pagesNote})`;
             }).join('\n')
             : '- Aucune copie';
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
         const levelLabel = String(share?.answerKeyLevel || answerKeyLevelBySession[session._id] || session.answerKeyLevel || inferLevelFromClass(session.className || globalClass || '')).trim();
         const answerKey = String(share?.answerKey || answerKeyDraftBySession[session._id] || session.answerKey || '').trim();
         return [
-            `Tu corriges un lot de copies manuscrites pour le devoir "${session.title || 'Sans titre'}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
+            `Tu corriges un lot de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
             '',
             ...(shareUrl ? [
-                'PAGE CONTENANT LE CORRIGÉ, LES SUJETS ET TOUTES LES COPIES NUMÉROTÉES :',
+                'PAGE CONTENANT LE CORRIGÉ, LES SUJETS ET TOUTES LES COPIES ANONYMISÉES NUMÉROTÉES :',
                 shareUrl,
                 ''
             ] : []),
@@ -950,14 +967,14 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             ] : []),
             'Important :',
             shareUrl
-                ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée). Toutes les images sont préchargées en cache rapide.'
-                : '- L utilisateur va joindre les images des sujets puis les images des copies.',
+                ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée). Toutes les images sont préchargées en cache rapide et anonymisées.'
+                : '- L utilisateur va joindre les images des sujets puis les images des copies anonymisées.',
+            '- CONFIDENTIALITÉ / ANONYMAT : les copies sont volontairement anonymisées (un bandeau masque le haut de la copie). Utilise UNIQUEMENT "Élève #1", "Élève #2", etc. dans "studentName" et conserve exactement le bon copyIndex. Le logiciel rétablira automatiquement le vrai nom lors de l import.',
             '- PROTOCOLE ANTI-INVENTION : tout en haut de chaque image de copie se trouve un bandeau noir avec un code jaune à 4 caractères (ex: "CODE K7M4"). Recopie ce code dans "imageCode" (si le bandeau est absent malgré une image lisible, mets "imageCode": "SANS_CODE" et corrige quand même la copie).',
             '- En revanche, si l image ne charge vraiment pas ou est totalement illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
             `- Base IMPÉRATIVEMENT ta correction, tes remarques par question et ta notation (A+/A/B/C et score20) sur le CORRIGÉ DE RÉFÉRENCE ci-dessus adapté au niveau ${levelLabel}.`,
             '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
             '- IMPORTANT COPIES MULTI-PAGES : si une copie comporte plusieurs pages (ex: 2 pages), lis TOUTES ses pages dans l ordre et produis UNE SEULE entrée JSON pour cette copie complète (jamais 2 entrées séparées et ne dis jamais qu elle est incomplète si la suite est sur la page suivante).',
-            '- Relève le nom de l élève si visible (ou utilise celui indiqué). Sinon mets "Inconnu".',
             '- Interdiction absolue de résumer à la place de transcrire.',
             '- Pour chaque copie, lis vraiment l écriture manuscrite et fournis une transcription textuelle complète.',
             '- Donne une appréciation concise et exploitable par le professeur.',
@@ -972,7 +989,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             String(iaDraftBySession[session._id] || session.aiInstructions || '').trim() || 'Aucune consigne particulière.',
             '',
             ...(subjectCount > 0 ? [`Sujets joints sur la page : ${subjectCount}`, ''] : []),
-            `Copies à corriger (${copiesMeta.length}) :`,
+            `Copies anonymisées à corriger (${copiesMeta.length}) :`,
             copyLines,
             '',
             'Réponds uniquement avec ce JSON :',
@@ -981,8 +998,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '  "corrections": [',
             '    {',
             '      "copyIndex": 1,',
-            '      "imageCode": "XXXX",',
-            '      "studentName": "Prénom Nom",',
+            '      "imageCode": "CODE_LU_SUR_L_IMAGE",',
+            '      "studentName": "Élève #1",',
             '      "grade": "A+|A|B|C",',
             '      "score20": 15,',
             '      "appreciation": "Commentaire global précis",',
@@ -996,25 +1013,31 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '```'
         ].join('\n');
     };
-    const handleEnsureSharePage = async (session, { copyPrompt = false, openPage = false, openChatGpt = false } = {}) => {
+    const handleEnsureSharePage = async (session, { copyPrompt = false, openPage = false, openChatGpt = false, maskTopPct = undefined } = {}) => {
         if (!session?._id) return null;
         if (!hasSessionSubject(session)) {
             setShareFeedback("⛔ Correction refusée : ajoute d'abord au moins une image du sujet dans l'onglet Sujets.");
             return null;
         }
         const level = answerKeyLevelBySession[session._id] || inferLevelFromClass(session.className || globalClass || '', session.answerKeyLevel || '');
+        const resolvedMaskPct = maskTopPct !== undefined
+            ? Number(maskTopPct)
+            : Number(maskTopPctBySession[session._id] ?? shareBySession[session._id]?.maskTopPct ?? 12);
         setShareLoading(true);
         setShareFeedback(String(answerKeyDraftBySession[session._id] || session.answerKey || '').trim()
-            ? 'Préchargement des images en cache rapide et création de la page…'
-            : `📘 Génération du corrigé (${level}) + préchargement des images en cache rapide…`);
+            ? `Anonymisation (bandeau ${resolvedMaskPct}%) et préchargement des images…`
+            : `📘 Génération du corrigé (${level}) + anonymisation (${resolvedMaskPct}%) et préchargement…`);
         try {
             const res = await fetch(`/api/scans/session-share/${encodeURIComponent(session._id)}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ level })
+                body: JSON.stringify({ level, maskTopPct: resolvedMaskPct })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data?.url) throw new Error(data?.error || 'Impossible de générer la page des copies.');
+            if (Number.isFinite(Number(data?.maskTopPct))) {
+                setMaskTopPctBySession((prev) => ({ ...prev, [session._id]: Number(data.maskTopPct) }));
+            }
             const mergedSession = data.session || {
                 ...session,
                 answerKey: data.answerKey || session.answerKey || '',
@@ -1888,16 +1911,61 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
 
                         {view === 'manual' && (() => {
                             const shareInfo = shareBySession[session._id] || null;
+                            const currentMaskPct = Number(maskTopPctBySession[session._id] ?? shareInfo?.maskTopPct ?? 12);
+                            const groupedForAnon = getGroupedCopies(session);
                             return (
                             <div className="manual-b-panel">
                                 {!sessionHasSubject ? renderMissingSubjectBanner() : renderAnswerKeyBox()}
+                                {sessionHasSubject && (
+                                    <div className="anon-privacy-panel">
+                                        <div className="anon-privacy-head">
+                                            <div>
+                                                <strong>🛡️ Anonymisation automatique des copies pour ChatGPT</strong>
+                                                <p>Un bandeau masque le haut de chaque copie (zone nom) et aucun nom d’élève n’apparaît sur la page ou dans le prompt (remplacés par <b>Élève #1…#{groupedForAnon.length}</b>). À l’import du JSON, les vrais noms sont rétablis automatiquement.</p>
+                                            </div>
+                                            <div className="anon-mask-controls">
+                                                <label className="anon-mask-label">
+                                                    Bandeau nom
+                                                    <select
+                                                        className="anon-mask-select"
+                                                        value={currentMaskPct}
+                                                        disabled={shareLoading}
+                                                        onChange={(e) => {
+                                                            const nextPct = Number(e.target.value);
+                                                            setMaskTopPctBySession((prev) => ({ ...prev, [session._id]: nextPct }));
+                                                            void handleEnsureSharePage(session, { copyPrompt: false, maskTopPct: nextPct });
+                                                        }}
+                                                    >
+                                                        <option value={12}>12% (standard)</option>
+                                                        <option value={16}>16% (large)</option>
+                                                        <option value={20}>20% (très large)</option>
+                                                        <option value={25}>25% (haut complet)</option>
+                                                        <option value={0}>0% (aucun bandeau)</option>
+                                                    </select>
+                                                </label>
+                                            </div>
+                                        </div>
+                                        {groupedForAnon.length > 0 && (
+                                            <div className="anon-correspondence-list" title="Table privée visible uniquement par toi — jamais envoyée à ChatGPT">
+                                                <span className="anon-correspondence-kicker">Correspondance privée (jamais envoyée à ChatGPT) :</span>
+                                                <div className="anon-correspondence-chips">
+                                                    {groupedForAnon.map((g) => (
+                                                        <span key={g.copyIndex} className="anon-chip">
+                                                            <b>#{g.copyIndex}</b> → {g.studentName}{g.pageCount > 1 ? ` (${g.pageCount} p.)` : ''}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                                 <div className="manual-b-top">
                                     <div>
-                                        <div className="manual-b-kicker">🔗 Page toutes les copies · ChatGPT</div>
-                                        <h3 className="manual-b-title">Toutes les copies sur une page unique</h3>
+                                        <div className="manual-b-kicker">🔗 Page anonymisée · ChatGPT</div>
+                                        <h3 className="manual-b-title">Toutes les copies anonymisées sur une page unique</h3>
                                         <p className="manual-b-text">
-                                            Le corrigé adapté au niveau ({sessionLevel}), les sujets ({sessionSubjectCount}) et toutes les copies ({getGroupedCopies(session).length} copie(s){(session.copyUrls?.length || 0) > getGroupedCopies(session).length ? ` · ${session.copyUrls.length} pages` : ''}) sont réunis sur une page web partageable.
-                                            Colle le prompt + corrigé + lien dans ChatGPT, puis recolle le JSON ici pour comparer ses corrections avec celles d’Albert.
+                                            Le corrigé adapté au niveau ({sessionLevel}), les sujets ({sessionSubjectCount}) et toutes les copies anonymisées ({groupedForAnon.length} copie(s){(session.copyUrls?.length || 0) > groupedForAnon.length ? ` · ${session.copyUrls.length} pages` : ''}) sont réunis sur une page web partageable.
+                                            Colle le prompt + corrigé + lien dans ChatGPT, puis recolle le JSON ici : les vrais noms seront reconvertis automatiquement dans <b>Résultats</b>.
                                         </p>
                                     </div>
                                     <div className="manual-b-actions">
