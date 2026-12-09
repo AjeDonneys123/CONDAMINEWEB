@@ -31,7 +31,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [selectedAssetUrls, setSelectedAssetUrls] = useState([]);
     const [manualZipDownloading, setManualZipDownloading] = useState(false);
     const [shareBySession, setShareBySession] = useState({});
+    const CHATGPT_BATCH_SIZE = 6;
     const [maskTopPctBySession, setMaskTopPctBySession] = useState({});
+    const [selectedBatchBySession, setSelectedBatchBySession] = useState({});
     const [shareLoading, setShareLoading] = useState(false);
     const [shareFeedback, setShareFeedback] = useState('');
     const [resultsViewMode, setResultsViewMode] = useState('auto'); // 'auto' | 'compare' | 'albert' | 'chatgpt'
@@ -933,15 +935,88 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         return raw.replace(/[\s·\-–—,]+$/g, '').trim() || 'Devoir';
     };
 
-    const buildManualPrompt = (session, shareInfo = null) => {
-        const share = shareInfo || shareBySession[session._id] || null;
-        const shareUrl = String(share?.url || '').trim();
-        const copiesMeta = Array.isArray(share?.copiesMeta) && share.copiesMeta.length > 0
-            ? share.copiesMeta
+    const getCopyBatches = (session, shareInfo = null) => {
+        const allCopies = Array.isArray(shareInfo?.copiesMeta) && shareInfo.copiesMeta.length > 0
+            ? shareInfo.copiesMeta
             : getGroupedCopies(session);
-        const safeTitle = String(share?.anonymizedTitle || anonymizeClientTitle(session, copiesMeta)).trim() || 'Devoir';
-        const copyLines = copiesMeta.length > 0
-            ? copiesMeta.map((c) => {
+        const corrections = Array.isArray(session?.corrections) ? session.corrections : [];
+        const hasChatGptForCopy = (copy) => {
+            const urls = new Set([
+                String(copy?.url || '').trim(),
+                ...((Array.isArray(copy?.pageUrls) ? copy.pageUrls : []).map((u) => String(u || '').trim()))
+            ].filter(Boolean));
+            const match = corrections.find((c) => urls.has(String(c?.originalUrl || '').trim()));
+            return Boolean(match && getAiVariant(match, 'chatgpt'));
+        };
+        const total = allCopies.length;
+        if (total === 0) {
+            return {
+                allCopies: [],
+                batches: [{
+                    batchNumber: 1,
+                    totalBatches: 1,
+                    isMultiBatch: false,
+                    from: 1,
+                    to: 0,
+                    copies: [],
+                    importedCount: 0,
+                    totalInBatch: 0,
+                    isComplete: false
+                }]
+            };
+        }
+        const totalBatches = total > CHATGPT_BATCH_SIZE ? Math.ceil(total / CHATGPT_BATCH_SIZE) : 1;
+        const batches = [];
+        for (let b = 0; b < totalBatches; b += 1) {
+            const startIdx = b * CHATGPT_BATCH_SIZE;
+            const chunk = totalBatches === 1 ? allCopies : allCopies.slice(startIdx, startIdx + CHATGPT_BATCH_SIZE);
+            const enriched = chunk.map((c) => ({ ...c, hasChatGpt: hasChatGptForCopy(c) }));
+            const importedCount = enriched.filter((c) => c.hasChatGpt).length;
+            batches.push({
+                batchNumber: b + 1,
+                totalBatches,
+                isMultiBatch: totalBatches > 1,
+                from: enriched[0]?.copyIndex ?? (startIdx + 1),
+                to: enriched[enriched.length - 1]?.copyIndex ?? (startIdx + enriched.length),
+                copies: enriched,
+                importedCount,
+                totalInBatch: enriched.length,
+                isComplete: enriched.length > 0 && importedCount >= enriched.length
+            });
+        }
+        return { allCopies, batches };
+    };
+
+    const getActiveBatchState = (session, shareInfo = null, explicitBatchNumber = null) => {
+        const { allCopies, batches } = getCopyBatches(session, shareInfo);
+        const savedBatch = Number(selectedBatchBySession[session?._id] || 0);
+        const firstIncomplete = batches.find((b) => !b.isComplete)?.batchNumber || 1;
+        const desired = Number.isInteger(Number(explicitBatchNumber)) && Number(explicitBatchNumber) >= 1
+            ? Number(explicitBatchNumber)
+            : (savedBatch >= 1 ? savedBatch : firstIncomplete);
+        const clamped = Math.max(1, Math.min(batches.length, desired));
+        const activeBatch = batches[clamped - 1] || batches[0];
+        return { allCopies, batches, activeBatch };
+    };
+
+    const resolveBatchShareUrl = (shareInfo, activeBatch) => {
+        if (!shareInfo) return '';
+        const base = String(shareInfo.baseUrl || String(shareInfo.url || '').split('?')[0] || '').trim();
+        if (!base) return '';
+        if (activeBatch?.isMultiBatch) {
+            return `${base}?from=${activeBatch.from}&to=${activeBatch.to}`;
+        }
+        return base;
+    };
+
+    const buildManualPrompt = (session, shareInfo = null, explicitBatchNumber = null) => {
+        const share = shareInfo || shareBySession[session._id] || null;
+        const { allCopies, batches, activeBatch } = getActiveBatchState(session, share, explicitBatchNumber);
+        const shareUrl = resolveBatchShareUrl(share, activeBatch);
+        const targetCopies = activeBatch?.copies || allCopies;
+        const safeTitle = String(share?.anonymizedTitle || anonymizeClientTitle(session, allCopies)).trim() || 'Devoir';
+        const copyLines = targetCopies.length > 0
+            ? targetCopies.map((c) => {
                 const pagesNote = Number(c.pageCount || c.pageUrls?.length || 1) > 1
                     ? ` — ${Number(c.pageCount || c.pageUrls?.length)} pages à corriger ensemble comme UN SEUL devoir`
                     : '';
@@ -951,11 +1026,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
         const levelLabel = String(share?.answerKeyLevel || answerKeyLevelBySession[session._id] || session.answerKeyLevel || inferLevelFromClass(session.className || globalClass || '')).trim();
         const answerKey = String(share?.answerKey || answerKeyDraftBySession[session._id] || session.answerKey || '').trim();
+        const isMultiBatch = Boolean(activeBatch?.isMultiBatch);
+        const firstCopyIdx = targetCopies[0]?.copyIndex || 1;
         return [
-            `Tu corriges un lot de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
+            isMultiBatch
+                ? `Tu corriges le LOT ${activeBatch.batchNumber}/${batches.length} (copies ${activeBatch.from} à ${activeBatch.to} sur ${allCopies.length}) de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`
+                : `Tu corriges un lot de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
             '',
             ...(shareUrl ? [
-                'PAGE CONTENANT LE CORRIGÉ, LES SUJETS ET TOUTES LES COPIES ANONYMISÉES NUMÉROTÉES :',
+                isMultiBatch
+                    ? `PAGE CONTENANT LE CORRIGÉ, LES SUJETS ET UNIQUEMENT LES COPIES DE CE LOT (n°${activeBatch.from} à n°${activeBatch.to}) :`
+                    : 'PAGE CONTENANT LE CORRIGÉ, LES SUJETS ET TOUTES LES COPIES ANONYMISÉES NUMÉROTÉES :',
                 shareUrl,
                 ''
             ] : []),
@@ -969,6 +1050,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             shareUrl
                 ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée). Toutes les images sont préchargées en cache rapide et anonymisées.'
                 : '- L utilisateur va joindre les images des sujets puis les images des copies anonymisées.',
+            ...(isMultiBatch ? [
+                `- DÉCOUPAGE PAR LOT (${activeBatch.batchNumber}/${batches.length}) : corrige UNIQUEMENT les ${targetCopies.length} copie(s) de ce lot (n°${activeBatch.from} à n°${activeBatch.to}) et conserve EXACTEMENT leurs numéros copyIndex (${activeBatch.from} à ${activeBatch.to}) et noms anonymes ("Élève #${activeBatch.from}" à "Élève #${activeBatch.to}").`
+            ] : []),
             '- CONFIDENTIALITÉ / ANONYMAT : les copies sont volontairement anonymisées (un bandeau masque le haut de la copie). Utilise UNIQUEMENT "Élève #1", "Élève #2", etc. dans "studentName" et conserve exactement le bon copyIndex. Le logiciel rétablira automatiquement le vrai nom lors de l import.',
             '- PROTOCOLE ANTI-INVENTION : tout en haut de chaque image de copie se trouve un bandeau noir avec un code jaune à 4 caractères (ex: "CODE K7M4"). Recopie ce code dans "imageCode" (si le bandeau est absent malgré une image lisible, mets "imageCode": "SANS_CODE" et corrige quand même la copie).',
             '- En revanche, si l image ne charge vraiment pas ou est totalement illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
@@ -989,7 +1073,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             String(iaDraftBySession[session._id] || session.aiInstructions || '').trim() || 'Aucune consigne particulière.',
             '',
             ...(subjectCount > 0 ? [`Sujets joints sur la page : ${subjectCount}`, ''] : []),
-            `Copies anonymisées à corriger (${copiesMeta.length}) :`,
+            isMultiBatch
+                ? `Copies anonymisées de ce LOT ${activeBatch.batchNumber}/${batches.length} (${targetCopies.length} copie(s) — n°${activeBatch.from} à n°${activeBatch.to}) :`
+                : `Copies anonymisées à corriger (${targetCopies.length}) :`,
             copyLines,
             '',
             'Réponds uniquement avec ce JSON :',
@@ -997,9 +1083,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '{',
             '  "corrections": [',
             '    {',
-            '      "copyIndex": 1,',
+            `      "copyIndex": ${firstCopyIdx},`,
             '      "imageCode": "CODE_LU_SUR_L_IMAGE",',
-            '      "studentName": "Élève #1",',
+            `      "studentName": "Élève #${firstCopyIdx}",`,
             '      "grade": "A+|A|B|C",',
             '      "score20": 15,',
             '      "appreciation": "Commentaire global précis",',
@@ -1013,7 +1099,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '```'
         ].join('\n');
     };
-    const handleEnsureSharePage = async (session, { copyPrompt = false, openPage = false, openChatGpt = false, maskTopPct = undefined } = {}) => {
+    const handleEnsureSharePage = async (session, { copyPrompt = false, openPage = false, openChatGpt = false, maskTopPct = undefined, batchNumber = null } = {}) => {
         if (!session?._id) return null;
         if (!hasSessionSubject(session)) {
             setShareFeedback("⛔ Correction refusée : ajoute d'abord au moins une image du sujet dans l'onglet Sujets.");
@@ -1023,15 +1109,24 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         const resolvedMaskPct = maskTopPct !== undefined
             ? Number(maskTopPct)
             : Number(maskTopPctBySession[session._id] ?? shareBySession[session._id]?.maskTopPct ?? 12);
+        const { activeBatch } = getActiveBatchState(session, shareBySession[session._id] || null, batchNumber);
+        const lotTag = activeBatch?.isMultiBatch
+            ? `Lot ${activeBatch.batchNumber}/${activeBatch.totalBatches} (copies ${activeBatch.from}–${activeBatch.to}) · `
+            : '';
         setShareLoading(true);
         setShareFeedback(String(answerKeyDraftBySession[session._id] || session.answerKey || '').trim()
-            ? `Anonymisation (bandeau ${resolvedMaskPct}%) et préchargement des images…`
-            : `📘 Génération du corrigé (${level}) + anonymisation (${resolvedMaskPct}%) et préchargement…`);
+            ? `${lotTag}Anonymisation (bandeau ${resolvedMaskPct}%) et préchargement des images…`
+            : `📘 Génération du corrigé (${level}) + ${lotTag}anonymisation (${resolvedMaskPct}%) et préchargement…`);
         try {
+            const bodyPayload = {
+                level,
+                maskTopPct: resolvedMaskPct,
+                ...(activeBatch?.isMultiBatch ? { batchFrom: activeBatch.from, batchTo: activeBatch.to } : {})
+            };
             const res = await fetch(`/api/scans/session-share/${encodeURIComponent(session._id)}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ level, maskTopPct: resolvedMaskPct })
+                body: JSON.stringify(bodyPayload)
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data?.url) throw new Error(data?.error || 'Impossible de générer la page des copies.');
@@ -1052,7 +1147,10 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 setAnswerKeyLevelBySession((prev) => ({ ...prev, [session._id]: String(data.answerKeyLevel || level) }));
             }
             setShareBySession((prev) => ({ ...prev, [session._id]: data }));
-            const prompt = buildManualPrompt(mergedSession, data);
+            if (activeBatch?.batchNumber) {
+                setSelectedBatchBySession((prev) => ({ ...prev, [session._id]: activeBatch.batchNumber }));
+            }
+            const prompt = buildManualPrompt(mergedSession, data, activeBatch?.batchNumber || 1);
             setManualPromptBySession((prev) => ({ ...prev, [session._id]: prompt }));
             const readyInfo = Number.isFinite(Number(data?.totalImages))
                 ? ` (${data.readyCount}/${data.totalImages} images préchargées en cache)`
@@ -1064,13 +1162,13 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 try {
                     await navigator.clipboard.writeText(prompt);
                     setShareFeedback(data.answerKeyGenerated
-                        ? `✅ Corrigé (${data.answerKeyLevel || level}) + page prête${readyInfo} + prompt copié !${failedWarn}`
-                        : `✅ Page prête${readyInfo} + prompt & corrigé copiés !${failedWarn}`);
+                        ? `✅ ${lotTag}Corrigé (${data.answerKeyLevel || level}) + page prête${readyInfo} + prompt copié !${failedWarn}`
+                        : `✅ ${lotTag}Page prête${readyInfo} + prompt & corrigé copiés !${failedWarn}`);
                 } catch (_) {
-                    setShareFeedback(`✅ Page créée${readyInfo} ! Clique sur « Copier prompt + corrigé + lien ».${failedWarn}`);
+                    setShareFeedback(`✅ ${lotTag}Page créée${readyInfo} ! Clique sur « Copier prompt + corrigé + lien ».${failedWarn}`);
                 }
             } else {
-                setShareFeedback(`✅ Page prête${readyInfo} (valable 14 jours).${failedWarn}`);
+                setShareFeedback(`✅ ${lotTag}Page prête${readyInfo} (valable 14 jours).${failedWarn}`);
             }
             if (openPage) {
                 window.open(data.url, '_blank', 'noopener,noreferrer');
@@ -1085,6 +1183,18 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         } finally {
             setShareLoading(false);
         }
+    };
+    const handleSelectBatch = async (session, nextBatchNumber) => {
+        if (!session?._id) return;
+        setSelectedBatchBySession((prev) => ({ ...prev, [session._id]: nextBatchNumber }));
+        const existingShare = shareBySession[session._id] || null;
+        if (existingShare) {
+            setManualPromptBySession((prev) => ({
+                ...prev,
+                [session._id]: buildManualPrompt(session, existingShare, nextBatchNumber)
+            }));
+        }
+        await handleEnsureSharePage(session, { copyPrompt: false, batchNumber: nextBatchNumber });
     };
     const handleLaunchManualMode = async (session) => {
         setActiveSession(session);
@@ -1108,15 +1218,21 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             return;
         }
         let shareData = shareBySession[session._id] || null;
-        if (!shareData) {
-            shareData = await handleEnsureSharePage(session, { copyPrompt: true });
+        const { activeBatch } = getActiveBatchState(session, shareData);
+        const needsRefreshForBatch = !shareData
+            || (activeBatch?.isMultiBatch && (Number(shareData.batchFrom) !== Number(activeBatch.from) || Number(shareData.batchTo) !== Number(activeBatch.to)));
+        if (needsRefreshForBatch) {
+            shareData = await handleEnsureSharePage(session, { copyPrompt: true, batchNumber: activeBatch?.batchNumber || 1 });
             if (shareData) return;
         }
-        const prompt = buildManualPrompt(session, shareData);
+        const prompt = buildManualPrompt(session, shareData, activeBatch?.batchNumber || 1);
         setManualPromptBySession(prev => ({ ...prev, [session._id]: prompt }));
         try {
             await navigator.clipboard.writeText(prompt);
-            setShareFeedback('✅ Prompt + corrigé + lien de la page copiés dans le presse-papiers.');
+            const lotPrefix = activeBatch?.isMultiBatch
+                ? `Lot ${activeBatch.batchNumber}/${activeBatch.totalBatches} (copies ${activeBatch.from}–${activeBatch.to}) · `
+                : '';
+            setShareFeedback(`✅ ${lotPrefix}Prompt + corrigé + lien de la page copiés dans le presse-papiers.`);
             setStatus("Prompt ChatGPT copié.");
         } catch (_) {
             alert("Impossible de copier le prompt automatiquement.");
@@ -1155,7 +1271,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             if (alerts.length > 0) {
                 alert(alerts.join('\n\n'));
             }
-            setView('results');
+            const updatedSession = data?.session || targetSession;
+            const { batches } = getCopyBatches(updatedSession, shareBySession[sessionId] || null);
+            const nextPendingBatch = batches.length > 1 ? batches.find((b) => !b.isComplete) : null;
+            if (nextPendingBatch) {
+                setSelectedBatchBySession((prev) => ({ ...prev, [sessionId]: nextPendingBatch.batchNumber }));
+                const importedCount = Number(data?.importedCount || 0);
+                setShareFeedback(`✅ ${importedCount} copie(s) importée(s) et ré-associée(s) aux vrais noms ! Passage automatique au Lot ${nextPendingBatch.batchNumber}/${batches.length} (copies ${nextPendingBatch.from}–${nextPendingBatch.to}).`);
+                void handleEnsureSharePage(updatedSession, { copyPrompt: false, batchNumber: nextPendingBatch.batchNumber });
+            } else {
+                setView('results');
+            }
         } catch (e) {
             alert(String(e?.message || "Import manuel impossible"));
         } finally {
@@ -1912,10 +2038,42 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         {view === 'manual' && (() => {
                             const shareInfo = shareBySession[session._id] || null;
                             const currentMaskPct = Number(maskTopPctBySession[session._id] ?? shareInfo?.maskTopPct ?? 12);
-                            const groupedForAnon = getGroupedCopies(session);
+                            const { allCopies: groupedForAnon, batches, activeBatch } = getActiveBatchState(session, shareInfo);
+                            const isMultiBatch = Boolean(activeBatch?.isMultiBatch);
+                            const displayedShareUrl = resolveBatchShareUrl(shareInfo, activeBatch);
+                            const visibleCorrespondence = isMultiBatch ? (activeBatch?.copies || []) : groupedForAnon;
                             return (
                             <div className="manual-b-panel">
                                 {!sessionHasSubject ? renderMissingSubjectBanner() : renderAnswerKeyBox()}
+                                {sessionHasSubject && isMultiBatch && (
+                                    <div className="chatgpt-batch-panel">
+                                        <div className="chatgpt-batch-head">
+                                            <div>
+                                                <strong>📦 Découpage automatique en {batches.length} lots (max {CHATGPT_BATCH_SIZE} copies / lot)</strong>
+                                                <p>Comme il y a <b>{groupedForAnon.length} copies</b> (&gt; {CHATGPT_BATCH_SIZE}), le devoir est découpé automatiquement pour éviter les coupures JSON et les erreurs de chargement dans ChatGPT. Chaque lot collé s’ajoute aux résultats sans effacer les autres.</p>
+                                            </div>
+                                            <span className="chatgpt-batch-progress">
+                                                {groupedForAnon.filter((c) => batches.some((b) => b.copies.some((bc) => bc.copyIndex === c.copyIndex && bc.hasChatGpt))).length}/{groupedForAnon.length} corrigées ChatGPT
+                                            </span>
+                                        </div>
+                                        <div className="chatgpt-batch-tabs">
+                                            {batches.map((b) => (
+                                                <button
+                                                    key={b.batchNumber}
+                                                    type="button"
+                                                    className={`chatgpt-batch-tab ${b.batchNumber === activeBatch.batchNumber ? 'active' : ''} ${b.isComplete ? 'done' : ''}`}
+                                                    disabled={shareLoading}
+                                                    onClick={() => handleSelectBatch(session, b.batchNumber)}
+                                                >
+                                                    <span className="chatgpt-batch-tab-title">
+                                                        {b.isComplete ? '✅ ' : ''}Lot {b.batchNumber} · Copies {b.from}–{b.to}
+                                                    </span>
+                                                    <span className="chatgpt-batch-tab-count">{b.importedCount}/{b.totalInBatch}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
                                 {sessionHasSubject && (
                                     <div className="anon-privacy-panel">
                                         <div className="anon-privacy-head">
@@ -1933,7 +2091,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                         onChange={(e) => {
                                                             const nextPct = Number(e.target.value);
                                                             setMaskTopPctBySession((prev) => ({ ...prev, [session._id]: nextPct }));
-                                                            void handleEnsureSharePage(session, { copyPrompt: false, maskTopPct: nextPct });
+                                                            void handleEnsureSharePage(session, { copyPrompt: false, maskTopPct: nextPct, batchNumber: activeBatch?.batchNumber || 1 });
                                                         }}
                                                     >
                                                         <option value={12}>12% (standard)</option>
@@ -1945,13 +2103,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 </label>
                                             </div>
                                         </div>
-                                        {groupedForAnon.length > 0 && (
+                                        {visibleCorrespondence.length > 0 && (
                                             <div className="anon-correspondence-list" title="Table privée visible uniquement par toi — jamais envoyée à ChatGPT">
-                                                <span className="anon-correspondence-kicker">Correspondance privée (jamais envoyée à ChatGPT) :</span>
+                                                <span className="anon-correspondence-kicker">
+                                                    {isMultiBatch
+                                                        ? `Correspondance privée du Lot ${activeBatch.batchNumber} (copies ${activeBatch.from}–${activeBatch.to} · jamais envoyée à ChatGPT) :`
+                                                        : 'Correspondance privée (jamais envoyée à ChatGPT) :'}
+                                                </span>
                                                 <div className="anon-correspondence-chips">
-                                                    {groupedForAnon.map((g) => (
+                                                    {visibleCorrespondence.map((g) => (
                                                         <span key={g.copyIndex} className="anon-chip">
-                                                            <b>#{g.copyIndex}</b> → {g.studentName}{g.pageCount > 1 ? ` (${g.pageCount} p.)` : ''}
+                                                            <b>#{g.copyIndex}</b> → {g.studentName}{g.pageCount > 1 ? ` (${g.pageCount} p.)` : ''}{g.hasChatGpt ? ' ✅' : ''}
                                                         </span>
                                                     ))}
                                                 </div>
@@ -1961,11 +2123,20 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 )}
                                 <div className="manual-b-top">
                                     <div>
-                                        <div className="manual-b-kicker">🔗 Page anonymisée · ChatGPT</div>
-                                        <h3 className="manual-b-title">Toutes les copies anonymisées sur une page unique</h3>
+                                        <div className="manual-b-kicker">
+                                            {isMultiBatch
+                                                ? `🔗 Page anonymisée · Lot ${activeBatch.batchNumber}/${batches.length} (Copies ${activeBatch.from}–${activeBatch.to})`
+                                                : '🔗 Page anonymisée · ChatGPT'}
+                                        </div>
+                                        <h3 className="manual-b-title">
+                                            {isMultiBatch
+                                                ? `Lot ${activeBatch.batchNumber} : ${activeBatch.totalInBatch} copie(s) anonymisée(s) (n°${activeBatch.from} à n°${activeBatch.to})`
+                                                : 'Toutes les copies anonymisées sur une page unique'}
+                                        </h3>
                                         <p className="manual-b-text">
-                                            Le corrigé adapté au niveau ({sessionLevel}), les sujets ({sessionSubjectCount}) et toutes les copies anonymisées ({groupedForAnon.length} copie(s){(session.copyUrls?.length || 0) > groupedForAnon.length ? ` · ${session.copyUrls.length} pages` : ''}) sont réunis sur une page web partageable.
-                                            Colle le prompt + corrigé + lien dans ChatGPT, puis recolle le JSON ici : les vrais noms seront reconvertis automatiquement dans <b>Résultats</b>.
+                                            {isMultiBatch
+                                                ? `Le corrigé (${sessionLevel}), les sujets (${sessionSubjectCount}) et uniquement les ${activeBatch.totalInBatch} copie(s) du Lot ${activeBatch.batchNumber} (sur ${groupedForAnon.length}) sont prêts sur cette page. Colle le prompt dans ChatGPT, puis recolle le JSON ici : les vrais noms seront reconvertis automatiquement et tu passeras au lot suivant.`
+                                                : `Le corrigé adapté au niveau (${sessionLevel}), les sujets (${sessionSubjectCount}) et toutes les copies anonymisées (${groupedForAnon.length} copie(s)${(session.copyUrls?.length || 0) > groupedForAnon.length ? ` · ${session.copyUrls.length} pages` : ''}) sont réunis sur une page web partageable. Colle le prompt + corrigé + lien dans ChatGPT, puis recolle le JSON ici : les vrais noms seront reconvertis automatiquement dans Résultats.`}
                                         </p>
                                     </div>
                                     <div className="manual-b-actions">
@@ -1974,14 +2145,16 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             onClick={() => handleCopyManualPrompt(session)}
                                             disabled={!sessionHasSubject || shareLoading || isGeneratingKey}
                                         >
-                                            {shareLoading ? 'Création de la page…' : '📋 Copier prompt + corrigé + lien'}
+                                            {shareLoading
+                                                ? 'Création de la page…'
+                                                : (isMultiBatch ? `📋 Copier prompt Lot ${activeBatch.batchNumber} (${activeBatch.from}–${activeBatch.to})` : '📋 Copier prompt + corrigé + lien')}
                                         </button>
                                         <button
                                             className="manual-b-btn"
-                                            onClick={() => handleEnsureSharePage(session, { copyPrompt: false, openPage: true })}
+                                            onClick={() => handleEnsureSharePage(session, { copyPrompt: false, openPage: true, batchNumber: activeBatch?.batchNumber || 1 })}
                                             disabled={!sessionHasSubject || shareLoading || isGeneratingKey}
                                         >
-                                            🌐 Ouvrir la page des copies
+                                            🌐 {isMultiBatch ? `Ouvrir la page Lot ${activeBatch.batchNumber}` : 'Ouvrir la page des copies'}
                                         </button>
                                         <button
                                             className="manual-b-btn"
@@ -2000,16 +2173,18 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         )}
                                     </div>
                                 </div>
-                                {shareInfo?.url && (
+                                {displayedShareUrl && (
                                     <div className="manual-share-banner">
                                         <div className="manual-share-banner-meta">
                                             <span className="manual-share-badge">
-                                                Page active · {shareInfo.copyCount} copie(s)
+                                                {isMultiBatch
+                                                    ? `Lot ${activeBatch.batchNumber}/${batches.length} · Copies ${activeBatch.from}–${activeBatch.to}`
+                                                    : `Page active · ${shareInfo.copyCount} copie(s)`}
                                                 {Number.isFinite(Number(shareInfo.totalImages)) ? ` · ✅ ${shareInfo.readyCount}/${shareInfo.totalImages} images en cache rapide` : ''}
                                                 {shareInfo.hasVerificationCodes ? ' · 🛡️ code visuel anti-invention' : ''}
                                             </span>
-                                            <a href={shareInfo.url} target="_blank" rel="noopener noreferrer" className="manual-share-url">
-                                                {shareInfo.url}
+                                            <a href={displayedShareUrl} target="_blank" rel="noopener noreferrer" className="manual-share-url">
+                                                {displayedShareUrl}
                                             </a>
                                         </div>
                                         <button
@@ -2017,7 +2192,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             className="manual-b-btn"
                                             onClick={async () => {
                                                 try {
-                                                    await navigator.clipboard.writeText(shareInfo.url);
+                                                    await navigator.clipboard.writeText(displayedShareUrl);
                                                     setShareFeedback('✅ Lien direct de la page copié.');
                                                 } catch (_) {}
                                             }}
@@ -2033,18 +2208,22 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 )}
                                 <textarea
                                     className="manual-b-prompt"
-                                    value={manualPromptBySession[session._id] || buildManualPrompt(session, shareInfo)}
+                                    value={manualPromptBySession[session._id] || buildManualPrompt(session, shareInfo, activeBatch?.batchNumber || 1)}
                                     onChange={(e) => setManualPromptBySession(prev => ({ ...prev, [session._id]: e.target.value }))}
                                 />
                                 <textarea
                                     className="manual-b-import"
                                     value={manualImportBySession[session._id] || ''}
                                     onChange={(e) => setManualImportBySession(prev => ({ ...prev, [session._id]: e.target.value }))}
-                                    placeholder='Colle ici la réponse JSON de ChatGPT (ex: {"corrections":[...]}) — n’efface pas les corrections Albert'
+                                    placeholder={isMultiBatch
+                                        ? `Colle ici la réponse JSON de ChatGPT pour le Lot ${activeBatch.batchNumber} (copies ${activeBatch.from}–${activeBatch.to}) — fusionne sans effacer les autres lots ni Albert`
+                                        : 'Colle ici la réponse JSON de ChatGPT (ex: {"corrections":[...]}) — n’efface pas les corrections Albert'}
                                 />
                                 <div className="manual-b-actions">
                                     <button className="manual-b-btn success" onClick={() => handleImportManualResults(session._id)} disabled={!sessionHasSubject || manualImporting}>
-                                        {manualImporting ? 'Import...' : '✅ Importer les corrections ChatGPT'}
+                                        {manualImporting
+                                            ? 'Import...'
+                                            : (isMultiBatch ? `✅ Importer le Lot ${activeBatch.batchNumber} (copies ${activeBatch.from}–${activeBatch.to})` : '✅ Importer les corrections ChatGPT')}
                                     </button>
                                 </div>
                             </div>

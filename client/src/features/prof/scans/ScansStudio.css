@@ -1493,3 +1493,91 @@
     color: #0f766e;
     font-weight: 900;
 }
+
+.chatgpt-batch-panel {
+    background: linear-gradient(135deg, #eef2ff 0%, #eff6ff 100%);
+    border: 1.5px solid #c7d2fe;
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.chatgpt-batch-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.chatgpt-batch-head strong {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 900;
+    color: #312e81;
+    margin-bottom: 3px;
+}
+.chatgpt-batch-head p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #3730a3;
+}
+.chatgpt-batch-progress {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid #a5b4fc;
+    font-size: 11.5px;
+    font-weight: 900;
+    color: #312e81;
+    white-space: nowrap;
+}
+.chatgpt-batch-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.chatgpt-batch-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    border: 1.5px solid #c7d2fe;
+    background: #ffffff;
+    color: #1e1b4b;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.chatgpt-batch-tab:hover:not(:disabled) {
+    border-color: #6366f1;
+    background: #f5f3ff;
+}
+.chatgpt-batch-tab.active {
+    background: #4f46e5;
+    border-color: #4338ca;
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
+}
+.chatgpt-batch-tab.done:not(.active) {
+    background: #ecfdf5;
+    border-color: #6ee7b7;
+    color: #065f46;
+}
+.chatgpt-batch-tab-count {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 900;
+    background: rgba(15, 23, 42, 0.08);
+}
+.chatgpt-batch-tab.active .chatgpt-batch-tab-count {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+}

@@ -95,7 +95,8 @@ const SHARE_CACHE_DIR = path.join(os.tmpdir(), 'conda-scan-share-cache');
 try { fs.mkdirSync(SHARE_CACHE_DIR, { recursive: true }); } catch (_) {}
 const shareImageMemCache = new Map(); // cacheKey -> { buf, ts }
 const shareImageInFlight = new Map(); // cacheKey -> Promise<Buffer>
-const SHARE_MEM_CACHE_MAX = 80;
+const SHARE_MEM_CACHE_MAX = 120;
+const CHATGPT_BATCH_SIZE = 6;
 const VERIFY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function makeImageVerificationCode() {
@@ -444,12 +445,42 @@ function buildCopyMetaByUrlIndex(copiesMeta = []) {
     return map;
 }
 
+function resolveBatchSlice(copiesMeta = [], rawFrom = null, rawTo = null) {
+    const list = Array.isArray(copiesMeta) ? copiesMeta : [];
+    const total = list.length;
+    if (total === 0) {
+        return { isSliced: false, from: 1, to: 0, copies: [], urlIndexSet: null };
+    }
+    const parsedFrom = Number(rawFrom);
+    const parsedTo = Number(rawTo);
+    const hasFrom = Number.isInteger(parsedFrom) && parsedFrom >= 1;
+    const hasTo = Number.isInteger(parsedTo) && parsedTo >= 1;
+    if (!hasFrom && !hasTo) {
+        return { isSliced: false, from: 1, to: total, copies: list, urlIndexSet: null };
+    }
+    const from = Math.max(1, Math.min(total, hasFrom ? parsedFrom : 1));
+    const to = Math.max(from, Math.min(total, hasTo ? parsedTo : total));
+    const isSliced = !(from === 1 && to === total);
+    const copies = isSliced
+        ? list.filter((c) => Number(c.copyIndex) >= from && Number(c.copyIndex) <= to)
+        : list;
+    const urlIndexSet = isSliced
+        ? new Set(
+            copies.flatMap((c) => (Array.isArray(c.pages) && c.pages.length > 0
+                ? c.pages.map((p) => Number(p.urlIndex)).filter((n) => Number.isInteger(n) && n >= 0)
+                : [Number(c.copyIndex) - 1]))
+        )
+        : null;
+    return { isSliced, from, to, copies, urlIndexSet };
+}
+
 async function prewarmShareSessionImages({
     token,
     session,
     imageCodes = {},
     maskTopPct = DEFAULT_ANONYMIZE_MASK_TOP_PCT,
-    copiesMeta = null
+    copiesMeta = null,
+    onlyCopyUrlIndexes = null
 }) {
     const subjects = Array.isArray(session?.subjectUrls) ? session.subjectUrls : [];
     const copies = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
@@ -461,20 +492,23 @@ async function prewarmShareSessionImages({
     const metaByIdx = buildCopyMetaByUrlIndex(resolvedMeta);
     const tasks = [
         ...subjects.map((_u, idx) => ({ kind: 'subject', idx, code: '', anonNumber: null, pageTag: '' })),
-        ...copies.map((_u, idx) => {
-            const info = metaByIdx.get(idx) || { anonNumber: idx + 1, pageTag: '' };
-            return {
-                kind: 'copy',
-                idx,
-                code: imageCodes[`copy:${idx}`] || '',
-                anonNumber: info.anonNumber,
-                pageTag: info.pageTag
-            };
-        })
+        ...copies
+            .map((_u, idx) => {
+                if (onlyCopyUrlIndexes instanceof Set && !onlyCopyUrlIndexes.has(idx)) return null;
+                const info = metaByIdx.get(idx) || { anonNumber: idx + 1, pageTag: '' };
+                return {
+                    kind: 'copy',
+                    idx,
+                    code: imageCodes[`copy:${idx}`] || '',
+                    anonNumber: info.anonNumber,
+                    pageTag: info.pageTag
+                };
+            })
+            .filter(Boolean)
     ];
     let readyCount = 0;
     const failedImages = [];
-    const concurrency = 3;
+    const concurrency = 5;
     let cursor = 0;
     const worker = async () => {
         while (cursor < tasks.length) {
@@ -1886,19 +1920,29 @@ router.post('/session-share/:sessionId', async (req, res) => {
                 expiresAt
             });
         }
+        const slice = resolveBatchSlice(copiesMeta, req.body?.batchFrom, req.body?.batchTo);
         const prewarm = await prewarmShareSessionImages({
             token: share.token,
             session,
             imageCodes: share.imageCodes || {},
             maskTopPct: resolvedMaskTopPct,
-            copiesMeta
+            copiesMeta,
+            onlyCopyUrlIndexes: slice.urlIndexSet
         });
         const origin = resolvePublicOrigin(req);
+        const baseUrl = `${origin}/api/scans/session-share/${share.token}`;
+        const batchQuery = slice.isSliced ? `?from=${slice.from}&to=${slice.to}` : '';
         return res.json({
             ok: true,
             token: share.token,
-            url: `${origin}/api/scans/session-share/${share.token}`,
-            manifestUrl: `${origin}/api/scans/session-share/${share.token}/manifest.json`,
+            baseUrl,
+            url: `${baseUrl}${batchQuery}`,
+            manifestUrl: `${baseUrl}/manifest.json${batchQuery}`,
+            batchSize: CHATGPT_BATCH_SIZE,
+            batchFrom: slice.from,
+            batchTo: slice.to,
+            isBatchSliced: slice.isSliced,
+            batchCopyCount: slice.copies.length,
             anonymizedTitle: anonymizeShareTitle(session.title || 'Devoir', copiesMeta),
             anonymized: true,
             maskTopPct: resolvedMaskTopPct,
@@ -1932,6 +1976,7 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
         const safeToken = encodeURIComponent(share.token);
         const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
         const copiesMeta = await loadCopyMetaForSession(session);
+        const slice = resolveBatchSlice(copiesMeta, req.query?.from, req.query?.to);
         const maskTopPct = sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
         const safeTitle = anonymizeShareTitle(session.title || 'Devoir', copiesMeta);
         const imgVersionTag = (kind, idx) => {
@@ -1945,6 +1990,7 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
             anonymized: true,
             title: safeTitle,
             className: session.className || '',
+            batch: slice.isSliced ? { from: slice.from, to: slice.to, totalCopies: copiesMeta.length } : null,
             answerKeyLevel: inferLevelLabel(session.className || '', session.answerKeyLevel || ''),
             answerKey: String(session.answerKey || '').trim(),
             instructions: String(session.aiInstructions || '').trim(),
@@ -1952,7 +1998,7 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
                 index: i + 1,
                 url: `${origin}/api/scans/session-share/${safeToken}/image/subject/${i}?v=${imgVersionTag('subject', i)}`
             })),
-            copies: copiesMeta.map((c) => ({
+            copies: slice.copies.map((c) => ({
                 copyIndex: c.copyIndex,
                 studentName: `Élève #${c.copyIndex}`,
                 pageCount: c.pageCount,
@@ -2043,19 +2089,21 @@ router.get('/session-share/:token', async (req, res) => {
         const safeToken = encodeURIComponent(share.token);
         const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
         const copiesMeta = await loadCopyMetaForSession(session);
+        const slice = resolveBatchSlice(copiesMeta, req.query?.from, req.query?.to);
         const maskTopPct = sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
         const safeTitle = anonymizeShareTitle(session.title || 'Devoir', copiesMeta);
         const instructions = String(session.aiInstructions || '').trim();
         const answerKey = String(session.answerKey || '').trim();
         const answerKeyLevel = inferLevelLabel(session.className || '', session.answerKeyLevel || '');
 
-        // Warm all images in background in case the server restarted and cleared /tmp cache.
+        // Warm only this batch's images (or all if small session) in background in case the server restarted.
         void prewarmShareSessionImages({
             token: share.token,
             session,
             imageCodes: share.imageCodes || {},
             maskTopPct,
-            copiesMeta
+            copiesMeta,
+            onlyCopyUrlIndexes: slice.urlIndexSet
         }).catch(() => {});
 
         const imgVersionTag = (kind, idx) => {
@@ -2073,7 +2121,7 @@ router.get('/session-share/:token', async (req, res) => {
             }).join('')}</section>`
             : '';
 
-        const copiesHtml = copiesMeta.map((copy) => {
+        const copiesHtml = slice.copies.map((copy) => {
             const pages = Array.isArray(copy.pages) && copy.pages.length > 0
                 ? copy.pages
                 : [{ pageNumber: 1, urlIndex: copy.copyIndex - 1, url: copy.url }];
@@ -2128,8 +2176,8 @@ router.get('/session-share/:token', async (req, res) => {
 </head>
 <body>
 <header>
-  <h1>🛡️ Copies anonymisées — ${escapeShareHtml(safeTitle)}</h1>
-  <p>${escapeShareHtml(session.className || 'Classe')} · ${copiesMeta.length} copie(s) anonymisée(s) · ${subjects.length} sujet(s) · noms masqués (${maskTopPct}%) · lien valable 14 jours</p>
+  <h1>🛡️ Copies anonymisées — ${escapeShareHtml(safeTitle)}${slice.isSliced ? ` (Lot ${slice.from}–${slice.to} / ${copiesMeta.length})` : ''}</h1>
+  <p>${escapeShareHtml(session.className || 'Classe')} · ${slice.isSliced ? `Lot de ${slice.copies.length} copie(s) (n°${slice.from} à n°${slice.to} sur ${copiesMeta.length})` : `${copiesMeta.length} copie(s) anonymisée(s)`} · ${subjects.length} sujet(s) · noms masqués (${maskTopPct}%) · lien valable 14 jours</p>
 </header>
 <main>
   ${answerKey ? `<section class="answer-key"><h2>📘 Corrigé de référence obligatoire (adapté au niveau ${escapeShareHtml(answerKeyLevel)})</h2><pre>${escapeShareHtml(answerKey)}</pre></section>` : ''}
