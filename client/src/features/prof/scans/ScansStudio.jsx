@@ -915,8 +915,10 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             ] : []),
             'Important :',
             shareUrl
-                ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée).'
+                ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée). Toutes les images sont préchargées en cache rapide.'
                 : '- L utilisateur va joindre les images des sujets puis les images des copies.',
+            '- PROTOCOLE ANTI-INVENTION OBLIGATOIRE : en haut de chaque image de copie se trouve un bandeau noir avec un code visuel à 4 caractères (ex: "CODE K7M4"). Tu DOIS lire ce code directement dans l image et le recopier dans "imageCode".',
+            '- Si une image ne charge pas ou est illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
             `- Base IMPÉRATIVEMENT ta correction, tes remarques par question et ta notation (A+/A/B/C et score20) sur le CORRIGÉ DE RÉFÉRENCE ci-dessus adapté au niveau ${levelLabel}.`,
             '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
             '- Relève le nom de l élève si visible (ou utilise celui indiqué). Sinon mets "Inconnu".',
@@ -943,6 +945,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '  "corrections": [',
             '    {',
             '      "copyIndex": 1,',
+            '      "imageCode": "XXXX",',
             '      "studentName": "Prénom Nom",',
             '      "grade": "A+|A|B|C",',
             '      "score20": 15,',
@@ -966,8 +969,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         const level = answerKeyLevelBySession[session._id] || inferLevelFromClass(session.className || globalClass || '', session.answerKeyLevel || '');
         setShareLoading(true);
         setShareFeedback(String(answerKeyDraftBySession[session._id] || session.answerKey || '').trim()
-            ? 'Création de la page des copies…'
-            : `📘 Génération du corrigé adapté (${level}) et création de la page…`);
+            ? 'Préchargement des images en cache rapide et création de la page…'
+            : `📘 Génération du corrigé (${level}) + préchargement des images en cache rapide…`);
         try {
             const res = await fetch(`/api/scans/session-share/${encodeURIComponent(session._id)}`, {
                 method: 'POST',
@@ -992,17 +995,23 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             setShareBySession((prev) => ({ ...prev, [session._id]: data }));
             const prompt = buildManualPrompt(mergedSession, data);
             setManualPromptBySession((prev) => ({ ...prev, [session._id]: prompt }));
+            const readyInfo = Number.isFinite(Number(data?.totalImages))
+                ? ` (${data.readyCount}/${data.totalImages} images préchargées en cache)`
+                : '';
+            const failedWarn = Array.isArray(data?.failedImages) && data.failedImages.length > 0
+                ? ` ⚠️ ${data.failedImages.length} image(s) en erreur Drive !`
+                : '';
             if (copyPrompt) {
                 try {
                     await navigator.clipboard.writeText(prompt);
                     setShareFeedback(data.answerKeyGenerated
-                        ? `✅ Corrigé (${data.answerKeyLevel || level}) généré + page créée + prompt copié !`
-                        : '✅ Page créée et prompt + corrigé + lien copiés ! Colle dans ChatGPT puis recolle le JSON ici.');
+                        ? `✅ Corrigé (${data.answerKeyLevel || level}) + page prête${readyInfo} + prompt copié !${failedWarn}`
+                        : `✅ Page prête${readyInfo} + prompt & corrigé copiés !${failedWarn}`);
                 } catch (_) {
-                    setShareFeedback('✅ Page créée avec le corrigé ! Clique sur « Copier prompt + lien ».');
+                    setShareFeedback(`✅ Page créée${readyInfo} ! Clique sur « Copier prompt + corrigé + lien ».${failedWarn}`);
                 }
             } else {
-                setShareFeedback('✅ Page des copies prête avec le corrigé (valable 14 jours).');
+                setShareFeedback(`✅ Page prête${readyInfo} (valable 14 jours).${failedWarn}`);
             }
             if (openPage) {
                 window.open(data.url, '_blank', 'noopener,noreferrer');
@@ -1077,6 +1086,16 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             if (!res.ok) throw new Error(data?.error || "Import manuel impossible");
             setManualImportBySession(prev => ({ ...prev, [sessionId]: '' }));
             await loadSessions();
+            const alerts = [];
+            if (Array.isArray(data?.skippedInaccessible) && data.skippedInaccessible.length > 0) {
+                alerts.push(`Images déclarées inaccessibles par ChatGPT (ignorées, aucune invention) : ${data.skippedInaccessible.join(', ')}`);
+            }
+            if (Number(data?.unverifiedCount || 0) > 0) {
+                alerts.push(`⚠️ ${data.unverifiedCount} copie(s) NON VÉRIFIÉE(S) (code visuel manquant ou différent) : ${(data.unverifiedDetails || []).join(', ')}`);
+            }
+            if (alerts.length > 0) {
+                alert(alerts.join('\n\n'));
+            }
             setView('results');
         } catch (e) {
             alert(String(e?.message || "Import manuel impossible"));
@@ -1769,6 +1788,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 >
                                                     {reCorrectingUrl === corr.originalUrl ? 'Albert…' : '🤖 Albert ↻'}
                                                 </button>
+                                                {chatgptVar && Array.isArray(chatgptVar.qualityFlags) && chatgptVar.qualityFlags.includes('IMAGE_VERIFIED') && (
+                                                    <span className="res-verify-chip is-ok" title="ChatGPT a confirmé le code visuel présent dans l'image de cette copie">✓ Image vérifiée</span>
+                                                )}
+                                                {chatgptVar && Array.isArray(chatgptVar.qualityFlags) && chatgptVar.qualityFlags.includes('IMAGE_UNVERIFIED') && (
+                                                    <span className="res-verify-chip is-warn" title="ChatGPT n'a pas confirmé le code visuel : vérifie la transcription avant de valider">⚠️ Non vérifiée</span>
+                                                )}
                                             </div>
                                             {effectiveMode === 'compare' && albertVar && chatgptVar ? (
                                                 <div className="res-compare-snippets">
@@ -1869,7 +1894,11 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 {shareInfo?.url && (
                                     <div className="manual-share-banner">
                                         <div className="manual-share-banner-meta">
-                                            <span className="manual-share-badge">Page active · {shareInfo.copyCount} copie(s)</span>
+                                            <span className="manual-share-badge">
+                                                Page active · {shareInfo.copyCount} copie(s)
+                                                {Number.isFinite(Number(shareInfo.totalImages)) ? ` · ✅ ${shareInfo.readyCount}/${shareInfo.totalImages} images en cache rapide` : ''}
+                                                {shareInfo.hasVerificationCodes ? ' · 🛡️ code visuel anti-invention' : ''}
+                                            </span>
                                             <a href={shareInfo.url} target="_blank" rel="noopener noreferrer" className="manual-share-url">
                                                 {shareInfo.url}
                                             </a>
