@@ -16,6 +16,11 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [collapsedSessions, setCollapsedSessions] = useState({});
     const [workspaceCollapsed, setWorkspaceCollapsed] = useState(false);
     const [iaDraftBySession, setIaDraftBySession] = useState({});
+    const [answerKeyDraftBySession, setAnswerKeyDraftBySession] = useState({});
+    const [answerKeyLevelBySession, setAnswerKeyLevelBySession] = useState({});
+    const [answerKeyGeneratingId, setAnswerKeyGeneratingId] = useState('');
+    const [answerKeySavingId, setAnswerKeySavingId] = useState('');
+    const [subjectUploadingId, setSubjectUploadingId] = useState('');
     const [transcriptView, setTranscriptView] = useState('literal_final');
     const [reCorrectingUrl, setReCorrectingUrl] = useState('');
     const [manualImportBySession, setManualImportBySession] = useState({});
@@ -142,6 +147,25 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         ];
     };
 
+    const LEVEL_OPTIONS = ['6e', '5e', '4e', '3e', '2de', '1re', 'Terminale'];
+    const inferLevelFromClass = (className = '', explicitLevel = '') => {
+        const manual = String(explicitLevel || '').trim();
+        if (manual) return manual;
+        const raw = String(className || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+        if (!raw) return '3e';
+        if (/\b6(?:E|EME)?\b|^6[A-Z]/.test(raw)) return '6e';
+        if (/\b5(?:E|EME)?\b|^5[A-Z]/.test(raw)) return '5e';
+        if (/\b4(?:E|EME)?\b|^4[A-Z]/.test(raw)) return '4e';
+        if (/\b3(?:E|EME)?\b|^3[A-Z]/.test(raw)) return '3e';
+        if (/\b2(?:DE|NDE)?\b|^2[A-Z]|SECONDE/.test(raw)) return '2de';
+        if (/\b1(?:RE|ERE)?\b|^1[A-Z]|PREMIERE/.test(raw)) return '1re';
+        if (/\bT(?:ERM|ERMINALE)?\b|^T[A-Z]/.test(raw)) return 'Terminale';
+        return '3e';
+    };
+    const hasSessionSubject = (session = null) => (
+        Array.isArray(session?.subjectUrls) && session.subjectUrls.filter((u) => String(u || '').trim()).length > 0
+    );
+
     const loadSessions = async () => {
         const params = new URLSearchParams();
         if (teacherId) params.set('teacherId', teacherId);
@@ -156,6 +180,24 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             data.forEach(s => {
                 if (typeof next[s._id] !== 'string') {
                     next[s._id] = String(s.aiInstructions || '');
+                }
+            });
+            return next;
+        });
+        setAnswerKeyDraftBySession(prev => {
+            const next = { ...prev };
+            data.forEach(s => {
+                if (typeof next[s._id] !== 'string' || (!next[s._id].trim() && String(s.answerKey || '').trim())) {
+                    next[s._id] = String(s.answerKey || '');
+                }
+            });
+            return next;
+        });
+        setAnswerKeyLevelBySession(prev => {
+            const next = { ...prev };
+            data.forEach(s => {
+                if (!next[s._id]) {
+                    next[s._id] = inferLevelFromClass(s.className || globalClass || '', s.answerKeyLevel || '');
                 }
             });
             return next;
@@ -497,16 +539,112 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         try { correctionAbortRef.current?.abort(); } catch (_) {}
     };
 
+    const handleUploadSubjectFiles = async (sessionId, fileList) => {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (!sessionId || files.length === 0) return;
+        setSubjectUploadingId(String(sessionId));
+        try {
+            for (const file of files) {
+                const formData = new FormData();
+                formData.append('file', file, file.name || `sujet_${Date.now()}.jpg`);
+                formData.append('sessionId', sessionId);
+                formData.append('type', 'SUBJECT');
+                const res = await fetch('/api/scans/upload', { method: 'POST', body: formData });
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    throw new Error(errData?.error || 'Erreur envoi sujet');
+                }
+            }
+            await loadSessions();
+        } catch (e) {
+            alert(e?.message || "Impossible d'envoyer le sujet.");
+        } finally {
+            setSubjectUploadingId('');
+        }
+    };
+
+    const handleGenerateAnswerKey = async (session, { force = true } = {}) => {
+        if (!session?._id) return null;
+        if (!hasSessionSubject(session)) {
+            alert("Impossible de générer le corrigé sans sujet : ajoute d'abord une image du sujet.");
+            return null;
+        }
+        const level = answerKeyLevelBySession[session._id] || inferLevelFromClass(session.className || globalClass || '', session.answerKeyLevel || '');
+        setAnswerKeyGeneratingId(String(session._id));
+        try {
+            const res = await fetch(`/api/scans/answer-key/${encodeURIComponent(session._id)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ force, level })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || 'Impossible de générer le corrigé');
+            const updatedSession = data.session || { ...session, answerKey: data.answerKey, answerKeyLevel: data.answerKeyLevel };
+            setSessions((prev) => prev.map((s) => (String(s._id) === String(session._id) ? updatedSession : s)));
+            setActiveSession((prev) => (prev && String(prev._id) === String(session._id) ? updatedSession : prev));
+            setAnswerKeyDraftBySession((prev) => ({ ...prev, [session._id]: String(data.answerKey || '') }));
+            setAnswerKeyLevelBySession((prev) => ({ ...prev, [session._id]: String(data.answerKeyLevel || level) }));
+            if (shareBySession[session._id]) {
+                setManualPromptBySession((prev) => ({
+                    ...prev,
+                    [session._id]: buildManualPrompt(updatedSession, shareBySession[session._id])
+                }));
+            }
+            return updatedSession;
+        } catch (e) {
+            alert(e?.message || 'Erreur lors de la génération du corrigé');
+            return null;
+        } finally {
+            setAnswerKeyGeneratingId('');
+        }
+    };
+
+    const handleSaveAnswerKey = async (sessionId) => {
+        if (!sessionId) return;
+        setAnswerKeySavingId(String(sessionId));
+        try {
+            const answerKey = String(answerKeyDraftBySession[sessionId] || '').trim();
+            const answerKeyLevel = String(answerKeyLevelBySession[sessionId] || '').trim();
+            const res = await fetch(`/api/scans/sessions/${encodeURIComponent(sessionId)}/answer-key`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ answerKey, answerKeyLevel })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || 'Sauvegarde du corrigé impossible');
+            if (data?.session) {
+                setSessions((prev) => prev.map((s) => (String(s._id) === String(sessionId) ? data.session : s)));
+                setActiveSession((prev) => (prev && String(prev._id) === String(sessionId) ? data.session : prev));
+                if (shareBySession[sessionId]) {
+                    setManualPromptBySession((prev) => ({
+                        ...prev,
+                        [sessionId]: buildManualPrompt(data.session, shareBySession[sessionId])
+                    }));
+                }
+            }
+        } catch (e) {
+            alert(e?.message || 'Erreur sauvegarde corrigé');
+        } finally {
+            setAnswerKeySavingId('');
+        }
+    };
+
     const handleLaunchCorrection = async (sessionId, provider = 'albert') => {
         if (correctionProgress?.active) return;
-        const targetSession = sessions.find((s) => String(s._id) === String(sessionId))
+        let targetSession = sessions.find((s) => String(s._id) === String(sessionId))
             || (activeSession && String(activeSession._id) === String(sessionId) ? activeSession : null);
+        if (!hasSessionSubject(targetSession)) {
+            alert("Correction refusée : ajoute d'abord le sujet du devoir (onglet Sujets) avant de lancer Albert.");
+            return;
+        }
         const copyUrls = Array.isArray(targetSession?.copyUrls) ? targetSession.copyUrls : [];
         if (copyUrls.length === 0) {
             alert("Aucune copie à corriger dans cette session.");
             return;
         }
 
+        const level = answerKeyLevelBySession[sessionId] || inferLevelFromClass(targetSession.className || globalClass || '', targetSession.answerKeyLevel || '');
+        const existingAnswerKey = String(answerKeyDraftBySession[sessionId] || targetSession.answerKey || '').trim();
         const existingByUrl = new Map(
             (Array.isArray(targetSession?.corrections) ? targetSession.corrections : [])
                 .map((c) => [String(c.originalUrl || ''), String(c.studentName || '').trim()])
@@ -536,13 +674,70 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             completed: 0,
             succeeded: 0,
             failed: 0,
-            currentIndex: 1,
-            currentLabel: labelForCopy(copyUrls[0], 0),
+            currentIndex: existingAnswerKey ? 1 : 0,
+            currentLabel: existingAnswerKey ? labelForCopy(copyUrls[0], 0) : `Génération du corrigé adapté (${level})`,
             startedAt,
             copyStartedAt: startedAt,
             finishedAt: null,
             logs: []
         });
+
+        if (!existingAnswerKey) {
+            const akStart = Date.now();
+            const controller = new AbortController();
+            correctionAbortRef.current = controller;
+            try {
+                const akRes = await fetch(`/api/scans/answer-key/${encodeURIComponent(sessionId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ force: false, level }),
+                    signal: controller.signal
+                });
+                const akData = await akRes.json().catch(() => ({}));
+                if (!akRes.ok) throw new Error(akData?.error || 'Impossible de générer le corrigé');
+                if (akData?.session) {
+                    targetSession = akData.session;
+                    setSessions((prev) => prev.map((s) => (String(s._id) === String(sessionId) ? akData.session : s)));
+                    setActiveSession((prev) => (prev && String(prev._id) === String(sessionId) ? akData.session : prev));
+                }
+                setAnswerKeyDraftBySession((prev) => ({ ...prev, [sessionId]: String(akData.answerKey || '') }));
+                setAnswerKeyLevelBySession((prev) => ({ ...prev, [sessionId]: String(akData.answerKeyLevel || level) }));
+                setCorrectionProgress((prev) => (prev ? {
+                    ...prev,
+                    logs: [{
+                        index: 0,
+                        studentName: `📘 Corrigé de référence (${akData.answerKeyLevel || level})`,
+                        grade: 'Prêt',
+                        score20: null,
+                        ok: true,
+                        error: '',
+                        durationMs: Date.now() - akStart
+                    }, ...prev.logs]
+                } : prev));
+            } catch (e) {
+                correctionAbortRef.current = null;
+                setCorrectionProgress((prev) => (prev ? {
+                    ...prev,
+                    active: false,
+                    done: true,
+                    cancelled: correctionCancelRef.current,
+                    failed: 1,
+                    finishedAt: Date.now(),
+                    logs: [{
+                        index: 0,
+                        studentName: `📘 Corrigé (${level})`,
+                        grade: '?',
+                        score20: null,
+                        ok: false,
+                        error: String(e?.message || 'Erreur génération corrigé'),
+                        durationMs: Date.now() - akStart
+                    }, ...prev.logs]
+                } : prev));
+                return;
+            } finally {
+                correctionAbortRef.current = null;
+            }
+        }
 
         let succeededCount = 0;
         let failedCount = 0;
@@ -568,7 +763,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ copyUrl, provider }),
+                    body: JSON.stringify({ copyUrl, provider, level }),
                     signal: controller.signal
                 });
                 clearTimeout(reqTimeout);
@@ -652,12 +847,19 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const handleReCorrectOne = async (sessionId, copyUrl, provider = 'albert') => {
         if (!sessionId || !copyUrl) return;
+        const targetSession = sessions.find((s) => String(s._id) === String(sessionId))
+            || (activeSession && String(activeSession._id) === String(sessionId) ? activeSession : null);
+        if (!hasSessionSubject(targetSession)) {
+            alert("Correction refusée : ajoute d'abord le sujet du devoir (onglet Sujets).");
+            return;
+        }
+        const level = answerKeyLevelBySession[sessionId] || inferLevelFromClass(targetSession?.className || globalClass || '', targetSession?.answerKeyLevel || '');
         setReCorrectingUrl(copyUrl);
         try {
             const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ copyUrl, provider })
+                body: JSON.stringify({ copyUrl, provider, level })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || 'Erreur relance IA');
@@ -695,18 +897,27 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             ? copiesMeta.map((c) => `- Copie ${c.copyIndex}${c.hasKnownStudent ? ` (${c.studentName})` : ''}`).join('\n')
             : ((session.copyUrls || []).map((_url, idx) => `- Copie ${idx + 1}`).join('\n') || '- Aucune copie');
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
+        const levelLabel = String(share?.answerKeyLevel || answerKeyLevelBySession[session._id] || session.answerKeyLevel || inferLevelFromClass(session.className || globalClass || '')).trim();
+        const answerKey = String(share?.answerKey || answerKeyDraftBySession[session._id] || session.answerKey || '').trim();
         return [
-            `Tu corriges un lot de copies manuscrites pour le devoir "${session.title || 'Sans titre'}"${session.className ? ` (classe : ${session.className})` : ''}.`,
+            `Tu corriges un lot de copies manuscrites pour le devoir "${session.title || 'Sans titre'}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
             '',
             ...(shareUrl ? [
-                'PAGE CONTENANT TOUTES LES COPIES (sujets + toutes les copies numérotées) :',
+                'PAGE CONTENANT LE CORRIGÉ, LES SUJETS ET TOUTES LES COPIES NUMÉROTÉES :',
                 shareUrl,
+                ''
+            ] : []),
+            ...(answerKey ? [
+                `=== CORRIGÉ DE RÉFÉRENCE OBLIGATOIRE (ADAPTÉ AU NIVEAU ${levelLabel.toUpperCase()}) ===`,
+                answerKey,
+                '=== FIN DU CORRIGÉ DE RÉFÉRENCE ===',
                 ''
             ] : []),
             'Important :',
             shareUrl
                 ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée).'
                 : '- L utilisateur va joindre les images des sujets puis les images des copies.',
+            `- Base IMPÉRATIVEMENT ta correction, tes remarques par question et ta notation (A+/A/B/C et score20) sur le CORRIGÉ DE RÉFÉRENCE ci-dessus adapté au niveau ${levelLabel}.`,
             '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
             '- Relève le nom de l élève si visible (ou utilise celui indiqué). Sinon mets "Inconnu".',
             '- Interdiction absolue de résumer à la place de transcrire.',
@@ -716,7 +927,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '- `literalTranscription` = transcription fidèle, ligne par ligne, au plus proche de l original.',
             '- `transcription` = même texte complet avec seulement l orthographe et la grammaire corrigées.',
             '- Si un mot est illisible, garde `[illisible]` à sa place, mais continue la transcription.',
-            '- `questionFeedback` = tableau de remarques précises par question.',
+            '- `questionFeedback` = tableau de remarques précises par question (comparées au corrigé de référence).',
             '- `spellingMistakes` = tableau [{ "wrong": "...", "correct": "..." }].',
             '',
             'Consignes du professeur :',
@@ -748,27 +959,50 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const handleEnsureSharePage = async (session, { copyPrompt = false, openPage = false, openChatGpt = false } = {}) => {
         if (!session?._id) return null;
+        if (!hasSessionSubject(session)) {
+            setShareFeedback("⛔ Correction refusée : ajoute d'abord au moins une image du sujet dans l'onglet Sujets.");
+            return null;
+        }
+        const level = answerKeyLevelBySession[session._id] || inferLevelFromClass(session.className || globalClass || '', session.answerKeyLevel || '');
         setShareLoading(true);
-        setShareFeedback('');
+        setShareFeedback(String(answerKeyDraftBySession[session._id] || session.answerKey || '').trim()
+            ? 'Création de la page des copies…'
+            : `📘 Génération du corrigé adapté (${level}) et création de la page…`);
         try {
             const res = await fetch(`/api/scans/session-share/${encodeURIComponent(session._id)}`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' }
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ level })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data?.url) throw new Error(data?.error || 'Impossible de générer la page des copies.');
+            const mergedSession = data.session || {
+                ...session,
+                answerKey: data.answerKey || session.answerKey || '',
+                answerKeyLevel: data.answerKeyLevel || session.answerKeyLevel || level
+            };
+            if (data.session) {
+                setSessions((prev) => prev.map((s) => (String(s._id) === String(session._id) ? data.session : s)));
+                setActiveSession((prev) => (prev && String(prev._id) === String(session._id) ? data.session : prev));
+            }
+            if (data.answerKey) {
+                setAnswerKeyDraftBySession((prev) => ({ ...prev, [session._id]: String(data.answerKey) }));
+                setAnswerKeyLevelBySession((prev) => ({ ...prev, [session._id]: String(data.answerKeyLevel || level) }));
+            }
             setShareBySession((prev) => ({ ...prev, [session._id]: data }));
-            const prompt = buildManualPrompt(session, data);
+            const prompt = buildManualPrompt(mergedSession, data);
             setManualPromptBySession((prev) => ({ ...prev, [session._id]: prompt }));
             if (copyPrompt) {
                 try {
                     await navigator.clipboard.writeText(prompt);
-                    setShareFeedback('✅ Page créée et prompt + lien copiés ! Colle dans ChatGPT puis recolle le JSON ici.');
+                    setShareFeedback(data.answerKeyGenerated
+                        ? `✅ Corrigé (${data.answerKeyLevel || level}) généré + page créée + prompt copié !`
+                        : '✅ Page créée et prompt + corrigé + lien copiés ! Colle dans ChatGPT puis recolle le JSON ici.');
                 } catch (_) {
-                    setShareFeedback('✅ Page créée ! Clique sur « Copier prompt + lien ».');
+                    setShareFeedback('✅ Page créée avec le corrigé ! Clique sur « Copier prompt + lien ».');
                 }
             } else {
-                setShareFeedback('✅ Page des copies prête (valable 14 jours).');
+                setShareFeedback('✅ Page des copies prête avec le corrigé (valable 14 jours).');
             }
             if (openPage) {
                 window.open(data.url, '_blank', 'noopener,noreferrer');
@@ -788,6 +1022,10 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         setActiveSession(session);
         setView('manual');
         setWorkspaceCollapsed(false);
+        if (!hasSessionSubject(session)) {
+            setShareFeedback("⛔ Ajoute d'abord le sujet du devoir (onglet Sujets) avant de préparer la correction ChatGPT.");
+            return;
+        }
         setManualPreparing(true);
         const shareData = await handleEnsureSharePage(session, { copyPrompt: true, openPage: false, openChatGpt: false });
         if (!shareData) {
@@ -797,22 +1035,32 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         setManualPreparing(false);
     };
     const handleCopyManualPrompt = async (session) => {
+        if (!hasSessionSubject(session)) {
+            alert("Correction refusée : ajoute d'abord le sujet du devoir (onglet Sujets).");
+            return;
+        }
         let shareData = shareBySession[session._id] || null;
         if (!shareData) {
             shareData = await handleEnsureSharePage(session, { copyPrompt: true });
             if (shareData) return;
         }
-        const prompt = manualPromptBySession[session._id] || buildManualPrompt(session, shareData);
+        const prompt = buildManualPrompt(session, shareData);
         setManualPromptBySession(prev => ({ ...prev, [session._id]: prompt }));
         try {
             await navigator.clipboard.writeText(prompt);
-            setShareFeedback('✅ Prompt + lien de la page copiés dans le presse-papiers.');
+            setShareFeedback('✅ Prompt + corrigé + lien de la page copiés dans le presse-papiers.');
             setStatus("Prompt ChatGPT copié.");
         } catch (_) {
             alert("Impossible de copier le prompt automatiquement.");
         }
     };
     const handleImportManualResults = async (sessionId) => {
+        const targetSession = sessions.find((s) => String(s._id) === String(sessionId))
+            || (activeSession && String(activeSession._id) === String(sessionId) ? activeSession : null);
+        if (!hasSessionSubject(targetSession)) {
+            alert("Import refusé : ajoute d'abord le sujet du devoir (onglet Sujets).");
+            return;
+        }
         const rawText = String(manualImportBySession[sessionId] || '').trim();
         if (!rawText) {
             alert("Colle d'abord la réponse JSON de ChatGPT.");
@@ -1048,6 +1296,111 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const renderWorkspace = (session) => {
         const uploaded = view === 'sujets' ? (session.subjectUrls || []) : (session.copyUrls || []);
         const showingResultDetail = Boolean(activeResult && !workspaceCollapsed);
+        const sessionHasSubject = hasSessionSubject(session);
+        const sessionSubjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
+        const sessionLevel = answerKeyLevelBySession[session._id] || inferLevelFromClass(session.className || globalClass || '', session.answerKeyLevel || '');
+        const sessionAnswerKey = typeof answerKeyDraftBySession[session._id] === 'string'
+            ? answerKeyDraftBySession[session._id]
+            : String(session.answerKey || '');
+        const isGeneratingKey = answerKeyGeneratingId === String(session._id);
+        const isSavingKey = answerKeySavingId === String(session._id);
+        const isUploadingSubject = subjectUploadingId === String(session._id);
+
+        const renderMissingSubjectBanner = () => (
+            <div className="subject-required-banner" role="alert">
+                <div className="subject-required-copy">
+                    <strong>⛔ Sujet obligatoire avant toute correction</strong>
+                    <p>Le logiciel refuse les corrections (Albert et ChatGPT) tant qu’au moins une image du sujet n’est pas ajoutée, afin de produire un corrigé de référence adapté au niveau ({sessionLevel}).</p>
+                </div>
+                <div className="subject-required-actions">
+                    <label className={`subject-upload-btn ${isUploadingSubject ? 'is-disabled' : ''}`}>
+                        {isUploadingSubject ? 'Envoi du sujet…' : '📎 Importer image(s) du sujet'}
+                        <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            className="hidden"
+                            disabled={isUploadingSubject}
+                            onChange={(e) => {
+                                const files = e.target.files;
+                                void handleUploadSubjectFiles(session._id, files);
+                                e.target.value = '';
+                            }}
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        className="subject-camera-btn"
+                        onClick={() => {
+                            setActiveSession(session);
+                            setView('sujets');
+                            setWorkspaceCollapsed(false);
+                        }}
+                    >
+                        📷 Photographier le sujet
+                    </button>
+                </div>
+            </div>
+        );
+
+        const renderAnswerKeyBox = () => (
+            <div className="answer-key-panel">
+                <div className="answer-key-head">
+                    <div>
+                        <strong className="answer-key-title">📘 Corrigé de référence adapté au niveau</strong>
+                        <p className="answer-key-sub">
+                            Albert et ChatGPT corrigent strictement par rapport à ce corrigé (sujet : {sessionSubjectCount} image{sessionSubjectCount > 1 ? 's' : ''}).
+                        </p>
+                    </div>
+                    <div className="answer-key-controls">
+                        <label className="answer-key-level-label">
+                            Niveau
+                            <select
+                                className="answer-key-level-select"
+                                value={sessionLevel}
+                                onChange={(e) => setAnswerKeyLevelBySession((prev) => ({ ...prev, [session._id]: e.target.value }))}
+                                disabled={isGeneratingKey}
+                            >
+                                {LEVEL_OPTIONS.map((lvl) => (
+                                    <option key={lvl} value={lvl}>{lvl}</option>
+                                ))}
+                                {!LEVEL_OPTIONS.includes(sessionLevel) && <option value={sessionLevel}>{sessionLevel}</option>}
+                            </select>
+                        </label>
+                        <button
+                            type="button"
+                            className="answer-key-gen-btn"
+                            onClick={() => handleGenerateAnswerKey(session, { force: true })}
+                            disabled={!sessionHasSubject || isGeneratingKey}
+                        >
+                            {isGeneratingKey
+                                ? `⏳ Génération (${sessionLevel})…`
+                                : (sessionAnswerKey.trim() ? `↻ Régénérer corrigé (${sessionLevel})` : `✨ Générer corrigé (${sessionLevel})`)}
+                        </button>
+                    </div>
+                </div>
+                <textarea
+                    className="answer-key-textarea"
+                    value={sessionAnswerKey}
+                    onChange={(e) => setAnswerKeyDraftBySession((prev) => ({ ...prev, [session._id]: e.target.value }))}
+                    placeholder={`Clique sur « ✨ Générer corrigé (${sessionLevel}) » (ou lance directement Albert / ChatGPT : le corrigé sera généré automatiquement depuis le sujet avant la correction).`}
+                />
+                {sessionAnswerKey.trim() && (
+                    <div className="answer-key-footer">
+                        <span className="answer-key-status">✅ Corrigé prêt · utilisé par Albert et ChatGPT</span>
+                        <button
+                            type="button"
+                            className="answer-key-save-btn"
+                            onClick={() => handleSaveAnswerKey(session._id)}
+                            disabled={isSavingKey}
+                        >
+                            {isSavingKey ? 'Sauvegarde…' : '💾 Sauvegarder modifications'}
+                        </button>
+                    </div>
+                )}
+            </div>
+        );
+
         return (
             <div className={`scan-workspace-inline view-${view} ${batchScan ? 'is-batch-workspace' : ''} ${showingResultDetail ? 'is-result-open' : ''}`}>
                 {loading && (
@@ -1071,7 +1424,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                     <div className="workspace-actions">
                         {batchScan && <input aria-label="Élève photographié" list="scan-student-options" className="scan-student-name-input" value={batchStudentName} onChange={(e) => setBatchStudentName(e.target.value)} />}
                         {batchScan && <datalist id="scan-student-options">{batchStudentChoices.map((student) => <option key={student._id} value={`${student.firstName || ''} ${student.lastName || ''}`.trim()} />)}</datalist>}
-                        <button onClick={() => { setActiveSession(session); setView('sujets'); setWorkspaceCollapsed(false); }} className="act-btn btn-sujet">Sujets</button>
+                        <button onClick={() => { setActiveSession(session); setView('sujets'); setWorkspaceCollapsed(false); }} className={`act-btn btn-sujet ${!sessionHasSubject ? 'is-missing-subject' : ''}`}>
+                            {sessionHasSubject ? `📄 Sujets (${sessionSubjectCount})` : '⚠️ Sujet requis'}
+                        </button>
                         <button onClick={() => { setActiveSession(session); setView('scan'); setWorkspaceCollapsed(false); }} className="act-btn btn-scan">Scan</button>
                         <button onClick={() => { setActiveSession(session); setView('results'); setWorkspaceCollapsed(false); }} className="act-btn btn-results">Résultats</button>
                         <button
@@ -1136,9 +1491,15 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 </strong>
                                                 <div className="albert-progress-sub">
                                                     {prog.active ? (
-                                                        <>
-                                                            Copie <b>{prog.currentIndex}/{prog.total}</b> ({prog.currentLabel}) • attente réponse Albert : <b>{formatDurationSec(copyElapsedMs)}</b>
-                                                        </>
+                                                        prog.currentIndex === 0 ? (
+                                                            <>
+                                                                <b>{prog.currentLabel}</b> • attente réponse Albert : <b>{formatDurationSec(copyElapsedMs)}</b>
+                                                            </>
+                                                        ) : (
+                                                            <>
+                                                                Copie <b>{prog.currentIndex}/{prog.total}</b> ({prog.currentLabel}) • attente réponse Albert : <b>{formatDurationSec(copyElapsedMs)}</b>
+                                                            </>
+                                                        )
                                                     ) : (
                                                         <>
                                                             Durée totale : <b>{formatDurationSec(totalElapsedMs)}</b>
@@ -1206,7 +1567,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 <div key={entry.index} className={`albert-log-row ${entry.ok ? 'ok' : 'err'}`}>
                                                     <span className="albert-log-icon">{entry.ok ? '✓' : '✕'}</span>
                                                     <span className="albert-log-main">
-                                                        <strong>Copie {entry.index}</strong> · {entry.studentName}
+                                                        <strong>{entry.index === 0 ? 'Étape 0' : `Copie ${entry.index}`}</strong> · {entry.studentName}
                                                         {entry.ok
                                                             ? ` — ${entry.grade}${entry.score20 !== null ? ` (${entry.score20}/20)` : ''}`
                                                             : ` — ${entry.error}`}
@@ -1221,6 +1582,29 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         })()}
                         {(view === 'sujets' || view === 'scan') && (
                             <div className="camera-view">
+                                {view === 'sujets' && (
+                                    <div className="subject-file-upload-bar">
+                                        <div>
+                                            <strong>📄 Sujet du devoir ({sessionSubjectCount} image{sessionSubjectCount > 1 ? 's' : ''})</strong>
+                                            <span>Obligatoire pour générer le corrigé adapté au niveau et autoriser les corrections Albert / ChatGPT.</span>
+                                        </div>
+                                        <label className={`subject-upload-btn ${isUploadingSubject ? 'is-disabled' : ''}`}>
+                                            {isUploadingSubject ? 'Envoi en cours…' : '📎 Importer image(s) du sujet'}
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                multiple
+                                                className="hidden"
+                                                disabled={isUploadingSubject}
+                                                onChange={(e) => {
+                                                    const files = e.target.files;
+                                                    void handleUploadSubjectFiles(session._id, files);
+                                                    e.target.value = '';
+                                                }}
+                                            />
+                                        </label>
+                                    </div>
+                                )}
                                 {batchScan && <div className="scan-batch-tools"><strong>{batchScan.title} · Série {batchNumber} · {batchPages.length} page(s)</strong><label>Consigne de correction du devoir<textarea value={batchPrompt} onChange={(e) => setBatchPrompt(e.target.value)} placeholder="Critères, attentes, barème et remarques à transmettre à l’IA…" /></label></div>}
                                 <div className="cam-wrapper">
                                     <video
@@ -1380,8 +1764,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                         e.stopPropagation();
                                                         handleReCorrectOne(session._id, corr.originalUrl, 'albert');
                                                     }}
-                                                    disabled={reCorrectingUrl === corr.originalUrl}
-                                                    title="Relancer Albert Vision sur cette copie uniquement"
+                                                    disabled={!sessionHasSubject || reCorrectingUrl === corr.originalUrl}
+                                                    title={sessionHasSubject ? "Relancer Albert Vision sur cette copie uniquement" : "Ajoute d'abord le sujet du devoir"}
                                                 >
                                                     {reCorrectingUrl === corr.originalUrl ? 'Albert…' : '🤖 Albert ↻'}
                                                 </button>
@@ -1409,16 +1793,20 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             <div className="ia-menu-panel">
                                 <div className="ia-albert-banner">
                                     <strong>🤖 Correction IA par Albert Vision</strong>
-                                    <p>Albert corrige toutes les copies de ce devoir indépendamment de ChatGPT (sans consommer ton quota Gemini). Si tu importes aussi une correction ChatGPT, tu pourras comparer les deux côte à côte dans <b>Résultats</b>.</p>
+                                    <p>Albert génère d’abord un corrigé adapté au niveau ({sessionLevel}) à partir du sujet, puis corrige toutes les copies de ce devoir par rapport à ce corrigé. Si tu importes aussi une correction ChatGPT, les deux IA s’appuient sur le même corrigé pour une comparaison juste dans <b>Résultats</b>.</p>
                                 </div>
+                                {!sessionHasSubject ? renderMissingSubjectBanner() : renderAnswerKeyBox()}
                                 <button
                                     onClick={() => handleLaunchCorrection(session._id, 'albert')}
                                     className="ia-run-btn"
-                                    disabled={Boolean(correctionProgress?.active)}
+                                    disabled={!sessionHasSubject || Boolean(correctionProgress?.active) || isGeneratingKey}
+                                    title={!sessionHasSubject ? "Ajoute d'abord le sujet du devoir" : "Lancer la correction Albert Vision"}
                                 >
-                                    {correctionProgress?.active && String(correctionProgress.sessionId) === String(session._id)
-                                        ? `⏳ Correction Albert en cours (${correctionProgress.completed}/${correctionProgress.total})…`
-                                        : `🤖 Corriger les ${session.copyUrls?.length || 0} copie(s) avec Albert`}
+                                    {!sessionHasSubject
+                                        ? '⛔ Sujet requis pour corriger avec Albert'
+                                        : (correctionProgress?.active && String(correctionProgress.sessionId) === String(session._id)
+                                            ? `⏳ Correction Albert en cours (${correctionProgress.completed}/${correctionProgress.total})…`
+                                            : `🤖 Corriger les ${session.copyUrls?.length || 0} copie(s) avec Albert`)}
                                 </button>
                                 <textarea
                                     className="ia-instructions-input"
@@ -1436,41 +1824,43 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             const shareInfo = shareBySession[session._id] || null;
                             return (
                             <div className="manual-b-panel">
+                                {!sessionHasSubject ? renderMissingSubjectBanner() : renderAnswerKeyBox()}
                                 <div className="manual-b-top">
                                     <div>
                                         <div className="manual-b-kicker">🔗 Page toutes les copies · ChatGPT</div>
                                         <h3 className="manual-b-title">Toutes les copies sur une page unique</h3>
                                         <p className="manual-b-text">
-                                            Toutes les copies ({session.copyUrls?.length || 0}) et les sujets ({session.subjectUrls?.length || 0}) sont réunis sur une page web partageable.
-                                            Colle le prompt + lien dans ChatGPT, puis recolle le JSON ici pour comparer ses corrections avec celles d’Albert.
+                                            Le corrigé adapté au niveau ({sessionLevel}), les sujets ({sessionSubjectCount}) et toutes les copies ({session.copyUrls?.length || 0}) sont réunis sur une page web partageable.
+                                            Colle le prompt + corrigé + lien dans ChatGPT, puis recolle le JSON ici pour comparer ses corrections avec celles d’Albert.
                                         </p>
                                     </div>
                                     <div className="manual-b-actions">
                                         <button
                                             className="manual-b-btn primary"
                                             onClick={() => handleCopyManualPrompt(session)}
-                                            disabled={shareLoading}
+                                            disabled={!sessionHasSubject || shareLoading || isGeneratingKey}
                                         >
-                                            {shareLoading ? 'Création de la page…' : '📋 Copier prompt + lien'}
+                                            {shareLoading ? 'Création de la page…' : '📋 Copier prompt + corrigé + lien'}
                                         </button>
                                         <button
                                             className="manual-b-btn"
                                             onClick={() => handleEnsureSharePage(session, { copyPrompt: false, openPage: true })}
-                                            disabled={shareLoading}
+                                            disabled={!sessionHasSubject || shareLoading || isGeneratingKey}
                                         >
                                             🌐 Ouvrir la page des copies
                                         </button>
                                         <button
                                             className="manual-b-btn"
                                             onClick={() => window.open('https://chatgpt.com/', 'conda-scan-b', 'popup=yes,width=980,height=820,left=80,top=60')}
+                                            disabled={!sessionHasSubject}
                                         >
                                             💬 Ouvrir ChatGPT
                                         </button>
-                                        <button className="manual-b-btn" onClick={() => handleDownloadManualAssets(session)} disabled={manualZipDownloading}>
+                                        <button className="manual-b-btn" onClick={() => handleDownloadManualAssets(session)} disabled={!sessionHasSubject || manualZipDownloading}>
                                             {manualZipDownloading ? 'Zip...' : '📦 Zip (secours)'}
                                         </button>
                                         {isDesktopMode && (
-                                            <button className="manual-b-btn" onClick={() => handleCopyManualAssetsToClipboard(session)} disabled={manualCopyingClipboard}>
+                                            <button className="manual-b-btn" onClick={() => handleCopyManualAssetsToClipboard(session)} disabled={!sessionHasSubject || manualCopyingClipboard}>
                                                 {manualCopyingClipboard ? 'Copie...' : '🖼️ Copier images'}
                                             </button>
                                         )}
@@ -1515,7 +1905,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                     placeholder='Colle ici la réponse JSON de ChatGPT (ex: {"corrections":[...]}) — n’efface pas les corrections Albert'
                                 />
                                 <div className="manual-b-actions">
-                                    <button className="manual-b-btn success" onClick={() => handleImportManualResults(session._id)} disabled={manualImporting}>
+                                    <button className="manual-b-btn success" onClick={() => handleImportManualResults(session._id)} disabled={!sessionHasSubject || manualImporting}>
                                         {manualImporting ? 'Import...' : '✅ Importer les corrections ChatGPT'}
                                     </button>
                                 </div>
@@ -1700,7 +2090,15 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         </button>
                                     </div>
                                     <div className="session-card-actions">
-                                        {!correctionWorkspace && !s.isManualOnly && <button onClick={() => { setActiveSession(s); setView('sujets'); }} className="act-btn btn-sujet">Sujets</button>}
+                                        {!s.isManualOnly && (
+                                            <button
+                                                onClick={() => { setActiveSession(s); setView('sujets'); setWorkspaceCollapsed(false); }}
+                                                className={`act-btn btn-sujet ${!hasSessionSubject(s) ? 'is-missing-subject' : ''}`}
+                                                title={hasSessionSubject(s) ? 'Voir ou ajouter des pages du sujet' : 'Sujet obligatoire pour corriger'}
+                                            >
+                                                {hasSessionSubject(s) ? `📄 Sujets (${s.subjectUrls.length})` : '⚠️ Sujet requis'}
+                                            </button>
+                                        )}
                                         {!correctionWorkspace && !s.isManualOnly && <button onClick={() => { setActiveSession(s); setView('scan'); }} className="act-btn btn-scan">Scan</button>}
                                         {!s.isManualOnly && <button onClick={() => { setActiveSession(s); setView('results'); }} className="act-btn btn-results">Résultats</button>}
                                         <button onClick={() => openManualGrading(s)} className="act-btn btn-quick-grade">Manuel</button>
@@ -1735,6 +2133,20 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             <span className={`s-class-tag ${s.classId ? 'assigned' : 'unassigned'}`}>{s.className || 'Classe non définie'}</span>
                                             <span className="s-divider">•</span>
                                             <span className="s-count">{s.copyUrls?.length || 0} COPIES</span>
+                                            {!s.isManualOnly && (
+                                                <>
+                                                    <span className="s-divider">•</span>
+                                                    <span className={`s-subject-tag ${hasSessionSubject(s) ? 'has-subject' : 'no-subject'}`}>
+                                                        {hasSessionSubject(s) ? `${s.subjectUrls.length} SUJET${s.subjectUrls.length > 1 ? 'S' : ''}` : 'SANS SUJET'}
+                                                    </span>
+                                                </>
+                                            )}
+                                            {String(s.answerKey || '').trim() && (
+                                                <>
+                                                    <span className="s-divider">•</span>
+                                                    <span className="s-answerkey-tag">📘 CORRIGÉ {s.answerKeyLevel || ''}</span>
+                                                </>
+                                            )}
                                         </div>
                                         {isDesktopMode && (
                                             <div className="session-class-assign">

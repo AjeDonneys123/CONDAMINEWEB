@@ -872,6 +872,70 @@ function mergeCorrectionBySource(existingEntry, newEntry, source = 'albert') {
     };
 }
 
+const MISSING_SUBJECT_ERROR = "Correction refusée : aucun sujet n’est enregistré pour ce devoir. Ajoute d’abord au moins une image du sujet (onglet Sujets).";
+
+function hasSessionSubject(session = null) {
+    return Array.isArray(session?.subjectUrls) && session.subjectUrls.filter((u) => String(u || '').trim()).length > 0;
+}
+
+function inferLevelLabel(className = '', explicitLevel = '') {
+    const manual = String(explicitLevel || '').trim();
+    if (manual) return manual;
+    const raw = String(className || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+    if (!raw) return 'Collège';
+    if (/\b6(?:E|EME)?\b|^6[A-Z]/.test(raw)) return '6e';
+    if (/\b5(?:E|EME)?\b|^5[A-Z]/.test(raw)) return '5e';
+    if (/\b4(?:E|EME)?\b|^4[A-Z]/.test(raw)) return '4e';
+    if (/\b3(?:E|EME)?\b|^3[A-Z]/.test(raw)) return '3e';
+    if (/\b2(?:DE|NDE)?\b|^2[A-Z]|SECONDE/.test(raw)) return '2de';
+    if (/\b1(?:RE|ERE)?\b|^1[A-Z]|PREMIERE/.test(raw)) return '1re';
+    if (/\bT(?:ERM|ERMINALE)?\b|^T[A-Z]/.test(raw)) return 'Terminale';
+    return String(className || '').trim() || 'Collège';
+}
+
+async function ensureSessionAnswerKey(session, { force = false, level = '' } = {}) {
+    if (!session?._id) throw new Error('Session introuvable');
+    if (!hasSessionSubject(session)) {
+        const err = new Error(MISSING_SUBJECT_ERROR);
+        err.status = 400;
+        throw err;
+    }
+    const resolvedLevel = inferLevelLabel(session.className || '', level || session.answerKeyLevel || '');
+    const existingKey = String(session.answerKey || '').trim();
+    if (!force && existingKey) {
+        return {
+            answerKey: existingKey,
+            answerKeyLevel: String(session.answerKeyLevel || resolvedLevel).trim() || resolvedLevel,
+            generated: false,
+            session
+        };
+    }
+    const generatedKey = await ScanAI.generateAnswerKey(session.subjectUrls || [], {
+        levelLabel: resolvedLevel,
+        className: String(session.className || '').trim(),
+        title: String(session.title || '').trim(),
+        instructions: String(session.aiInstructions || '').trim(),
+        teacherId: String(session.teacherId || '').trim()
+    });
+    const updated = await ScanSession.findByIdAndUpdate(
+        session._id,
+        {
+            $set: {
+                answerKey: generatedKey,
+                answerKeyLevel: resolvedLevel,
+                answerKeyUpdatedAt: new Date()
+            }
+        },
+        { new: true }
+    ).lean();
+    return {
+        answerKey: generatedKey,
+        answerKeyLevel: resolvedLevel,
+        generated: true,
+        session: updated || { ...session, answerKey: generatedKey, answerKeyLevel: resolvedLevel }
+    };
+}
+
 async function buildCorrectionForCopy(session, copyUrl, roster, students, options = {}) {
     if (!String(copyUrl).includes('/proxy/')) return null;
     let linkedScan = null;
@@ -890,6 +954,8 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
     } catch (_) {}
 
     const provider = String(options?.provider || 'albert').toLowerCase().trim();
+    const answerKey = String(options?.answerKey ?? session?.answerKey ?? '').trim();
+    const levelLabel = inferLevelLabel(session?.className || '', options?.levelLabel || session?.answerKeyLevel || '');
     const aiResult = await ScanAI.correctCopy(
         copyUrl,
         session.subjectUrls || [],
@@ -899,7 +965,9 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
             teacherId: String(session.teacherId || '').trim(),
             provider,
             isClassroomScan: Boolean(linkedScan),
-            studentNameHint
+            studentNameHint,
+            answerKey,
+            levelLabel
         }
     );
     let studentName = String(aiResult.studentName || studentNameHint || 'Inconnu').trim();
@@ -1023,15 +1091,64 @@ async function loadCopyMetaForSession(session) {
     });
 }
 
-router.post('/session-share/:sessionId', async (req, res) => {
+router.post('/answer-key/:sessionId', async (req, res) => {
     try {
         const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: 'Session introuvable' });
+        if (!hasSessionSubject(session)) {
+            return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
+        }
+        const force = req.body?.force !== false;
+        const level = String(req.body?.level || '').trim();
+        const result = await ensureSessionAnswerKey(session, { force, level });
+        return res.json({
+            ok: true,
+            answerKey: result.answerKey,
+            answerKeyLevel: result.answerKeyLevel,
+            generated: result.generated,
+            session: result.session
+        });
+    } catch (e) {
+        return res.status(e?.status || 500).json({ error: e.message });
+    }
+});
+
+router.put('/sessions/:sessionId/answer-key', async (req, res) => {
+    try {
+        const answerKey = String(req.body?.answerKey || '').trim();
+        const answerKeyLevel = String(req.body?.answerKeyLevel || '').trim();
+        const updated = await ScanSession.findByIdAndUpdate(
+            req.params.sessionId,
+            {
+                $set: {
+                    answerKey,
+                    ...(answerKeyLevel ? { answerKeyLevel } : {}),
+                    answerKeyUpdatedAt: new Date()
+                }
+            },
+            { new: true }
+        ).lean();
+        if (!updated) return res.status(404).json({ error: 'Session introuvable' });
+        return res.json({ ok: true, session: updated });
+    } catch (e) {
+        return res.status(500).json({ error: e.message });
+    }
+});
+
+router.post('/session-share/:sessionId', async (req, res) => {
+    try {
+        const rawSession = await ScanSession.findById(req.params.sessionId).lean();
+        if (!rawSession) return res.status(404).json({ error: 'Session introuvable' });
+        if (!hasSessionSubject(rawSession)) {
+            return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
+        }
+        const ensured = await ensureSessionAnswerKey(rawSession, {
+            force: false,
+            level: String(req.body?.level || '').trim()
+        });
+        const session = ensured.session || rawSession;
         const copyCount = Array.isArray(session.copyUrls) ? session.copyUrls.length : 0;
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
-        if (copyCount === 0 && subjectCount === 0) {
-            return res.status(400).json({ error: 'Aucune copie ou sujet dans cette session.' });
-        }
         const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
         let share = await ScanSessionShare.findOne({ sessionId: session._id, expiresAt: { $gt: new Date() } });
         if (share) {
@@ -1050,10 +1167,14 @@ router.post('/session-share/:sessionId', async (req, res) => {
             copyCount,
             subjectCount,
             copiesMeta,
+            answerKey: ensured.answerKey,
+            answerKeyLevel: ensured.answerKeyLevel,
+            answerKeyGenerated: ensured.generated,
+            session,
             expiresAt: share.expiresAt
         });
     } catch (e) {
-        return res.status(500).json({ error: e.message });
+        return res.status(e?.status || 500).json({ error: e.message });
     }
 });
 
@@ -1114,6 +1235,8 @@ router.get('/session-share/:token', async (req, res) => {
         const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
         const copiesMeta = await loadCopyMetaForSession(session);
         const instructions = String(session.aiInstructions || '').trim();
+        const answerKey = String(session.answerKey || '').trim();
+        const answerKeyLevel = inferLevelLabel(session.className || '', session.answerKeyLevel || '');
 
         const subjectsHtml = subjects.length > 0
             ? `<section class="block subjects"><h2>📄 Sujet(s) / Barème (${subjects.length})</h2>${subjects.map((_u, i) => `
@@ -1154,6 +1277,9 @@ router.get('/session-share/:token', async (req, res) => {
   .instructions{margin:0 0 24px;padding:18px 20px;background:#fffbeb;border:2px solid #f59e0b;border-radius:16px}
   .instructions h2{margin:0 0 8px;font-size:16px;color:#92400e}
   .instructions pre{margin:0;white-space:pre-wrap;font-family:inherit;line-height:1.5;color:#1e293b}
+  .answer-key{margin:0 0 24px;padding:18px 20px;background:#eef2ff;border:2px solid #4f46e5;border-radius:16px}
+  .answer-key h2{margin:0 0 8px;font-size:17px;color:#312e81}
+  .answer-key pre{margin:0;white-space:pre-wrap;font-family:inherit;line-height:1.55;color:#0f172a}
   .block{margin:0 0 36px;padding:20px;background:#fff;border-radius:20px;box-shadow:0 10px 28px rgba(15,23,42,.08);break-after:page}
   .block h2{margin:0 0 16px;padding:12px 16px;border-radius:12px;background:#1e3a8a;color:#fff;font-size:18px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
   .block.subjects h2{background:#0f766e}
@@ -1169,6 +1295,7 @@ router.get('/session-share/:token', async (req, res) => {
   <p>${escapeShareHtml(session.className || 'Classe')} · ${copiesMeta.length} copie(s) · ${subjects.length} sujet(s) · lien valable 14 jours</p>
 </header>
 <main>
+  ${answerKey ? `<section class="answer-key"><h2>📘 Corrigé de référence obligatoire (adapté au niveau ${escapeShareHtml(answerKeyLevel)})</h2><pre>${escapeShareHtml(answerKey)}</pre></section>` : ''}
   ${instructions ? `<section class="instructions"><h2>📌 Consignes de correction du professeur</h2><pre>${escapeShareHtml(instructions)}</pre></section>` : ''}
   ${subjectsHtml}
   ${copiesHtml}
@@ -1207,8 +1334,16 @@ async function persistSessionCorrections(sessionId, buildNextCorrections) {
 
 router.post('/correct/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId).lean();
-        if (!session) return res.status(404).json({ error: "Session introuvable" });
+        const rawSession = await ScanSession.findById(req.params.sessionId).lean();
+        if (!rawSession) return res.status(404).json({ error: "Session introuvable" });
+        if (!hasSessionSubject(rawSession)) {
+            return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
+        }
+        const ensured = await ensureSessionAnswerKey(rawSession, {
+            force: false,
+            level: String(req.body?.level || '').trim()
+        });
+        const session = ensured.session || rawSession;
         const provider = String(req.body?.provider || 'albert').toLowerCase().trim();
         const students = await Student.find({}, 'firstName lastName currentClass').lean();
         const roster = students.map(s => ({
@@ -1222,7 +1357,11 @@ router.post('/correct/:sessionId', async (req, res) => {
 
         for (const copyUrl of (session.copyUrls || [])) {
             try {
-                const one = await buildCorrectionForCopy(session, copyUrl, roster, students, { provider });
+                const one = await buildCorrectionForCopy(session, copyUrl, roster, students, {
+                    provider,
+                    answerKey: ensured.answerKey,
+                    levelLabel: ensured.answerKeyLevel
+                });
                 if (one) {
                     computedByUrl.set(String(copyUrl), one);
                     if (one.studentId) {
@@ -1261,14 +1400,22 @@ router.post('/correct/:sessionId', async (req, res) => {
 router.post('/correct-one/:sessionId', async (req, res) => {
     const startedAt = Date.now();
     try {
-        const session = await ScanSession.findById(req.params.sessionId).lean();
-        if (!session) return res.status(404).json({ error: "Session introuvable" });
+        const rawSession = await ScanSession.findById(req.params.sessionId).lean();
+        if (!rawSession) return res.status(404).json({ error: "Session introuvable" });
+        if (!hasSessionSubject(rawSession)) {
+            return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
+        }
         const copyUrl = String(req.body?.copyUrl || '');
         const provider = String(req.body?.provider || 'albert').toLowerCase().trim();
         if (!copyUrl) return res.status(400).json({ error: "copyUrl manquant" });
-        if (!(session.copyUrls || []).includes(copyUrl)) {
+        if (!(rawSession.copyUrls || []).includes(copyUrl)) {
             return res.status(404).json({ error: "Copie introuvable dans la session" });
         }
+        const ensured = await ensureSessionAnswerKey(rawSession, {
+            force: false,
+            level: String(req.body?.level || '').trim()
+        });
+        const session = ensured.session || rawSession;
 
         const students = await Student.find({}, 'firstName lastName currentClass').lean();
         const roster = students.map(s => ({
@@ -1277,7 +1424,11 @@ router.post('/correct-one/:sessionId', async (req, res) => {
             fullNameNorm: norm(`${s.firstName || ''} ${s.lastName || ''}`),
             className: s.currentClass || ''
         }));
-        const one = await buildCorrectionForCopy(session, copyUrl, roster, students, { provider });
+        const one = await buildCorrectionForCopy(session, copyUrl, roster, students, {
+            provider,
+            answerKey: ensured.answerKey,
+            levelLabel: ensured.answerKeyLevel
+        });
         if (!one) return res.status(400).json({ error: "URL copie invalide" });
 
         let finalMerged = one;
@@ -1322,6 +1473,9 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
     try {
         const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: "Session introuvable" });
+        if (!hasSessionSubject(session)) {
+            return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
+        }
         const copyUrl = String(req.body?.copyUrl || '');
         if (!copyUrl) return res.status(400).json({ error: "copyUrl manquant" });
         if (!(session.copyUrls || []).includes(copyUrl)) {
@@ -1391,6 +1545,9 @@ router.post('/manual-import/:sessionId', async (req, res) => {
     try {
         const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: "Session introuvable" });
+        if (!hasSessionSubject(session)) {
+            return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
+        }
 
         const students = await Student.find({}, 'firstName lastName currentClass').lean();
         const roster = students.map(s => ({

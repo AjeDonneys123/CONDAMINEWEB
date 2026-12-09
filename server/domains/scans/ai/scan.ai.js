@@ -191,6 +191,102 @@ const buildCanonicalVariants = ({ literal = '', orthography = '', feedback = '' 
 });
 
 const ScanAI = {
+    generateAnswerKey: async (subjectUrls = [], options = {}) => {
+        const urls = (Array.isArray(subjectUrls) ? subjectUrls : []).map((u) => String(u || '').trim()).filter(Boolean);
+        if (urls.length === 0) {
+            throw new Error("Impossible de générer le corrigé sans image du sujet.");
+        }
+        const levelLabel = String(options?.levelLabel || '').trim() || 'Collège / Lycée';
+        const className = String(options?.className || '').trim();
+        const title = String(options?.title || '').trim();
+        const instructions = String(options?.instructions || '').trim();
+        const teacherId = String(options?.teacherId || '').trim();
+        const isLycee = /^(?:2|2de|2nde|seconde|1|1re|1ere|premiere|t|term|terminale)/i.test(levelLabel)
+            || /^(?:2|2de|2nde|1|1re|1ere|t|term)/i.test(className);
+
+        const extractFileId = (url = '') => {
+            const raw = String(url || '');
+            const idx = raw.indexOf('/proxy/');
+            if (idx === -1) return '';
+            return raw.slice(idx + '/proxy/'.length).split('?')[0].split('#')[0].trim();
+        };
+        const getImageData = async (url) => {
+            try {
+                const fileId = extractFileId(url);
+                if (!fileId) return null;
+                let stream = null;
+                try {
+                    stream = await ProfDrive.getFileStream(fileId);
+                } catch (_) {
+                    stream = await StructureDrive.getFileStream(fileId);
+                }
+                const buffer = await streamToBuffer(stream, 25000);
+                return buffer.toString('base64');
+            } catch (e) {
+                console.error('❌ [SCAN-AI][AnswerKey] Image load error:', e.message);
+                return null;
+            }
+        };
+
+        const rawList = await Promise.all(urls.slice(0, 4).map(getImageData));
+        const visionList = await Promise.all(
+            rawList.filter(Boolean).map((b64) => prepareVisionJpegB64(b64, { maxSide: 1600 }))
+        );
+        if (visionList.length === 0) {
+            throw new Error("Impossible de charger les images du sujet depuis Drive.");
+        }
+
+        const systemPrompt = `Tu es un PROFESSEUR EXPERT francophone chargé de rédiger le CORRIGÉ OFFICIEL DE RÉFÉRENCE d'un devoir à partir des images du sujet.
+
+NIVEAU SCOLAIRE VISÉ : ${levelLabel}${className ? ` (classe : ${className})` : ''}.
+${isLycee
+    ? "ATTENTES LYCÉE : réponses rédigées, argumentées, vocabulaire disciplinaire précis, analyse de documents rigoureuse, barème précis sur 20 et équivalence A+ / A / B / C."
+    : "ATTENTES COLLÈGE : réponses claires, accessibles et adaptées à un élève de ce niveau (sans exigences universitaires ni hors programme), notions clés attendues, repères précis et barème clair A+ / A / B / C + note sur 20."}
+
+MISSION :
+Produis un CORRIGÉ DE RÉFÉRENCE structuré, lisible et directement utilisable par un correcteur IA (Albert ou ChatGPT) et par le professeur :
+1) En-tête : titre du devoir, thème, niveau (${levelLabel}).
+2) Pour CHAQUE question / exercice / partie visible sur le sujet (dans l'ordre exact) :
+   - Numéro et intitulé résumé de la question
+   - Réponse attendue rédigée au niveau ${levelLabel}
+   - Mots-clés / idées indispensables pour avoir tous les points
+   - Barème indicatif (points / critères A+, A, B, C)
+3) Synthèse des critères de notation globale (ce qui vaut A+ / 17-20, A / 14-16, B / 10-13, C / <10) et erreurs fréquentes à relever.
+
+RÈGLES STRICTES :
+- Appuie-toi UNIQUEMENT sur ce qui est réellement visible sur les images du sujet. N'invente pas de questions absentes.
+- Adapte impérativement la longueur, le vocabulaire et le niveau d'exigence à une classe de ${levelLabel}.
+- Rédige en français clair, structuré (titres, tirets, sans JSON).`;
+
+        const userPrompt = [
+            title ? `Titre du devoir : ${title}` : '',
+            `Niveau scolaire : ${levelLabel}${className ? ` (${className})` : ''}`,
+            instructions ? `Consignes / barème du professeur :\n${instructions}` : '',
+            `Voici les ${visionList.length} image(s) du sujet. Lis attentivement chaque page et rédige le corrigé de référence adapté au niveau ${levelLabel}.`
+        ].filter(Boolean).join('\n\n');
+
+        const parts = [
+            { text: userPrompt },
+            ...visionList.map((b64) => ({ inlineData: { mimeType: 'image/jpeg', data: b64 } }))
+        ];
+
+        const raw = await AIEngine.ask(parts, systemPrompt, {
+            provider: 'albert',
+            teacherId,
+            route: '/api/scans/answer-key',
+            feature: 'scan_albert_answer_key',
+            temperature: 0.2,
+            maxOutputTokens: 2600,
+            timeoutMs: 75000,
+            throwOnError: true
+        });
+        const cleaned = cleanModelText(raw);
+        if (!cleaned || cleaned === '[]' || cleaned.length < 30) {
+            throw new Error("Albert n'a pas pu produire un corrigé exploitable à partir du sujet.");
+        }
+        return cleaned;
+    },
+
     correctCopy: async (copyUrl, subjectUrls, instructions, studentList, options = {}) => {
         const provider = String(options?.provider || process.env.SCAN_AI_PROVIDER || 'albert').toLowerCase().trim();
         const scanAiV2Enabled = String(process.env.SCAN_AI_V2 || 'true').toLowerCase() !== 'false';
@@ -206,7 +302,9 @@ const ScanAI = {
         const teacherId = String(options?.teacherId || '').trim();
         const studentNameHint = String(options?.studentNameHint || '').trim();
         const isClassroomScan = options?.isClassroomScan === true;
-        console.log(`👁️ [SCAN-AI] Correction provider=${provider} V2=${scanAiV2Enabled ? 'ON' : 'OFF'}...`);
+        const answerKey = String(options?.answerKey || '').trim();
+        const levelLabel = String(options?.levelLabel || '').trim();
+        console.log(`👁️ [SCAN-AI] Correction provider=${provider} V2=${scanAiV2Enabled ? 'ON' : 'OFF'} level=${levelLabel || 'auto'} hasAnswerKey=${Boolean(answerKey)}...`);
 
         const rosterText = studentList.map(s => `${s.firstName} ${s.lastName}`).join(', ');
 
@@ -249,18 +347,19 @@ const ScanAI = {
                     rawSubjectB64List.filter(Boolean).map((b64) => prepareVisionJpegB64(b64, { maxSide: 1400 }))
                 );
                 const albertSystem = `Tu es un PROFESSEUR CORRECTEUR francophone rigoureux (Albert).
-MISSION : lire attentivement la copie manuscrite d'un élève (et le sujet s'il est joint), transcrire fidèlement ce qu'il a écrit, relever ses fautes d'orthographe/syntaxe, puis donner une correction précise et bienveillante selon les consignes du professeur.
+MISSION : lire attentivement la copie manuscrite d'un élève (et le sujet joint), transcrire fidèlement ce qu'il a écrit, relever ses fautes d'orthographe/syntaxe, puis évaluer et noter sa copie STRICTEMENT par rapport au CORRIGÉ DE RÉFÉRENCE${levelLabel ? ` (adapté au niveau ${levelLabel})` : ''} et aux consignes du professeur.
 
 RÈGLES STRICTES :
 1) Priorité absolue à ce qui est réellement écrit sur l'image de la copie. N'invente jamais de texte absent.
-2) "literalTranscription" = transcription fidèle ligne par ligne, sans corriger l'orthographe. Si un mot est incertain : [mot?]. Si illisible : [illisible]. Interdiction de résumer.
-3) "orthographyCorrected" = même texte complet avec seulement l'orthographe et la grammaire corrigées (ne pas réécrire les idées).
-4) "spellingMistakes" = liste des principales fautes relevées : [{"wrong":"...","correct":"...","context":"..."}].
-5) "questionFeedback" = remarques précises et actionnables par question / partie.
-6) "appreciation" = appréciation globale claire et exploitable pour l'élève et le professeur.
-7) "grade" = une seule note lettre parmi : "A+", "A", "B", "C".
-8) "score20" = note sur 20 cohérente (nombre entre 0 et 20).
-9) "studentName" = nom de l'élève lu sur la copie (ou l'indice élève fourni) parmi la liste de la classe si disponible.
+2) Évalue chaque réponse de l'élève EN LA COMPARANT EXPLICITEMENT AU CORRIGÉ DE RÉFÉRENCE${levelLabel ? ` pour le niveau ${levelLabel}` : ''} : relève ce qui est juste, ce qui manque par rapport au corrigé, et les erreurs.
+3) "literalTranscription" = transcription fidèle ligne par ligne, sans corriger l'orthographe. Si un mot est incertain : [mot?]. Si illisible : [illisible]. Interdiction de résumer.
+4) "orthographyCorrected" = même texte complet avec seulement l'orthographe et la grammaire corrigées (ne pas réécrire les idées).
+5) "spellingMistakes" = liste des principales fautes relevées : [{"wrong":"...","correct":"...","context":"..."}].
+6) "questionFeedback" = remarques précises et actionnables par question / partie, directement appuyées sur le corrigé de référence.
+7) "appreciation" = appréciation globale claire, bienveillante et exploitable pour l'élève et le professeur, cohérente avec le niveau${levelLabel ? ` (${levelLabel})` : ''}.
+8) "grade" = une seule note lettre parmi : "A+", "A", "B", "C", cohérente avec le barème du corrigé.
+9) "score20" = note sur 20 cohérente avec le barème du corrigé (nombre entre 0 et 20).
+10) "studentName" = nom de l'élève lu sur la copie (ou l'indice élève fourni) parmi la liste de la classe si disponible.
 
 Réponds UNIQUEMENT avec un objet JSON strict valide (sans texte avant ni après) :
 {
@@ -275,6 +374,8 @@ Réponds UNIQUEMENT avec un objet JSON strict valide (sans texte avant ni après
   "questionFeedback": ["Q1 : ...", "Q2 : ..."]
 }`;
                 const promptLines = [
+                    levelLabel ? `NIVEAU DE LA CLASSE : ${levelLabel}` : '',
+                    answerKey ? `CORRIGÉ DE RÉFÉRENCE OBLIGATOIRE (base stricte de la correction et de la notation) :\n${answerKey}` : '',
                     `Consignes du professeur :\n${String(instructions || defaultInstructions).trim()}`,
                     studentNameHint ? `Indice élève (scanner de classe) : ${studentNameHint}` : '',
                     rosterText ? `Liste des élèves de la classe : [${rosterText}]` : '',
