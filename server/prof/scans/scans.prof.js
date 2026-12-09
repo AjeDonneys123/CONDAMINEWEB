@@ -1180,9 +1180,34 @@ router.get('/session-share/:token', async (req, res) => {
     }
 });
 
+async function persistSessionCorrections(sessionId, buildNextCorrections) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        const fresh = await ScanSession.findById(sessionId).lean();
+        if (!fresh) return null;
+        const nextCorrections = buildNextCorrections(fresh);
+        const query = Number.isInteger(fresh.__v)
+            ? { _id: sessionId, __v: fresh.__v }
+            : { _id: sessionId };
+        const updated = await ScanSession.findOneAndUpdate(
+            query,
+            { $set: { corrections: nextCorrections }, $inc: { __v: 1 } },
+            { new: true }
+        );
+        if (updated) return updated;
+    }
+    const fresh = await ScanSession.findById(sessionId).lean();
+    if (!fresh) return null;
+    const nextCorrections = buildNextCorrections(fresh);
+    return ScanSession.findByIdAndUpdate(
+        sessionId,
+        { $set: { corrections: nextCorrections }, $inc: { __v: 1 } },
+        { new: true }
+    );
+}
+
 router.post('/correct/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId);
+        const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: "Session introuvable" });
         const provider = String(req.body?.provider || 'albert').toLowerCase().trim();
         const students = await Student.find({}, 'firstName lastName currentClass').lean();
@@ -1193,24 +1218,20 @@ router.post('/correct/:sessionId', async (req, res) => {
             className: s.currentClass || ''
         }));
 
-        const existingMap = new Map(
-            (Array.isArray(session.corrections) ? session.corrections : [])
-                .map((c) => [String(c.originalUrl || ''), c])
-        );
+        const computedByUrl = new Map();
 
         for (const copyUrl of (session.copyUrls || [])) {
             try {
                 const one = await buildCorrectionForCopy(session, copyUrl, roster, students, { provider });
                 if (one) {
-                    const merged = mergeCorrectionBySource(existingMap.get(String(copyUrl)), one, provider);
-                    existingMap.set(String(copyUrl), merged);
-                    if (merged.studentId) {
+                    computedByUrl.set(String(copyUrl), one);
+                    if (one.studentId) {
                         await MistakeService.recordForStudent({
-                            studentId: merged.studentId,
-                            mistakes: merged.spellingMistakes || [],
+                            studentId: one.studentId,
+                            mistakes: one.spellingMistakes || [],
                             sourceType: 'scan',
                             sourceRef: `${session._id}:${copyUrl}:${provider}`,
-                            context: merged.studentName || ''
+                            context: one.studentName || ''
                         });
                     }
                 }
@@ -1218,12 +1239,20 @@ router.post('/correct/:sessionId', async (req, res) => {
                 console.error("❌ [SCANS] Corr Error:", e.message);
             }
         }
-        session.corrections = (session.copyUrls || [])
-            .map((url) => existingMap.get(String(url)))
-            .filter(Boolean);
-        session.markModified('corrections');
-        await session.save();
-        res.json(session);
+        const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
+            const existingMap = new Map(
+                (Array.isArray(fresh.corrections) ? fresh.corrections : [])
+                    .map((c) => [String(c.originalUrl || ''), c])
+            );
+            for (const [copyUrl, one] of computedByUrl.entries()) {
+                const merged = mergeCorrectionBySource(existingMap.get(copyUrl), one, provider);
+                existingMap.set(copyUrl, merged);
+            }
+            return (fresh.copyUrls || [])
+                .map((url) => existingMap.get(String(url)))
+                .filter(Boolean);
+        });
+        res.json(savedSession || session);
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -1232,7 +1261,7 @@ router.post('/correct/:sessionId', async (req, res) => {
 router.post('/correct-one/:sessionId', async (req, res) => {
     const startedAt = Date.now();
     try {
-        const session = await ScanSession.findById(req.params.sessionId);
+        const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: "Session introuvable" });
         const copyUrl = String(req.body?.copyUrl || '');
         const provider = String(req.body?.provider || 'albert').toLowerCase().trim();
@@ -1251,24 +1280,28 @@ router.post('/correct-one/:sessionId', async (req, res) => {
         const one = await buildCorrectionForCopy(session, copyUrl, roster, students, { provider });
         if (!one) return res.status(400).json({ error: "URL copie invalide" });
 
-        const existing = Array.isArray(session.corrections) ? [...session.corrections] : [];
-        const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
-        const merged = mergeCorrectionBySource(idx >= 0 ? existing[idx] : null, one, provider);
-        if (merged.studentId) {
+        let finalMerged = one;
+        const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
+            const existing = Array.isArray(fresh.corrections) ? [...fresh.corrections] : [];
+            const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
+            const merged = mergeCorrectionBySource(idx >= 0 ? existing[idx] : null, one, provider);
+            finalMerged = merged;
+            if (idx >= 0) existing[idx] = merged;
+            else existing.push(merged);
+            return existing;
+        });
+        if (!savedSession) return res.status(404).json({ error: "Session introuvable" });
+
+        if (finalMerged.studentId) {
             await MistakeService.recordForStudent({
-                studentId: merged.studentId,
-                mistakes: merged.spellingMistakes || [],
+                studentId: finalMerged.studentId,
+                mistakes: finalMerged.spellingMistakes || [],
                 sourceType: 'scan',
                 sourceRef: `${session._id}:${copyUrl}:${provider}`,
-                context: merged.studentName || ''
+                context: finalMerged.studentName || ''
             });
         }
 
-        if (idx >= 0) existing[idx] = merged;
-        else existing.push(merged);
-        session.corrections = existing;
-        session.markModified('corrections');
-        await session.save();
         const flags = Array.isArray(one.qualityFlags) ? one.qualityFlags : [];
         const hadError = flags.includes('ALBERT_ERROR') || String(one.grade || '').trim() === '?';
         res.json({
@@ -1276,9 +1309,9 @@ router.post('/correct-one/:sessionId', async (req, res) => {
             hadError,
             errorMessage: hadError ? String(one.appreciation || 'Échec correction IA') : '',
             durationMs: Date.now() - startedAt,
-            correction: merged,
+            correction: finalMerged,
             providerCorrection: one,
-            session
+            session: savedSession
         });
     } catch (e) {
         res.status(500).json({ error: e.message, durationMs: Date.now() - startedAt });
@@ -1287,7 +1320,7 @@ router.post('/correct-one/:sessionId', async (req, res) => {
 
 router.post('/correct-one-compare/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId);
+        const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: "Session introuvable" });
         const copyUrl = String(req.body?.copyUrl || '');
         if (!copyUrl) return res.status(400).json({ error: "copyUrl manquant" });
@@ -1340,15 +1373,15 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
                 context: mergedCorrection.studentName || ''
             });
         }
-        const existing = Array.isArray(session.corrections) ? [...session.corrections] : [];
-        const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
-        if (idx >= 0) existing[idx] = mergedCorrection;
-        else existing.push(mergedCorrection);
-        session.corrections = existing;
-        session.markModified('corrections');
-        await session.save();
+        const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
+            const existing = Array.isArray(fresh.corrections) ? [...fresh.corrections] : [];
+            const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
+            if (idx >= 0) existing[idx] = mergedCorrection;
+            else existing.push(mergedCorrection);
+            return existing;
+        });
 
-        res.json({ ok: true, variants: response, mergedCorrection, session });
+        res.json({ ok: true, variants: response, mergedCorrection, session: savedSession || session });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -1356,7 +1389,7 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
 
 router.post('/manual-import/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId);
+        const session = await ScanSession.findById(req.params.sessionId).lean();
         if (!session) return res.status(404).json({ error: "Session introuvable" });
 
         const students = await Student.find({}, 'firstName lastName currentClass').lean();
@@ -1368,10 +1401,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
         }));
 
         const imported = buildManualImportPayload(req.body?.rawText || '', session);
-        const existingMap = new Map(
-            (Array.isArray(session.corrections) ? session.corrections : [])
-                .map(c => [String(c.originalUrl || ''), c])
-        );
+        const importedByUrl = new Map();
 
         for (const row of imported) {
             const one = buildCorrectionFromAiResult({ ...row.aiResult, source: 'chatgpt' }, row.copyUrl, roster);
@@ -1398,25 +1428,32 @@ router.post('/manual-import/:sessionId', async (req, res) => {
                 source: 'chatgpt',
                 qualityFlags: ['MANUAL_IMPORT', 'CHATGPT', ...(Array.isArray(one.qualityFlags) ? one.qualityFlags.filter((f) => f !== 'MANUAL_IMPORT') : [])]
             };
-            const merged = mergeCorrectionBySource(existingMap.get(String(row.copyUrl)), rawMerged, 'chatgpt');
-            existingMap.set(String(row.copyUrl), merged);
-            if (merged.studentId) {
+            importedByUrl.set(String(row.copyUrl), rawMerged);
+            if (rawMerged.studentId) {
                 await MistakeService.recordForStudent({
-                    studentId: merged.studentId,
-                    mistakes: merged.spellingMistakes || [],
+                    studentId: rawMerged.studentId,
+                    mistakes: rawMerged.spellingMistakes || [],
                     sourceType: 'scan',
                     sourceRef: `${session._id}:${row.copyUrl}:manual`,
-                    context: merged.studentName || ''
+                    context: rawMerged.studentName || ''
                 });
             }
         }
 
-        session.corrections = (session.copyUrls || [])
-            .map(url => existingMap.get(String(url)))
-            .filter(Boolean);
-        session.markModified('corrections');
-        await session.save();
-        res.json({ ok: true, importedCount: imported.length, session });
+        const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
+            const existingMap = new Map(
+                (Array.isArray(fresh.corrections) ? fresh.corrections : [])
+                    .map(c => [String(c.originalUrl || ''), c])
+            );
+            for (const [copyUrl, rawMerged] of importedByUrl.entries()) {
+                const merged = mergeCorrectionBySource(existingMap.get(copyUrl), rawMerged, 'chatgpt');
+                existingMap.set(copyUrl, merged);
+            }
+            return (fresh.copyUrls || [])
+                .map(url => existingMap.get(String(url)))
+                .filter(Boolean);
+        });
+        res.json({ ok: true, importedCount: imported.length, session: savedSession || session });
     } catch (e) {
         res.status(400).json({ error: e.message });
     }
