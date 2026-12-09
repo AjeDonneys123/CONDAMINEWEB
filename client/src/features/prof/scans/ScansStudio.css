@@ -1581,3 +1581,72 @@
     background: rgba(255, 255, 255, 0.22);
     color: #ffffff;
 }
+
+.copy-student-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: #ffffff;
+    border: 1.5px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 8px;
+    min-width: 142px;
+}
+.copy-student-group.is-multipage {
+    border-color: #818cf8;
+    background: linear-gradient(180deg, #eef2ff 0%, #ffffff 42px);
+}
+.copy-student-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: #0f172a;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 800;
+}
+.copy-student-group.is-multipage .copy-student-banner {
+    background: #312e81;
+}
+.copy-student-banner-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 190px;
+}
+.copy-student-banner-name b {
+    color: #7dd3fc;
+}
+.copy-student-banner-pages {
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    font-size: 10px;
+    font-weight: 900;
+}
+.copy-student-banner-pages.multi {
+    background: #fde047;
+    color: #0f172a;
+}
+.copy-student-pages {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.copy-page-pill {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    z-index: 2;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.86);
+    color: #fde047;
+    font-size: 10px;
+    font-weight: 900;
+    pointer-events: none;
+}

@@ -1861,24 +1861,66 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             )}
                                         </div>
                                     )}
-                                    {uploaded.map((url, idx) => (
-                                        <div
-                                            key={`${url}-${idx}`}
-                                            className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
-                                            onClick={() => toggleAssetSelection(url)}
-                                            tabIndex={0}
-                                            onKeyDown={(e) => {
-                                                if (e.key === 'Enter' || e.key === ' ') {
-                                                    e.preventDefault();
-                                                    toggleAssetSelection(url);
-                                                }
-                                            }}
-                                        >
-                                            <img src={url} draggable={false} />
-                                            <button onClick={() => handleDeleteUploaded(url, view === 'sujets' ? 'SUBJECT' : 'COPY')} className="thumb-del">✕</button>
-                                            {selectedAssetUrls.includes(url) && <div className="capture-selected-badge">Sélectionnée</div>}
-                                        </div>
-                                    ))}
+                                    {view === 'sujets' ? (
+                                        uploaded.map((url, idx) => (
+                                            <div
+                                                key={`${url}-${idx}`}
+                                                className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
+                                                onClick={() => toggleAssetSelection(url)}
+                                                tabIndex={0}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter' || e.key === ' ') {
+                                                        e.preventDefault();
+                                                        toggleAssetSelection(url);
+                                                    }
+                                                }}
+                                            >
+                                                <img src={url} draggable={false} />
+                                                <button onClick={(e) => { e.stopPropagation(); handleDeleteUploaded(url, 'SUBJECT'); }} className="thumb-del">✕</button>
+                                                {selectedAssetUrls.includes(url) && <div className="capture-selected-badge">Sélectionnée</div>}
+                                            </div>
+                                        ))
+                                    ) : (
+                                        getGroupedCopies(session).map((group) => {
+                                            const pages = Array.isArray(group.pageUrls) && group.pageUrls.length > 0
+                                                ? group.pageUrls
+                                                : [group.url].filter(Boolean);
+                                            const isMulti = pages.length > 1;
+                                            return (
+                                                <div key={`copy-group-${group.copyIndex}-${group.url}`} className={`copy-student-group ${isMulti ? 'is-multipage' : ''}`}>
+                                                    <div className="copy-student-banner">
+                                                        <span className="copy-student-banner-name">
+                                                            <b>#{group.copyIndex}</b> {group.studentName || `Copie ${group.copyIndex}`}
+                                                        </span>
+                                                        <span className={`copy-student-banner-pages ${isMulti ? 'multi' : ''}`}>
+                                                            {isMulti ? `📄 ${pages.length} feuilles regroupées` : '1 feuille'}
+                                                        </span>
+                                                    </div>
+                                                    <div className="copy-student-pages">
+                                                        {pages.map((url, pIdx) => (
+                                                            <div
+                                                                key={`${url}-${pIdx}`}
+                                                                className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
+                                                                onClick={() => toggleAssetSelection(url)}
+                                                                tabIndex={0}
+                                                                onKeyDown={(e) => {
+                                                                    if (e.key === 'Enter' || e.key === ' ') {
+                                                                        e.preventDefault();
+                                                                        toggleAssetSelection(url);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                {isMulti && <div className="copy-page-pill">Feuille {pIdx + 1}/{pages.length}</div>}
+                                                                <img src={url} draggable={false} alt={`${group.studentName || `Copie ${group.copyIndex}`} — Feuille ${pIdx + 1}`} />
+                                                                <button onClick={(e) => { e.stopPropagation(); handleDeleteUploaded(url, 'COPY'); }} className="thumb-del">✕</button>
+                                                                {selectedAssetUrls.includes(url) && <div className="capture-selected-badge">Sélectionnée</div>}
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })
+                                    )}
                                     {batchPages.map((page, idx) => <div key={page._id} className="capture-thumb uploaded"><img src={page.imageUrl} alt={`Page ${idx + 1} de ${batchStudentName}`} /></div>)}
                                     {uploaded.length === 0 && (
                                         <div className="capture-empty">

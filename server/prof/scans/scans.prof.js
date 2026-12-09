@@ -1765,12 +1765,19 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
         const isGenericName = !normalizedName || normalizedName === 'inconnu' || /^eleve\s*\d+$/i.test(normalizedName);
         const scanSessionId = linked?.sessionId ? String(linked.sessionId).trim() : '';
 
-        let groupKey = `url:${url}`;
-        if (sid) groupKey = `sid:${sid}`;
-        else if (!isGenericName) groupKey = `sname:${normalizedName}`;
-        else if (scanSessionId) groupKey = `scanSess:${scanSessionId}`;
+        const candidateKeys = [];
+        if (sid) candidateKeys.push(`sid:${sid}`);
+        if (!isGenericName) candidateKeys.push(`sname:${normalizedName}`);
+        if (scanSessionId) candidateKeys.push(`scanSess:${scanSessionId}`);
+        if (candidateKeys.length === 0) candidateKeys.push(`url:${url}`);
 
-        let group = groupByKey.get(groupKey);
+        let group = null;
+        for (const k of candidateKeys) {
+            if (groupByKey.has(k)) {
+                group = groupByKey.get(k);
+                break;
+            }
+        }
         if (!group) {
             group = {
                 copyIndex: groups.length + 1,
@@ -1784,15 +1791,18 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
                 isClassroomScan: Boolean(linked),
                 correctionPrompt: String(linked?.correctionPrompt || '').trim()
             };
-            groupByKey.set(groupKey, group);
             groups.push(group);
         }
+        candidateKeys.forEach((k) => groupByKey.set(k, group));
         if (!group.pageUrls.includes(url)) {
             group.pageUrls.push(url);
             group.pages.push({
                 pageNumber: group.pageUrls.length,
                 urlIndex: idx,
-                url
+                url,
+                scanSessionId,
+                scanPageIndex: Number(linked?.pageIndex || 0),
+                createdAtMs: linked?.createdAt ? new Date(linked.createdAt).getTime() : 0
             });
             group.pageCount = group.pageUrls.length;
         }
@@ -1806,11 +1816,31 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
         }
     });
 
-    return groups.map((g, i) => ({
-        ...g,
-        copyIndex: i + 1,
-        studentName: g.studentName || `Copie ${i + 1}`
-    }));
+    return groups.map((g, i) => {
+        const sortedPages = [...g.pages].sort((a, b) => {
+            if (a.scanSessionId && a.scanSessionId === b.scanSessionId && a.scanPageIndex !== b.scanPageIndex) {
+                return a.scanPageIndex - b.scanPageIndex;
+            }
+            if (a.createdAtMs && b.createdAtMs && a.createdAtMs !== b.createdAtMs) {
+                return a.createdAtMs - b.createdAtMs;
+            }
+            return a.urlIndex - b.urlIndex;
+        }).map((p, pIdx) => ({
+            pageNumber: pIdx + 1,
+            urlIndex: p.urlIndex,
+            url: p.url
+        }));
+        const pageUrls = sortedPages.map((p) => p.url);
+        return {
+            ...g,
+            copyIndex: i + 1,
+            url: pageUrls[0] || g.url,
+            pageUrls,
+            pages: sortedPages,
+            pageCount: Math.max(1, pageUrls.length),
+            studentName: g.studentName || `Copie ${i + 1}`
+        };
+    });
 }
 
 async function loadCopyMetaForSession(session) {
