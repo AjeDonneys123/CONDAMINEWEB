@@ -1273,11 +1273,104 @@ function isPromptTemplateRow(row = null) {
 function getParsedCorrectionRows(parsed) {
     if (Array.isArray(parsed)) return parsed;
     if (Array.isArray(parsed?.corrections)) return parsed.corrections;
+    if (parsed && typeof parsed === 'object' && (
+        parsed.copyIndex !== undefined
+        || parsed.literalTranscription !== undefined
+        || parsed.transcription !== undefined
+        || parsed.grade !== undefined
+    )) {
+        return [parsed];
+    }
     return [];
 }
 
+function escapeControlCharsInJsonStrings(input = '') {
+    const str = String(input || '');
+    let out = '';
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < str.length; i += 1) {
+        const ch = str[i];
+        if (inString) {
+            if (escaped) {
+                out += ch;
+                escaped = false;
+                continue;
+            }
+            if (ch === '\\') {
+                out += ch;
+                escaped = true;
+                continue;
+            }
+            if (ch === '"') {
+                inString = false;
+                out += ch;
+                continue;
+            }
+            if (ch === '\n') {
+                out += '\\n';
+                continue;
+            }
+            if (ch === '\r') {
+                out += '\\r';
+                continue;
+            }
+            if (ch === '\t') {
+                out += '\\t';
+                continue;
+            }
+            if (ch.charCodeAt(0) < 0x20) {
+                out += ' ';
+                continue;
+            }
+            out += ch;
+        } else {
+            if (ch === '"') inString = true;
+            out += ch;
+        }
+    }
+    return out;
+}
+
+function sanitizeJsonText(raw = '', { normalizeCurlyQuotes = false, normalizeLooseKeys = false } = {}) {
+    let txt = String(raw || '')
+        .replace(/[\uFEFF\u200B-\u200D\u2060]/g, '')
+        .replace(/[\u00A0\u202F\u2007\u2009\u1680\u2000-\u200A\u205F\u3000]/g, ' ')
+        .trim();
+    if (normalizeCurlyQuotes) {
+        txt = txt.replace(/[\u201C\u201D\u201E\u201F]/g, '"');
+    }
+    txt = escapeControlCharsInJsonStrings(txt);
+    txt = txt.replace(/,(\s*[}\]])/g, '$1');
+    if (normalizeLooseKeys) {
+        txt = txt
+            .replace(/([{,]\s*)'([^'\\\r\n]+)'(\s*:)/g, '$1"$2"$3')
+            .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3');
+    }
+    return txt;
+}
+
+function tryParseFlexibleJson(raw = '') {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return null;
+    const attempts = [
+        () => trimmed,
+        () => sanitizeJsonText(trimmed),
+        () => sanitizeJsonText(trimmed, { normalizeCurlyQuotes: true }),
+        () => sanitizeJsonText(trimmed, { normalizeCurlyQuotes: true, normalizeLooseKeys: true })
+    ];
+    for (const make of attempts) {
+        try {
+            const candidate = make();
+            if (!candidate) continue;
+            return JSON.parse(candidate);
+        } catch (_) {}
+    }
+    return null;
+}
+
 function extractAllTopLevelJsonCandidates(raw = '') {
-    const txt = String(raw || '');
+    const txt = sanitizeJsonText(raw, { normalizeCurlyQuotes: false });
     const candidates = [];
     let i = 0;
     while (i < txt.length) {
@@ -1318,18 +1411,58 @@ function extractAllTopLevelJsonCandidates(raw = '') {
         }
         if (end > i) {
             const slice = txt.slice(i, end + 1);
-            try {
-                const parsed = JSON.parse(slice);
-                if (getParsedCorrectionRows(parsed).length > 0) {
-                    candidates.push(parsed);
-                }
-            } catch (_) {}
+            const parsed = tryParseFlexibleJson(slice);
+            if (parsed && getParsedCorrectionRows(parsed).length > 0) {
+                candidates.push(parsed);
+            }
             i = end + 1;
         } else {
             i += 1;
         }
     }
     return candidates;
+}
+
+function extractIndividualCorrectionObjects(raw = '') {
+    const txt = sanitizeJsonText(raw, { normalizeCurlyQuotes: true });
+    const rows = [];
+    let idx = 0;
+    while (idx < txt.length) {
+        const start = txt.indexOf('{', idx);
+        if (start < 0) break;
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        let end = -1;
+        for (let j = start; j < txt.length; j += 1) {
+            const c = txt[j];
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (c === '\\') escaped = true;
+                else if (c === '"') inString = false;
+                continue;
+            }
+            if (c === '"') inString = true;
+            else if (c === '{') depth += 1;
+            else if (c === '}') {
+                depth -= 1;
+                if (depth === 0) {
+                    end = j;
+                    break;
+                }
+            }
+        }
+        if (end > start) {
+            const parsed = tryParseFlexibleJson(txt.slice(start, end + 1));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.copyIndex !== undefined && (parsed.grade !== undefined || parsed.literalTranscription !== undefined || parsed.transcription !== undefined)) {
+                rows.push(parsed);
+                idx = end + 1;
+                continue;
+            }
+        }
+        idx = start + 1;
+    }
+    return rows;
 }
 
 function extractJsonPayload(raw = '') {
@@ -1340,17 +1473,23 @@ function extractJsonPayload(raw = '') {
     for (const m of fencedMatches) {
         const block = String(m[1] || '').trim();
         if (!block) continue;
-        try {
-            const parsed = JSON.parse(block);
-            if (getParsedCorrectionRows(parsed).length > 0) {
-                parsedCandidates.push(parsed);
-            }
-        } catch (_) {}
+        const parsed = tryParseFlexibleJson(block);
+        if (parsed && getParsedCorrectionRows(parsed).length > 0) {
+            parsedCandidates.push(parsed);
+        }
     }
 
     const balancedCandidates = extractAllTopLevelJsonCandidates(txt);
     for (const cand of balancedCandidates) {
         parsedCandidates.push(cand);
+    }
+
+    // Also try with curly quotes normalized before brace scanning (e.g. `{“corrections”: ...}`)
+    if (parsedCandidates.length === 0 && /[\u201C\u201D]/.test(txt)) {
+        const curlyNormalized = sanitizeJsonText(txt, { normalizeCurlyQuotes: true });
+        for (const cand of extractAllTopLevelJsonCandidates(curlyNormalized)) {
+            parsedCandidates.push(cand);
+        }
     }
 
     if (parsedCandidates.length > 0) {
@@ -1365,23 +1504,37 @@ function extractJsonPayload(raw = '') {
     }
 
     const cleaned = stripMarkdownFences(raw);
-    try {
-        return JSON.parse(cleaned);
-    } catch (_) {}
+    const direct = tryParseFlexibleJson(cleaned);
+    if (direct && getParsedCorrectionRows(direct).length > 0) {
+        return direct;
+    }
 
     const objStart = cleaned.indexOf('{');
     const objEnd = cleaned.lastIndexOf('}');
     if (objStart >= 0 && objEnd > objStart) {
-        return JSON.parse(cleaned.slice(objStart, objEnd + 1));
+        const parsedObj = tryParseFlexibleJson(cleaned.slice(objStart, objEnd + 1));
+        if (parsedObj && getParsedCorrectionRows(parsedObj).length > 0) {
+            return parsedObj;
+        }
     }
 
     const arrStart = cleaned.indexOf('[');
     const arrEnd = cleaned.lastIndexOf(']');
     if (arrStart >= 0 && arrEnd > arrStart) {
-        return JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+        const parsedArr = tryParseFlexibleJson(cleaned.slice(arrStart, arrEnd + 1));
+        if (parsedArr && getParsedCorrectionRows(parsedArr).length > 0) {
+            return parsedArr;
+        }
     }
 
-    throw new Error("JSON introuvable dans le texte collé");
+    // Last resort: recover complete individual copy objects even if outer JSON wrapper was truncated or surrounded by prose
+    const recoveredRows = extractIndividualCorrectionObjects(txt).filter((r) => !isPromptTemplateRow(r));
+    if (recoveredRows.length > 0) {
+        return { corrections: recoveredRows };
+    }
+
+    console.warn('[manual-import] JSON parse failed. Head:', txt.slice(0, 220));
+    throw new Error("Format JSON invalide ou incomplet dans le texte collé. Vérifie que tu as bien copié tout le bloc JSON de ChatGPT (du premier '{' jusqu'au dernier '}') sans guillemets cassés.");
 }
 
 function hasUsableTranscription(value = '') {
