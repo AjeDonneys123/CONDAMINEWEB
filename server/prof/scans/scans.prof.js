@@ -1566,6 +1566,9 @@ router.post('/session-share/:sessionId', async (req, res) => {
             const ensuredCodes = ensureShareImageCodes(share.imageCodes, copyCount);
             share.expiresAt = expiresAt;
             if (ensuredCodes.changed) {
+                // Rotate token when new verification codes are added so external fetchers
+                // (ChatGPT CDN/proxy) never serve stale pre-banner cached images.
+                share.token = crypto.randomBytes(24).toString('hex');
                 share.imageCodes = ensuredCodes.codes;
                 share.markModified('imageCodes');
             }
@@ -1621,6 +1624,10 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
         const safeToken = encodeURIComponent(share.token);
         const subjects = Array.isArray(session.subjectUrls) ? session.subjectUrls : [];
         const copiesMeta = await loadCopyMetaForSession(session);
+        const imgVersionTag = (kind, idx) => {
+            const secret = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : 'sub';
+            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:v2`).digest('hex').slice(0, 8);
+        };
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cache-Control', 'public, max-age=300');
         return res.json({
@@ -1632,16 +1639,16 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
             instructions: String(session.aiInstructions || '').trim(),
             subjects: subjects.map((_u, i) => ({
                 index: i + 1,
-                url: `${origin}/api/scans/session-share/${safeToken}/image/subject/${i}`
+                url: `${origin}/api/scans/session-share/${safeToken}/image/subject/${i}?v=${imgVersionTag('subject', i)}`
             })),
             copies: copiesMeta.map((c) => ({
                 copyIndex: c.copyIndex,
                 studentName: c.studentName,
                 pageCount: c.pageCount,
-                url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${c.pages?.[0]?.urlIndex ?? (c.copyIndex - 1)}`,
+                url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${c.pages?.[0]?.urlIndex ?? (c.copyIndex - 1)}?v=${imgVersionTag('copy', c.pages?.[0]?.urlIndex ?? (c.copyIndex - 1))}`,
                 pages: (c.pages || []).map((p) => ({
                     pageNumber: p.pageNumber,
-                    url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${p.urlIndex}`
+                    url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${p.urlIndex}?v=${imgVersionTag('copy', p.urlIndex)}`
                 }))
             }))
         });
@@ -1720,9 +1727,13 @@ router.get('/session-share/:token', async (req, res) => {
         const answerKey = String(session.answerKey || '').trim();
         const answerKeyLevel = inferLevelLabel(session.className || '', session.answerKeyLevel || '');
 
+        const imgVersionTag = (kind, idx) => {
+            const secret = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : 'sub';
+            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:v2`).digest('hex').slice(0, 8);
+        };
         const subjectsHtml = subjects.length > 0
             ? `<section class="block subjects"><h2>📄 Sujet(s) / Barème (${subjects.length})</h2>${subjects.map((_u, i) => {
-                const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/subject/${i}`;
+                const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/subject/${i}?v=${imgVersionTag('subject', i)}`;
                 return `
                 <figure>
                     <figcaption>Sujet ${i + 1} / ${subjects.length} · <a href="${imgUrl}" style="color:#7dd3fc">Lien direct image</a></figcaption>
@@ -1740,7 +1751,7 @@ router.get('/session-share/:token', async (req, res) => {
                 ? `Copie ${copy.copyIndex} — ${escapeShareHtml(copy.studentName)}${multiSuffix}`
                 : `Copie ${copy.copyIndex}${multiSuffix}`;
             const figuresHtml = pages.map((page) => {
-                const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/copy/${page.urlIndex}`;
+                const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/copy/${page.urlIndex}?v=${imgVersionTag('copy', page.urlIndex)}`;
                 const figLabel = pages.length > 1
                     ? `${copy.hasKnownStudent ? escapeShareHtml(copy.studentName) : `Copie ${copy.copyIndex}`} — Page ${page.pageNumber} / ${pages.length}`
                     : label;

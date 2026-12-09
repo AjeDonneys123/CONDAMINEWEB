@@ -952,8 +952,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             shareUrl
                 ? '- Ouvre le lien ci-dessus pour lire toutes les images (sujets puis chaque copie numérotée). Toutes les images sont préchargées en cache rapide.'
                 : '- L utilisateur va joindre les images des sujets puis les images des copies.',
-            '- PROTOCOLE ANTI-INVENTION OBLIGATOIRE : en haut de chaque image de copie se trouve un bandeau noir avec un code visuel à 4 caractères (ex: "CODE K7M4"). Tu DOIS lire ce code directement dans l image et le recopier dans "imageCode".',
-            '- Si une image ne charge pas ou est illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
+            '- PROTOCOLE ANTI-INVENTION : tout en haut de chaque image de copie se trouve un bandeau noir avec un code jaune à 4 caractères (ex: "CODE K7M4"). Recopie ce code dans "imageCode" (si le bandeau est absent malgré une image lisible, mets "imageCode": "SANS_CODE" et corrige quand même la copie).',
+            '- En revanche, si l image ne charge vraiment pas ou est totalement illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
             `- Base IMPÉRATIVEMENT ta correction, tes remarques par question et ta notation (A+/A/B/C et score20) sur le CORRIGÉ DE RÉFÉRENCE ci-dessus adapté au niveau ${levelLabel}.`,
             '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
             '- IMPORTANT COPIES MULTI-PAGES : si une copie comporte plusieurs pages (ex: 2 pages), lis TOUTES ses pages dans l ordre et produis UNE SEULE entrée JSON pour cette copie complète (jamais 2 entrées séparées et ne dis jamais qu elle est incomplète si la suite est sur la page suivante).',
