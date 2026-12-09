@@ -1234,9 +1234,12 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
     // NotebookLM insère parfois plusieurs paragraphes vides entre deux idées.
     // Ils ne portent aucune information et produisent de très grands blancs dans la fiche.
     blocks = blocks.filter((block) => String(block?.text || '').replace(/\u00a0/g, ' ').trim());
-    const qcmStart = blocks.findIndex((block) => /^(?:❓\s*)?(?:NIVEAU\s+FACILE\s*[—\-–:]\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block.text || '').trim()));
-    const mediumStart = blocks.findIndex((block, idx) => idx > Math.max(-1, qcmStart)
-        && /^(?:🔵\s*)?NIVEAU\s+MOYEN\b/i.test(String(block.text || '').trim()));
+    const isEasySectionHeader = (text = '') => /^[❓🟢🔵🟣⚡📚📌✅=\-\s]*(?:(?:PARTIE\s+\d+\s*[:\-–—]\s*)?(?:NIVEAU\s+FACILE\b|QCM(?:\s+DE\s+R[ÉE]VISION)?\b))/i.test(String(text || '').trim());
+    const isMediumSectionHeader = (text = '') => /^[❓🟢🔵🟣⚡📚📌✅=\-\s]*(?:(?:PARTIE\s+\d+\s*[:\-–—]\s*)?NIVEAU\s+MOYEN\b)/i.test(String(text || '').trim());
+    const isMediumFillHeader = (text = '') => /NIVEAU\s+MOYEN\b[^\n]*TEXTE\s+[AÀ]\s+TROUS/i.test(String(text || '').trim());
+    const qcmStart = blocks.findIndex((block) => isEasySectionHeader(block.text));
+    const mediumStart = blocks.findIndex((block, idx) => idx > Math.max(-1, qcmStart) && isMediumSectionHeader(block.text));
+    const mediumIsLegacyFill = mediumStart >= 0 && isMediumFillHeader(blocks[mediumStart]?.text || '');
     const lessonEnd = qcmStart >= 0 ? qcmStart : (mediumStart >= 0 ? mediumStart : blocks.length);
     const lessonBlocks = normalizeGeneralSheetLessonBlocks(blocks.slice(0, lessonEnd));
     // Dans le QCM, a), b), c), d) restent des choix : ils ne sont jamais changés en tirets.
@@ -1276,64 +1279,125 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
         }
         return total;
     };
-    const quizGroups = [];
-    const quizByTier = new Map();
-    let quizGroup = null;
-    let currentQuizLessonKey = '1';
-    let currentQuizTierKey = '';
-    let quizQuestion = null;
-    const ensureQuizGroup = (key = '') => {
-        if (quizGroup) return quizGroup;
-        quizGroup = { key: String(key || '1'), title: '', questions: [] };
-        quizGroups.push(quizGroup);
-        return quizGroup;
+    const isChoiceBoldHtml = (html = '') => {
+        const s = String(html || '');
+        if (/<(?:strong|b)\b/i.test(s)) return true;
+        if (/data-expected-word\s*=\s*["']true["']/i.test(s)) return true;
+        if (/<span\b[^>]*font-weight\s*:\s*(?:bold|[6-9]00)/i.test(s)) return true;
+        return false;
     };
-    quizBlocks.forEach((block) => {
-        const text = String(block.text || '').trim();
-        if (!text) return;
-        const groupMatch = text.match(/^(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\s*(?:[:\-–—]\s*)?(.*)$/i);
-        if (groupMatch) {
-            const rawKey = String(groupMatch[1] || '1');
-            const lessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
-            currentQuizLessonKey = lessonKey;
-            const rest = String(groupMatch[2] || '').trim();
-            const tierMatch = rest.match(/(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
-            currentQuizTierKey = tierMatch ? `${lessonKey}:${Number(tierMatch[1])}` : '';
-            const existingGroup = quizGroups.find((g) => g.key === lessonKey);
-            if (existingGroup) {
-                quizGroup = existingGroup;
-            } else {
-                quizGroup = { key: lessonKey, title: rest, questions: [] };
-                quizGroups.push(quizGroup);
+    const isEndMarkerLine = (text = '') => /^={2,}\s*FIN\s+FICHE\b/i.test(String(text || '').trim());
+    const parseAutonomousQuizBlocks = (sourceBlocks = [], { allowLegacyChoices = false } = {}) => {
+        const groups = [];
+        const byTier = new Map();
+        const legacyChoiceGroups = new Map();
+        const legacyChoicesByTier = new Map();
+        let activeGroup = null;
+        let currentLessonKey = '1';
+        let currentTierKey = '';
+        let activeQuestion = null;
+        const ensureGroup = (key = '') => {
+            const normalizedKey = String(key || '1');
+            if (activeGroup && activeGroup.key === normalizedKey) return activeGroup;
+            const found = groups.find((g) => g.key === normalizedKey);
+            if (found) {
+                activeGroup = found;
+                return activeGroup;
             }
-            quizQuestion = null;
-            return;
-        }
-        const standaloneTier = text.match(/^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
-        if (standaloneTier) {
-            currentQuizTierKey = `${currentQuizLessonKey}:${Number(standaloneTier[1])}`;
-            quizQuestion = null;
-            return;
-        }
-        const questionMatch = text.match(/^\d+\s*[.)\-]\s*(.+)$/);
-        if (questionMatch) {
-            quizQuestion = { id: uid(), question: String(questionMatch[1] || '').trim(), choices: [], correctIndex: -1 };
-            ensureQuizGroup(currentQuizLessonKey).questions.push(quizQuestion);
-            if (currentQuizTierKey) {
-                const list = quizByTier.get(currentQuizTierKey) || [];
-                list.push(quizQuestion);
-                quizByTier.set(currentQuizTierKey, list);
+            activeGroup = { key: normalizedKey, title: '', questions: [] };
+            groups.push(activeGroup);
+            return activeGroup;
+        };
+        const pushChoice = (choiceText, html) => {
+            if (!activeQuestion || activeQuestion.choices.length >= 4) return false;
+            const cleanChoice = String(choiceText || '').trim();
+            if (!cleanChoice) return false;
+            const choiceIndex = activeQuestion.choices.length;
+            activeQuestion.choices.push(cleanChoice);
+            if (isChoiceBoldHtml(html)) activeQuestion.correctIndex = choiceIndex;
+            return true;
+        };
+        for (const block of sourceBlocks) {
+            const text = String(block.text || '').trim();
+            if (!text) continue;
+            if (isEndMarkerLine(text)) break;
+            const groupMatch = text.match(/^(?:={2,}\s*)?(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\s*(?:[:\-–—]\s*)?(.*)$/i);
+            if (groupMatch) {
+                const rawKey = String(groupMatch[1] || '1');
+                const lessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
+                currentLessonKey = lessonKey;
+                const rest = String(groupMatch[2] || '').trim();
+                const tierMatch = rest.match(/(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*(\d+)\b/i);
+                currentTierKey = tierMatch ? `${lessonKey}:${Number(tierMatch[1])}` : '';
+                const grp = ensureGroup(lessonKey);
+                if (!grp.title && rest) grp.title = rest;
+                activeQuestion = null;
+                continue;
             }
-            return;
+            const standaloneTier = text.match(/^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*(\d+)\b/i);
+            if (standaloneTier) {
+                currentTierKey = `${currentLessonKey}:${Number(standaloneTier[1])}`;
+                activeQuestion = null;
+                continue;
+            }
+            if (allowLegacyChoices) {
+                const choicesMatch = text.match(/^CHOIX\s*:\s*(.+)$/i);
+                if (choicesMatch) {
+                    const opts = String(choicesMatch[1] || '')
+                        .split('|')
+                        .map((opt) => String(opt || '').trim())
+                        .filter(Boolean)
+                        .slice(0, 4);
+                    if (opts.length >= 2) {
+                        const padded = [...opts, '', '', '', ''].slice(0, 4);
+                        const list = legacyChoiceGroups.get(currentLessonKey) || [];
+                        list.push(padded);
+                        legacyChoiceGroups.set(currentLessonKey, list);
+                        if (currentTierKey) {
+                            const tierList = legacyChoicesByTier.get(currentTierKey) || [];
+                            tierList.push(padded);
+                            legacyChoicesByTier.set(currentTierKey, tierList);
+                        }
+                    }
+                    continue;
+                }
+            }
+            const letterChoiceMatch = text.match(/^(?:[-–—•▪◦*]\s*)?([A-D])\s*[.)\-]\s*(.+)$/i);
+            if (letterChoiceMatch && activeQuestion) {
+                pushChoice(letterChoiceMatch[2], block.html);
+                continue;
+            }
+            const bulletChoiceMatch = text.match(/^[-–—•▪◦*]\s+(.+)$/);
+            if (bulletChoiceMatch && activeQuestion && activeQuestion.choices.length < 4) {
+                pushChoice(bulletChoiceMatch[1], block.html);
+                continue;
+            }
+            const numberedMatch = text.match(/^\d+\s*[.)\-]\s*(.+)$/);
+            if (numberedMatch) {
+                const body = String(numberedMatch[1] || '').trim();
+                const looksLikeNumberedChoice = Boolean(
+                    activeQuestion
+                    && activeQuestion.choices.length < 4
+                    && /\?\s*$/.test(activeQuestion.question)
+                    && !/\?\s*$/.test(body)
+                );
+                if (looksLikeNumberedChoice) {
+                    pushChoice(body, block.html);
+                    continue;
+                }
+                if (allowLegacyChoices && mediumIsLegacyFill) continue;
+                activeQuestion = { id: uid(), question: body, choices: [], correctIndex: -1 };
+                ensureGroup(currentLessonKey).questions.push(activeQuestion);
+                if (currentTierKey) {
+                    const list = byTier.get(currentTierKey) || [];
+                    list.push(activeQuestion);
+                    byTier.set(currentTierKey, list);
+                }
+                continue;
+            }
         }
-        const choiceMatch = text.match(/^(?:[-•]\s*)?([A-D])\s*[.)\-]\s*(.+)$/i);
-        if (choiceMatch && quizQuestion) {
-            const choice = String(choiceMatch[2] || '').trim();
-            const choiceIndex = quizQuestion.choices.length;
-            quizQuestion.choices.push(choice);
-            if (/<(?:strong|b)\b/i.test(String(block.html || ''))) quizQuestion.correctIndex = choiceIndex;
-        }
-    });
+        return { groups, byTier, legacyChoiceGroups, legacyChoicesByTier };
+    };
     const cleanQuizList = (list = []) => list
         .filter((question) => question.question && question.choices.length >= 2)
         .map((question) => ({
@@ -1341,99 +1405,28 @@ const splitGeneralSheetIntoParts = (plainText = '', richHtml = '', numberedIdeas
             choices: [...question.choices, '', '', '', ''].slice(0, 4),
             correctIndex: question.correctIndex >= 0 ? question.correctIndex : 0
         }));
+    const easyParsed = parseAutonomousQuizBlocks(quizBlocks, { allowLegacyChoices: false });
+    const quizGroups = easyParsed.groups;
     quizGroups.forEach((group) => {
         group.questions = cleanQuizList(group.questions);
     });
     const cleanedQuizByTier = {};
-    quizByTier.forEach((list, key) => {
+    easyParsed.byTier.forEach((list, key) => {
         cleanedQuizByTier[key] = cleanQuizList(list);
     });
-    const mediumChoiceGroups = new Map();
-    const mediumChoicesByTier = new Map();
-    const mediumQuizGroups = [];
-    const mediumQuizByTier = new Map();
-    let currentMediumLessonKey = '1';
-    let currentMediumTierKey = '';
-    let mediumQuizGroup = null;
-    let mediumQuizQuestion = null;
-    const ensureMediumQuizGroup = (key = '') => {
-        if (mediumQuizGroup && mediumQuizGroup.key === String(key || '1')) return mediumQuizGroup;
-        const found = mediumQuizGroups.find((g) => g.key === String(key || '1'));
-        if (found) {
-            mediumQuizGroup = found;
-            return mediumQuizGroup;
-        }
-        mediumQuizGroup = { key: String(key || '1'), title: '', questions: [] };
-        mediumQuizGroups.push(mediumQuizGroup);
-        return mediumQuizGroup;
-    };
-    mediumBlocks.forEach((block) => {
-        const text = String(block.text || '').trim();
-        if (!text) return;
-        const lessonMatch = text.match(/^(?:LE[CÇ]ON|PARTIE|SECTION)\s+([IVX]+|\d+)\b(.*)$/i);
-        if (lessonMatch) {
-            const rawKey = String(lessonMatch[1] || '1');
-            currentMediumLessonKey = /^\d+$/.test(rawKey) ? String(Number(rawKey)) : String(romanValue(rawKey));
-            const tierMatch = String(lessonMatch[2] || '').match(/(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*(\d+)/i);
-            currentMediumTierKey = tierMatch ? `${currentMediumLessonKey}:${Number(tierMatch[1])}` : '';
-            ensureMediumQuizGroup(currentMediumLessonKey);
-            mediumQuizQuestion = null;
-            return;
-        }
-        const standaloneMediumTier = text.match(/^(?:={2,}\s*)?(?:TIERS|BLOC(?:\s+D['’]APPRENTISSAGE)?)\s*([1-3])\b/i);
-        if (standaloneMediumTier) {
-            currentMediumTierKey = `${currentMediumLessonKey}:${Number(standaloneMediumTier[1])}`;
-            mediumQuizQuestion = null;
-            return;
-        }
-        // Nouveau format : Niveau Moyen — Questions précises (1- ... a) b) c) d))
-        const medQuestionMatch = text.match(/^\d+\s*[.)\-]\s*(.+)$/);
-        if (medQuestionMatch) {
-            mediumQuizQuestion = { id: uid(), question: String(medQuestionMatch[1] || '').trim(), choices: [], correctIndex: -1 };
-            ensureMediumQuizGroup(currentMediumLessonKey).questions.push(mediumQuizQuestion);
-            if (currentMediumTierKey) {
-                const list = mediumQuizByTier.get(currentMediumTierKey) || [];
-                list.push(mediumQuizQuestion);
-                mediumQuizByTier.set(currentMediumTierKey, list);
-            }
-            return;
-        }
-        const medChoiceMatch = text.match(/^(?:[-•]\s*)?([A-D])\s*[.)\-]\s*(.+)$/i);
-        if (medChoiceMatch && mediumQuizQuestion) {
-            const choice = String(medChoiceMatch[2] || '').trim();
-            const choiceIndex = mediumQuizQuestion.choices.length;
-            mediumQuizQuestion.choices.push(choice);
-            if (/<(?:strong|b)\b/i.test(String(block.html || ''))) mediumQuizQuestion.correctIndex = choiceIndex;
-            return;
-        }
-        // Rétrocompatibilité : ancien format CHOIX : a | b | c | d
-        const choicesMatch = text.match(/^CHOIX\s*:\s*(.+)$/i);
-        if (choicesMatch) {
-            const opts = String(choicesMatch[1] || '')
-                .split('|')
-                .map((opt) => String(opt || '').trim())
-                .filter(Boolean)
-                .slice(0, 4);
-            if (opts.length >= 2) {
-                const padded = [...opts, '', '', '', ''].slice(0, 4);
-                const list = mediumChoiceGroups.get(currentMediumLessonKey) || [];
-                list.push(padded);
-                mediumChoiceGroups.set(currentMediumLessonKey, list);
-                if (currentMediumTierKey) {
-                    const tierList = mediumChoicesByTier.get(currentMediumTierKey) || [];
-                    tierList.push(padded);
-                    mediumChoicesByTier.set(currentMediumTierKey, tierList);
-                }
-            }
-        }
-    });
+    const mediumParsed = parseAutonomousQuizBlocks(mediumBlocks, { allowLegacyChoices: true });
+    const mediumQuizGroups = mediumIsLegacyFill ? [] : mediumParsed.groups;
     mediumQuizGroups.forEach((group) => {
         group.questions = cleanQuizList(group.questions);
     });
     const cleanedMediumQuizByTier = {};
-    mediumQuizByTier.forEach((list, key) => {
-        cleanedMediumQuizByTier[key] = cleanQuizList(list);
-    });
+    if (!mediumIsLegacyFill) {
+        mediumParsed.byTier.forEach((list, key) => {
+            cleanedMediumQuizByTier[key] = cleanQuizList(list);
+        });
+    }
+    const mediumChoiceGroups = mediumParsed.legacyChoiceGroups;
+    const mediumChoicesByTier = mediumParsed.legacyChoicesByTier;
     return {
         documentTitle: firstContent,
         quizGroups,
@@ -6853,7 +6846,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             ? { ...previousFinalSection, name: 'Synthèse finale', order: parsed.parts.length + 1 }
             : { id: uid(), name: 'Synthèse finale', order: parsed.parts.length + 1, visible: true };
         const allGeneralBlocks = generalSheetHtmlToBlocks(importHtml, usesPlainNumberedIdeas);
-        const qcmBlockIndex = allGeneralBlocks.findIndex((block) => /^(?:❓\s*)?(?:NIVEAU\s+FACILE\s*[—\-–:]\s*)?QCM(?:\s+DE\s+R[ÉE]VISION)?\b/i.test(String(block?.text || '').trim()));
+        const qcmBlockIndex = allGeneralBlocks.findIndex((block) => /^[❓🟢🔵🟣⚡📚📌✅=\-\s]*(?:(?:PARTIE\s+\d+\s*[:\-–—]\s*)?(?:NIVEAU\s+FACILE\b|QCM(?:\s+DE\s+R[ÉE]VISION)?\b))/i.test(String(block?.text || '').trim()));
         const generalQuizBlocks = qcmBlockIndex >= 0 ? allGeneralBlocks.slice(qcmBlockIndex) : [];
         const previousMaster = (formData.steps || []).find((candidate) => candidate?.type === 'sheet' && candidate?.isGeneralSheetMaster === true);
         const previousMasterItems = Array.isArray(previousMaster?.sheetMediaItems)

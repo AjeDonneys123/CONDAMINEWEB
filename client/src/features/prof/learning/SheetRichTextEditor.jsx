@@ -128,7 +128,7 @@ const reformatImportedSheetStructure = (html = '', fallbackText = '') => {
 
   let hasVisibleContent = false;
   let qcmReached = false;
-  const markerPattern = /(QCM\s+DE\s+R[ÉE]VISION\b|LE[CÇ]ON\s+\d+\s*[:\-–—]|(?:VIII|VII|VI|IV|III|II|IX|X|V|I)\.\s+(?=[A-ZÀ-ÖØ-Þ])|\d{1,2}\s*-\s+|[a-d]\)\s+)/g;
+  const markerPattern = /((?:[❓🟢🔵🟣⚡📚📌✅=\-\s]*)(?:NIVEAU\s+(?:FACILE|MOYEN)\b[^\n]*|QCM\s+DE\s+R[ÉE]VISION\b)|LE[CÇ]ON\s+\d+\s*[:\-–—]|(?:VIII|VII|VI|IV|III|II|IX|X|V|I)\.\s+(?=[A-ZÀ-ÖØ-Þ])|\d{1,2}\s*-\s+|[a-d]\)\s+)/gi;
 
   nodes.forEach((textNode) => {
     const source = String(textNode.nodeValue || '').replace(/\u00a0/g, ' ');
@@ -147,7 +147,7 @@ const reformatImportedSheetStructure = (html = '', fallbackText = '') => {
         if (before.trim()) hasVisibleContent = true;
       }
       let marker = String(match[0] || '');
-      const isQcmTitle = /^QCM\s+DE\s+R[ÉE]VISION/i.test(marker);
+      const isQcmTitle = /(?:QCM\s+DE\s+R[ÉE]VISION|NIVEAU\s+(?:FACILE|MOYEN))/i.test(marker);
       const isLetterMarker = /^[a-d]\)/i.test(marker.trim());
       if (hasVisibleContent) fragment.append(document.createElement('br'));
       if (isLetterMarker && !qcmReached) marker = marker.replace(/^\s*[a-d]\)\s*/i, '• ');
@@ -217,6 +217,7 @@ const applySheetHeadingColors = (root, numberedIdeasPlain = false) => {
     return changed;
   };
   let plainPointNumber = 0;
+  let inQuestionsZone = false;
   const replaceLeadingMarker = (line, markerPattern, replacement, prepend = false) => {
     const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
     let node;
@@ -233,6 +234,11 @@ const applySheetHeadingColors = (root, numberedIdeasPlain = false) => {
   };
   const styleLine = (line) => {
     let text = String(line.textContent || '').replace(/\u00a0/g, ' ').trim();
+    if (/^[❓🟢🔵🟣⚡📚📌✅=\-\s]*(?:(?:PARTIE\s+\d+\s*[:\-–—]\s*)?NIVEAU\s+(?:FACILE|MOYEN)\b|QCM(?:\s+DE\s+R[ÉE]VISION)?\b)/i.test(text)) {
+      inQuestionsZone = true;
+      return false;
+    }
+    if (inQuestionsZone) return false;
     if (/^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)\.\s+.+/i.test(text)) {
       if (numberedIdeasPlain) plainPointNumber = 0;
       line.style.color = numberedIdeasPlain ? '#16a34a' : '#dc2626';

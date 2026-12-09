@@ -936,9 +936,12 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
         : requestedDifficulty === 'medium' || requestedDifficulty === 'hard'
             ? steps.findIndex((candidate) => candidate?.type === 'question' && candidate?.trainingMode !== true)
             : -1;
+    const savedCurrentStep = Number(module?.completion?.currentStep || 0);
     const initialStep = requestedStepIndex >= 0
         ? requestedStepIndex
-        : Math.max(0, Math.min(Number(module?.completion?.currentStep || 0), Math.max(0, steps.length - 1)));
+        : (requestedDifficulty === 'easy' && savedCurrentStep >= steps.length)
+            ? 0
+            : Math.max(0, Math.min(savedCurrentStep, Math.max(0, steps.length - 1)));
     const [stepIndex, setStepIndex] = useState(initialStep);
     const [validated, setValidated] = useState(() => new Set(
         Array.isArray(module?.completion?.validatedStepIndexes)
@@ -3634,9 +3637,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             const effectiveStart = (level === 'easy' && !linkedQuestionHasEasy) ? 'medium' : level;
             setFillDifficultyOverride((prev) => ({ ...prev, [targetKey]: effectiveStart }));
             setExerciseMaxDifficulty((prev) => ({ ...prev, [targetKey]: effectiveStart }));
-            setEasyQuizSelections((prev) => ({ ...prev, [targetKey]: {} }));
-            setEasyQuizWrongChoices((prev) => ({ ...prev, [targetKey]: {} }));
-            setEasyQuizCursor((prev) => ({ ...prev, [targetKey]: 0 }));
+            setEasyQuizSelections((prev) => ({ ...prev, [targetKey]: {}, [`${targetKey}::medium`]: {} }));
+            setEasyQuizWrongChoices((prev) => ({ ...prev, [targetKey]: {}, [`${targetKey}::medium`]: {} }));
+            setEasyQuizCursor((prev) => ({ ...prev, [targetKey]: 0, [`${targetKey}::medium`]: 0 }));
             setFillCardCompleted((prev) => ({ ...prev, [targetKey]: {} }));
             setFillCardFeedback((prev) => ({ ...prev, [targetKey]: {} }));
             setFillCardCursor((prev) => ({ ...prev, [targetKey]: 0 }));
