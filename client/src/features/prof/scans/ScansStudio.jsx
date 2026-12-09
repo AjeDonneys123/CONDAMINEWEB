@@ -165,6 +165,27 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const hasSessionSubject = (session = null) => (
         Array.isArray(session?.subjectUrls) && session.subjectUrls.filter((u) => String(u || '').trim()).length > 0
     );
+    const getGroupedCopies = (session = null) => {
+        if (Array.isArray(session?.groupedCopies) && session.groupedCopies.length > 0) {
+            return session.groupedCopies;
+        }
+        return (Array.isArray(session?.copyUrls) ? session.copyUrls : []).map((url, idx) => ({
+            copyIndex: idx + 1,
+            url,
+            pageUrls: [url],
+            pageCount: 1,
+            studentName: `Copie ${idx + 1}`,
+            hasKnownStudent: false
+        }));
+    };
+    const resolvePageUrlsForCorrection = (session, corr = {}) => {
+        if (Array.isArray(corr?.pageUrls) && corr.pageUrls.length > 0) return corr.pageUrls;
+        const primary = String(corr?.originalUrl || '').trim();
+        const groups = getGroupedCopies(session);
+        const match = groups.find((g) => g.url === primary || (Array.isArray(g.pageUrls) && g.pageUrls.includes(primary)));
+        if (match && Array.isArray(match.pageUrls) && match.pageUrls.length > 0) return match.pageUrls;
+        return primary ? [primary] : [];
+    };
 
     const loadSessions = async () => {
         const params = new URLSearchParams();
@@ -637,8 +658,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             alert("Correction refusée : ajoute d'abord le sujet du devoir (onglet Sujets) avant de lancer Albert.");
             return;
         }
-        const copyUrls = Array.isArray(targetSession?.copyUrls) ? targetSession.copyUrls : [];
-        if (copyUrls.length === 0) {
+        const copyGroups = getGroupedCopies(targetSession);
+        if (copyGroups.length === 0) {
             alert("Aucune copie à corriger dans cette session.");
             return;
         }
@@ -653,11 +674,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             (Array.isArray(shareBySession[sessionId]?.copiesMeta) ? shareBySession[sessionId].copiesMeta : [])
                 .map((c) => [String(c.url || ''), c.hasKnownStudent ? String(c.studentName || '').trim() : ''])
         );
-        const labelForCopy = (url, idx) => {
-            const known = shareMetaByUrl.get(String(url)) || existingByUrl.get(String(url)) || '';
-            return known && known.toLowerCase() !== 'inconnu' && known.toLowerCase() !== 'erreur'
+        const labelForGroup = (group, idx) => {
+            const url = String(group?.url || '');
+            const known = (group?.hasKnownStudent ? String(group.studentName || '').trim() : '')
+                || shareMetaByUrl.get(url)
+                || existingByUrl.get(url)
+                || '';
+            const base = known && known.toLowerCase() !== 'inconnu' && known.toLowerCase() !== 'erreur'
                 ? known
                 : `Copie ${idx + 1}`;
+            const pCount = Math.max(1, Number(group?.pageCount || group?.pageUrls?.length || 1));
+            return pCount > 1 ? `${base} (${pCount} pages)` : base;
         };
 
         correctionCancelRef.current = false;
@@ -670,12 +697,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             cancelling: false,
             sessionId: String(sessionId),
             provider,
-            total: copyUrls.length,
+            total: copyGroups.length,
             completed: 0,
             succeeded: 0,
             failed: 0,
             currentIndex: existingAnswerKey ? 1 : 0,
-            currentLabel: existingAnswerKey ? labelForCopy(copyUrls[0], 0) : `Génération du corrigé adapté (${level})`,
+            currentLabel: existingAnswerKey ? labelForGroup(copyGroups[0], 0) : `Génération du corrigé adapté (${level})`,
             startedAt,
             copyStartedAt: startedAt,
             finishedAt: null,
@@ -742,11 +769,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         let succeededCount = 0;
         let failedCount = 0;
 
-        for (let i = 0; i < copyUrls.length; i += 1) {
+        for (let i = 0; i < copyGroups.length; i += 1) {
             if (correctionCancelRef.current) break;
-            const copyUrl = copyUrls[i];
+            const group = copyGroups[i];
+            const copyUrl = group.url;
             const copyStart = Date.now();
-            const currentLabel = labelForCopy(copyUrl, i);
+            const currentLabel = labelForGroup(group, i);
             setProgressNow(copyStart);
             setCorrectionProgress((prev) => (prev ? {
                 ...prev,
@@ -892,10 +920,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const buildManualPrompt = (session, shareInfo = null) => {
         const share = shareInfo || shareBySession[session._id] || null;
         const shareUrl = String(share?.url || '').trim();
-        const copiesMeta = Array.isArray(share?.copiesMeta) ? share.copiesMeta : [];
+        const copiesMeta = Array.isArray(share?.copiesMeta) && share.copiesMeta.length > 0
+            ? share.copiesMeta
+            : getGroupedCopies(session);
         const copyLines = copiesMeta.length > 0
-            ? copiesMeta.map((c) => `- Copie ${c.copyIndex}${c.hasKnownStudent ? ` (${c.studentName})` : ''}`).join('\n')
-            : ((session.copyUrls || []).map((_url, idx) => `- Copie ${idx + 1}`).join('\n') || '- Aucune copie');
+            ? copiesMeta.map((c) => {
+                const pagesNote = Number(c.pageCount || c.pageUrls?.length || 1) > 1
+                    ? ` — ${Number(c.pageCount || c.pageUrls?.length)} pages à corriger ensemble comme UN SEUL devoir`
+                    : '';
+                return `- Copie ${c.copyIndex}${c.hasKnownStudent ? ` (${c.studentName}${pagesNote})` : (pagesNote ? ` (${pagesNote.replace(/^ — /, '')})` : '')}`;
+            }).join('\n')
+            : '- Aucune copie';
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
         const levelLabel = String(share?.answerKeyLevel || answerKeyLevelBySession[session._id] || session.answerKeyLevel || inferLevelFromClass(session.className || globalClass || '')).trim();
         const answerKey = String(share?.answerKey || answerKeyDraftBySession[session._id] || session.answerKey || '').trim();
@@ -921,6 +956,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '- Si une image ne charge pas ou est illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
             `- Base IMPÉRATIVEMENT ta correction, tes remarques par question et ta notation (A+/A/B/C et score20) sur le CORRIGÉ DE RÉFÉRENCE ci-dessus adapté au niveau ${levelLabel}.`,
             '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
+            '- IMPORTANT COPIES MULTI-PAGES : si une copie comporte plusieurs pages (ex: 2 pages), lis TOUTES ses pages dans l ordre et produis UNE SEULE entrée JSON pour cette copie complète (jamais 2 entrées séparées et ne dis jamais qu elle est incomplète si la suite est sur la page suivante).',
             '- Relève le nom de l élève si visible (ou utilise celui indiqué). Sinon mets "Inconnu".',
             '- Interdiction absolue de résumer à la place de transcrire.',
             '- Pour chaque copie, lis vraiment l écriture manuscrite et fournis une transcription textuelle complète.',
@@ -936,7 +972,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             String(iaDraftBySession[session._id] || session.aiInstructions || '').trim() || 'Aucune consigne particulière.',
             '',
             ...(subjectCount > 0 ? [`Sujets joints sur la page : ${subjectCount}`, ''] : []),
-            `Copies à corriger (${(session.copyUrls || []).length}) :`,
+            `Copies à corriger (${copiesMeta.length}) :`,
             copyLines,
             '',
             'Réponds uniquement avec ce JSON :',
@@ -1794,6 +1830,11 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 {chatgptVar && Array.isArray(chatgptVar.qualityFlags) && chatgptVar.qualityFlags.includes('IMAGE_UNVERIFIED') && (
                                                     <span className="res-verify-chip is-warn" title="ChatGPT n'a pas confirmé le code visuel : vérifie la transcription avant de valider">⚠️ Non vérifiée</span>
                                                 )}
+                                                {resolvePageUrlsForCorrection(session, corr).length > 1 && (
+                                                    <span className="res-pages-chip" title="Copie multi-pages corrigée en un seul devoir">
+                                                        📄 {resolvePageUrlsForCorrection(session, corr).length} pages
+                                                    </span>
+                                                )}
                                             </div>
                                             {effectiveMode === 'compare' && albertVar && chatgptVar ? (
                                                 <div className="res-compare-snippets">
@@ -1831,7 +1872,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         ? '⛔ Sujet requis pour corriger avec Albert'
                                         : (correctionProgress?.active && String(correctionProgress.sessionId) === String(session._id)
                                             ? `⏳ Correction Albert en cours (${correctionProgress.completed}/${correctionProgress.total})…`
-                                            : `🤖 Corriger les ${session.copyUrls?.length || 0} copie(s) avec Albert`)}
+                                            : `🤖 Corriger les ${getGroupedCopies(session).length} copie(s) avec Albert`)}
                                 </button>
                                 <textarea
                                     className="ia-instructions-input"
@@ -1855,7 +1896,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         <div className="manual-b-kicker">🔗 Page toutes les copies · ChatGPT</div>
                                         <h3 className="manual-b-title">Toutes les copies sur une page unique</h3>
                                         <p className="manual-b-text">
-                                            Le corrigé adapté au niveau ({sessionLevel}), les sujets ({sessionSubjectCount}) et toutes les copies ({session.copyUrls?.length || 0}) sont réunis sur une page web partageable.
+                                            Le corrigé adapté au niveau ({sessionLevel}), les sujets ({sessionSubjectCount}) et toutes les copies ({getGroupedCopies(session).length} copie(s){(session.copyUrls?.length || 0) > getGroupedCopies(session).length ? ` · ${session.copyUrls.length} pages` : ''}) sont réunis sur une page web partageable.
                                             Colle le prompt + corrigé + lien dans ChatGPT, puis recolle le JSON ici pour comparer ses corrections avec celles d’Albert.
                                         </p>
                                     </div>
@@ -2017,7 +2058,21 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         <div className={`v132-modal-window ${effectiveModalMode === 'compare' ? 'is-compare-wide' : ''}`}>
                             <button className="v132-close-btn" onClick={() => setActiveResult(null)}>✕</button>
                             <div className="v132-image-container custom-scrollbar">
-                                <img src={activeResult.originalUrl} className="v132-copy-img" />
+                                {(() => {
+                                    const pages = resolvePageUrlsForCorrection(session, activeResult);
+                                    return (
+                                        <div className="v132-pages-stack">
+                                            {pages.map((url, pIdx) => (
+                                                <div key={`${url}-${pIdx}`} className="v132-page-item">
+                                                    {pages.length > 1 && (
+                                                        <div className="v132-page-badge">Page {pIdx + 1} / {pages.length}</div>
+                                                    )}
+                                                    <img src={url} className="v132-copy-img" alt={`Page ${pIdx + 1}`} />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
                             </div>
                             <div className="v132-text-panel custom-scrollbar">
                                 <div className="v132-info-row">
@@ -2161,7 +2216,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             <span className="s-divider">•</span>
                                             <span className={`s-class-tag ${s.classId ? 'assigned' : 'unassigned'}`}>{s.className || 'Classe non définie'}</span>
                                             <span className="s-divider">•</span>
-                                            <span className="s-count">{s.copyUrls?.length || 0} COPIES</span>
+                                            <span className="s-count">
+                                                {getGroupedCopies(s).length} COPIES{(s.copyUrls?.length || 0) > getGroupedCopies(s).length ? ` (${s.copyUrls.length} PAGES)` : ''}
+                                            </span>
                                             {!s.isManualOnly && (
                                                 <>
                                                     <span className="s-divider">•</span>

@@ -333,26 +333,33 @@ RÈGLES STRICTES :
             }
         };
 
-        const copyB64 = await getImageData(copyUrl);
+        const pageUrlsList = (Array.isArray(options?.pageUrls) && options.pageUrls.length > 0)
+            ? options.pageUrls.map((u) => String(u || '').trim()).filter(Boolean)
+            : (Array.isArray(copyUrl) ? copyUrl : [copyUrl]).map((u) => String(u || '').trim()).filter(Boolean);
+        const rawCopyB64List = (await Promise.all(pageUrlsList.slice(0, 6).map(getImageData))).filter(Boolean);
+        const copyB64 = rawCopyB64List[0] || null;
         if (!copyB64) return { studentName: studentNameHint || "Erreur", grade: "?", appreciation: "Image non chargée", source: provider };
 
         if (provider === 'albert') {
             try {
-                const uprightCopyB64 = await prepareVisionJpegB64(copyB64, {
-                    rotateClassroomLandscape: isClassroomScan,
-                    maxSide: 1600
-                });
+                const uprightCopyB64List = await Promise.all(
+                    rawCopyB64List.map((b64) => prepareVisionJpegB64(b64, {
+                        rotateClassroomLandscape: isClassroomScan,
+                        maxSide: 1600
+                    }))
+                );
                 const rawSubjectB64List = await Promise.all((subjectUrls || []).slice(0, 2).map(getImageData));
                 const subjectVisionB64List = await Promise.all(
                     rawSubjectB64List.filter(Boolean).map((b64) => prepareVisionJpegB64(b64, { maxSide: 1400 }))
                 );
+                const pageCount = uprightCopyB64List.length;
                 const albertSystem = `Tu es un PROFESSEUR CORRECTEUR francophone rigoureux (Albert).
-MISSION : lire attentivement la copie manuscrite d'un élève (et le sujet joint), transcrire fidèlement ce qu'il a écrit, relever ses fautes d'orthographe/syntaxe, puis évaluer et noter sa copie STRICTEMENT par rapport au CORRIGÉ DE RÉFÉRENCE${levelLabel ? ` (adapté au niveau ${levelLabel})` : ''} et aux consignes du professeur.
+MISSION : lire attentivement la copie manuscrite d'un élève (${pageCount > 1 ? `composée de ${pageCount} PAGES successives appartenant AU MÊME DEVOIR` : '1 page'}) ainsi que le sujet joint, transcrire fidèlement TOUT ce qu'il a écrit${pageCount > 1 ? ' sur l\'ensemble des pages (Page 1 à Page ' + pageCount + ')' : ''}, relever ses fautes d'orthographe/syntaxe, puis évaluer et noter sa copie COMPLÈTE STRICTEMENT par rapport au CORRIGÉ DE RÉFÉRENCE${levelLabel ? ` (adapté au niveau ${levelLabel})` : ''} et aux consignes du professeur.
 
 RÈGLES STRICTES :
-1) Priorité absolue à ce qui est réellement écrit sur l'image de la copie. N'invente jamais de texte absent.
+1) Priorité absolue à ce qui est réellement écrit sur les images de la copie. N'invente jamais de texte absent.${pageCount > 1 ? `\n1bis) COPIE MULTI-PAGES : les ${pageCount} dernières images sont les pages 1 à ${pageCount} du MÊME devoir d'un seul élève. Combine-les en une seule transcription complète (indique "--- Page 1 ---", "--- Page 2 ---", etc.) et évalue le devoir DANS SON ENSEMBLE sans jamais dire qu'il est incomplet si une partie est sur une autre page.` : ''}
 2) Évalue chaque réponse de l'élève EN LA COMPARANT EXPLICITEMENT AU CORRIGÉ DE RÉFÉRENCE${levelLabel ? ` pour le niveau ${levelLabel}` : ''} : relève ce qui est juste, ce qui manque par rapport au corrigé, et les erreurs.
-3) "literalTranscription" = transcription fidèle ligne par ligne, sans corriger l'orthographe. Si un mot est incertain : [mot?]. Si illisible : [illisible]. Interdiction de résumer.
+3) "literalTranscription" = transcription fidèle ligne par ligne de TOUTE la copie, sans corriger l'orthographe. Si un mot est incertain : [mot?]. Si illisible : [illisible]. Interdiction de résumer.
 4) "orthographyCorrected" = même texte complet avec seulement l'orthographe et la grammaire corrigées (ne pas réécrire les idées).
 5) "spellingMistakes" = liste des principales fautes relevées : [{"wrong":"...","correct":"...","context":"..."}].
 6) "questionFeedback" = remarques précises et actionnables par question / partie, directement appuyées sur le corrigé de référence.
@@ -380,14 +387,16 @@ Réponds UNIQUEMENT avec un objet JSON strict valide (sans texte avant ni après
                     studentNameHint ? `Indice élève (scanner de classe) : ${studentNameHint}` : '',
                     rosterText ? `Liste des élèves de la classe : [${rosterText}]` : '',
                     subjectVisionB64List.length > 0
-                        ? `Les ${subjectVisionB64List.length} première(s) image(s) correspondent au sujet / barème. La DERNIÈRE image est la copie de l'élève à corriger.`
-                        : `L'image jointe est la copie de l'élève à corriger.`
+                        ? `Les ${subjectVisionB64List.length} première(s) image(s) correspondent au sujet / barème. ${pageCount > 1 ? `Les ${pageCount} DERNIÈRES images sont les ${pageCount} pages successives de la MÊME copie d'élève à corriger ensemble.` : "La DERNIÈRE image est la copie de l'élève à corriger."}`
+                        : (pageCount > 1
+                            ? `Les ${pageCount} images jointes sont les ${pageCount} pages successives de la MÊME copie d'élève à corriger ensemble.`
+                            : `L'image jointe est la copie de l'élève à corriger.`)
                 ].filter(Boolean).join('\n\n');
 
                 const albertParts = [
                     { text: promptLines },
                     ...subjectVisionB64List.map((b64) => ({ inlineData: { mimeType: 'image/jpeg', data: b64 } })),
-                    { inlineData: { mimeType: 'image/jpeg', data: uprightCopyB64 } }
+                    ...uprightCopyB64List.map((b64) => ({ inlineData: { mimeType: 'image/jpeg', data: b64 } }))
                 ];
 
                 let raw = await AIEngine.ask(albertParts, albertSystem, {

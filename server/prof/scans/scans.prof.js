@@ -587,7 +587,20 @@ router.get('/sessions', async (req, res) => {
     } else if (!includeUnassigned) {
         query.$or = [{ classId: null }, { classId: { $exists: false } }, { classId: '' }];
     }
-    res.json(await ScanSession.find(query).sort({ date: -1 }).lean());
+    const sessionsList = await ScanSession.find(query).sort({ date: -1 }).lean();
+    const allCopyUrls = [...new Set(sessionsList.flatMap((s) => (Array.isArray(s.copyUrls) ? s.copyUrls : [])).map((u) => String(u || '').trim()).filter(Boolean))];
+    const scanByUrl = new Map();
+    if (allCopyUrls.length > 0) {
+        const scans = await ClassroomScan.find({ imageUrl: { $in: allCopyUrls } }).lean();
+        scans.forEach((scan) => {
+            const url = String(scan.imageUrl || '').trim();
+            if (url && !scanByUrl.has(url)) scanByUrl.set(url, scan);
+        });
+    }
+    res.json(sessionsList.map((s) => ({
+        ...s,
+        groupedCopies: groupCopiesWithScanMap(s, scanByUrl)
+    })));
 });
 
 router.post('/sessions', async (req, res) => {
@@ -1064,7 +1077,7 @@ function hasUsableTranscription(value = '') {
     return !banned.some(pattern => lowered.includes(pattern));
 }
 
-function buildManualImportPayload(raw = '', session) {
+function buildManualImportPayload(raw = '', session, groupedCopies = null) {
     const parsed = extractJsonPayload(raw);
     const rows = Array.isArray(parsed)
         ? parsed
@@ -1073,16 +1086,31 @@ function buildManualImportPayload(raw = '', session) {
         throw new Error("Aucune correction exploitable trouvée");
     }
 
-    const copyUrls = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
+    const groups = Array.isArray(groupedCopies) && groupedCopies.length > 0
+        ? groupedCopies
+        : (Array.isArray(session?.copyUrls) ? session.copyUrls : []).map((url, idx) => ({
+            copyIndex: idx + 1,
+            url,
+            pageUrls: [url],
+            pageCount: 1,
+            pages: [{ pageNumber: 1, urlIndex: idx, url }]
+        }));
+
     return rows.map((row, idx) => {
         const copyIndex = Number(row?.copyIndex);
-        const safeIndex = Number.isInteger(copyIndex) && copyIndex >= 1 && copyIndex <= copyUrls.length
-            ? copyIndex
-            : idx + 1;
-        const copyUrl = String(row?.originalUrl || copyUrls[safeIndex - 1] || '').trim();
-        if (!copyUrl) {
+        let group = (Number.isInteger(copyIndex) && copyIndex >= 1 && copyIndex <= groups.length)
+            ? groups[copyIndex - 1]
+            : null;
+        if (!group && row?.originalUrl) {
+            const rawUrl = String(row.originalUrl).trim();
+            group = groups.find((g) => g.url === rawUrl || (g.pageUrls || []).includes(rawUrl)) || null;
+        }
+        if (!group) group = groups[idx] || null;
+        if (!group || !group.url) {
             throw new Error(`Copie introuvable pour l'entrée ${idx + 1}`);
         }
+        const safeIndex = group.copyIndex;
+        const copyUrl = String(group.url).trim();
         const imageCode = normalizeVerificationCode(row?.imageCode || row?.code || row?.verificationCode || '');
         const isDeclaredInaccessible = imageCode === 'INACCESSIBLE'
             || String(row?.grade || '').trim() === '?'
@@ -1095,10 +1123,13 @@ function buildManualImportPayload(raw = '', session) {
         return {
             copyIndex: safeIndex,
             copyUrl,
+            pageUrls: Array.isArray(group.pageUrls) && group.pageUrls.length > 0 ? group.pageUrls : [copyUrl],
+            pageCount: Math.max(1, Number(group.pageCount || group.pageUrls?.length || 1)),
+            pages: Array.isArray(group.pages) ? group.pages : [{ pageNumber: 1, urlIndex: safeIndex - 1, url: copyUrl }],
             imageCode,
             isDeclaredInaccessible,
             aiResult: {
-                studentName: String(row?.studentName || row?.eleve || 'Inconnu').trim() || 'Inconnu',
+                studentName: String(row?.studentName || row?.eleve || group.studentName || 'Inconnu').trim() || 'Inconnu',
                 grade: row?.grade,
                 score20: row?.score20,
                 appreciation: String(row?.appreciation || row?.comment || row?.feedback || '').trim(),
@@ -1178,8 +1209,15 @@ function mergeCorrectionBySource(existingEntry, newEntry, source = 'albert') {
         aiResults[prevSource] = extractComparisonSnapshot(existingEntry, prevSource);
     }
     aiResults[source] = extractComparisonSnapshot(newEntry, source);
+    const resolvedPageUrls = (Array.isArray(newEntry?.pageUrls) && newEntry.pageUrls.length > 0)
+        ? newEntry.pageUrls
+        : (Array.isArray(existingEntry?.pageUrls) && existingEntry.pageUrls.length > 0
+            ? existingEntry.pageUrls
+            : [String(newEntry?.originalUrl || existingEntry?.originalUrl || '')].filter(Boolean));
     return {
         ...newEntry,
+        pageUrls: resolvedPageUrls,
+        pageCount: Math.max(1, resolvedPageUrls.length),
         source,
         correctedAt: aiResults[source].correctedAt,
         aiResults
@@ -1251,11 +1289,15 @@ async function ensureSessionAnswerKey(session, { force = false, level = '' } = {
 }
 
 async function buildCorrectionForCopy(session, copyUrl, roster, students, options = {}) {
-    if (!String(copyUrl).includes('/proxy/')) return null;
+    const pageUrls = (Array.isArray(options?.pageUrls) && options.pageUrls.length > 0)
+        ? options.pageUrls.map((u) => String(u || '').trim()).filter((u) => u.includes('/proxy/'))
+        : (String(copyUrl || '').includes('/proxy/') ? [String(copyUrl).trim()] : []);
+    if (pageUrls.length === 0) return null;
+    const primaryUrl = pageUrls[0];
     let linkedScan = null;
-    let studentNameHint = '';
+    let studentNameHint = String(options?.studentNameHint || '').trim();
     try {
-        linkedScan = await ClassroomScan.findOne({ imageUrl: copyUrl }).lean();
+        linkedScan = await ClassroomScan.findOne({ imageUrl: { $in: pageUrls } }).lean();
         if (linkedScan) {
             if (linkedScan.studentId) {
                 const byId = roster.find((s) => String(s.id) === String(linkedScan.studentId));
@@ -1271,7 +1313,7 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
     const answerKey = String(options?.answerKey ?? session?.answerKey ?? '').trim();
     const levelLabel = inferLevelLabel(session?.className || '', options?.levelLabel || session?.answerKeyLevel || '');
     const aiResult = await ScanAI.correctCopy(
-        copyUrl,
+        primaryUrl,
         session.subjectUrls || [],
         session.aiInstructions || '',
         students,
@@ -1281,7 +1323,8 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
             isClassroomScan: Boolean(linkedScan),
             studentNameHint,
             answerKey,
-            levelLabel
+            levelLabel,
+            pageUrls
         }
     );
     let studentName = String(aiResult.studentName || studentNameHint || 'Inconnu').trim();
@@ -1311,7 +1354,9 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
         : (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : null);
 
     return {
-        originalUrl: copyUrl,
+        originalUrl: primaryUrl,
+        pageUrls,
+        pageCount: pageUrls.length,
         source: String(aiResult.source || provider),
         studentName: studentName || "Inconnu",
         studentId,
@@ -1381,6 +1426,69 @@ function buildCorrectionFromAiResult(aiResult, copyUrl, roster) {
 // 🔗 PAGE PUBLIQUE DE TOUTES LES COPIES (CHATGPT)
 // ==========================================
 
+function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
+    const copyUrls = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
+    const groups = [];
+    const groupByKey = new Map();
+
+    copyUrls.forEach((rawUrl, idx) => {
+        const url = String(rawUrl || '').trim();
+        if (!url) return;
+        const linked = scanByUrl.get(url) || null;
+        const sid = linked?.studentId ? String(linked.studentId).trim() : '';
+        const rawStudentName = String(linked?.studentName || '').trim();
+        const normalizedName = norm(rawStudentName);
+        const isGenericName = !normalizedName || normalizedName === 'inconnu' || /^eleve\s*\d+$/i.test(normalizedName);
+        const scanSessionId = linked?.sessionId ? String(linked.sessionId).trim() : '';
+
+        let groupKey = `url:${url}`;
+        if (sid) groupKey = `sid:${sid}`;
+        else if (!isGenericName) groupKey = `sname:${normalizedName}`;
+        else if (scanSessionId) groupKey = `scanSess:${scanSessionId}`;
+
+        let group = groupByKey.get(groupKey);
+        if (!group) {
+            group = {
+                copyIndex: groups.length + 1,
+                url,
+                pageUrls: [],
+                pageCount: 0,
+                pages: [],
+                studentId: sid || null,
+                studentName: rawStudentName || '',
+                hasKnownStudent: !isGenericName,
+                isClassroomScan: Boolean(linked),
+                correctionPrompt: String(linked?.correctionPrompt || '').trim()
+            };
+            groupByKey.set(groupKey, group);
+            groups.push(group);
+        }
+        if (!group.pageUrls.includes(url)) {
+            group.pageUrls.push(url);
+            group.pages.push({
+                pageNumber: group.pageUrls.length,
+                urlIndex: idx,
+                url
+            });
+            group.pageCount = group.pageUrls.length;
+        }
+        if (!group.studentName && rawStudentName) {
+            group.studentName = rawStudentName;
+            group.hasKnownStudent = !isGenericName;
+        }
+        if (!group.studentId && sid) group.studentId = sid;
+        if (!group.correctionPrompt && linked?.correctionPrompt) {
+            group.correctionPrompt = String(linked.correctionPrompt).trim();
+        }
+    });
+
+    return groups.map((g, i) => ({
+        ...g,
+        copyIndex: i + 1,
+        studentName: g.studentName || `Copie ${i + 1}`
+    }));
+}
+
 async function loadCopyMetaForSession(session) {
     const copyUrls = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
     const scanByUrl = new Map();
@@ -1391,18 +1499,7 @@ async function loadCopyMetaForSession(session) {
             if (url && !scanByUrl.has(url)) scanByUrl.set(url, scan);
         });
     }
-    return copyUrls.map((url, idx) => {
-        const linked = scanByUrl.get(String(url || '').trim()) || null;
-        return {
-            copyIndex: idx + 1,
-            url,
-            studentName: String(linked?.studentName || '').trim() || `Copie ${idx + 1}`,
-            hasKnownStudent: Boolean(String(linked?.studentName || '').trim()),
-            pageIndex: Number(linked?.pageIndex || 1),
-            isClassroomScan: Boolean(linked),
-            correctionPrompt: String(linked?.correctionPrompt || '').trim()
-        };
-    });
+    return groupCopiesWithScanMap(session, scanByUrl);
 }
 
 router.post('/answer-key/:sessionId', async (req, res) => {
@@ -1495,7 +1592,8 @@ router.post('/session-share/:sessionId', async (req, res) => {
             token: share.token,
             url: `${origin}/api/scans/session-share/${share.token}`,
             manifestUrl: `${origin}/api/scans/session-share/${share.token}/manifest.json`,
-            copyCount,
+            copyCount: copiesMeta.length,
+            totalPageCount: copyCount,
             subjectCount,
             copiesMeta,
             totalImages: prewarm.totalImages,
@@ -1505,7 +1603,7 @@ router.post('/session-share/:sessionId', async (req, res) => {
             answerKey: ensured.answerKey,
             answerKeyLevel: ensured.answerKeyLevel,
             answerKeyGenerated: ensured.generated,
-            session,
+            session: { ...session, groupedCopies: copiesMeta },
             expiresAt: share.expiresAt
         });
     } catch (e) {
@@ -1539,7 +1637,12 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
             copies: copiesMeta.map((c) => ({
                 copyIndex: c.copyIndex,
                 studentName: c.studentName,
-                url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${c.copyIndex - 1}`
+                pageCount: c.pageCount,
+                url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${c.pages?.[0]?.urlIndex ?? (c.copyIndex - 1)}`,
+                pages: (c.pages || []).map((p) => ({
+                    pageNumber: p.pageNumber,
+                    url: `${origin}/api/scans/session-share/${safeToken}/image/copy/${p.urlIndex}`
+                }))
             }))
         });
     } catch (e) {
@@ -1629,16 +1732,26 @@ router.get('/session-share/:token', async (req, res) => {
             : '';
 
         const copiesHtml = copiesMeta.map((copy) => {
+            const pages = Array.isArray(copy.pages) && copy.pages.length > 0
+                ? copy.pages
+                : [{ pageNumber: 1, urlIndex: copy.copyIndex - 1, url: copy.url }];
+            const multiSuffix = pages.length > 1 ? ` (${pages.length} pages — UN SEUL DEVOIR)` : '';
             const label = copy.hasKnownStudent
-                ? `Copie ${copy.copyIndex} — ${escapeShareHtml(copy.studentName)}`
-                : `Copie ${copy.copyIndex}`;
-            const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/copy/${copy.copyIndex - 1}`;
+                ? `Copie ${copy.copyIndex} — ${escapeShareHtml(copy.studentName)}${multiSuffix}`
+                : `Copie ${copy.copyIndex}${multiSuffix}`;
+            const figuresHtml = pages.map((page) => {
+                const imgUrl = `${origin}/api/scans/session-share/${safeToken}/image/copy/${page.urlIndex}`;
+                const figLabel = pages.length > 1
+                    ? `${copy.hasKnownStudent ? escapeShareHtml(copy.studentName) : `Copie ${copy.copyIndex}`} — Page ${page.pageNumber} / ${pages.length}`
+                    : label;
+                return `<figure>
+                    <figcaption>${figLabel} · <a href="${imgUrl}" style="color:#7dd3fc">Lien direct image (contient le code de vérification)</a></figcaption>
+                    <img src="${imgUrl}" alt="${figLabel}" loading="eager" />
+                </figure>`;
+            }).join('');
             return `<section class="block copy" id="copie-${copy.copyIndex}">
-                <h2>✍️ ${label} <span class="idx">copyIndex: ${copy.copyIndex}</span></h2>
-                <figure>
-                    <figcaption>${label} · <a href="${imgUrl}" style="color:#7dd3fc">Lien direct image (contient le code de vérification)</a></figcaption>
-                    <img src="${imgUrl}" alt="${label}" loading="eager" />
-                </figure>
+                <h2>✍️ ${label} <span class="idx">copyIndex: ${copy.copyIndex}${pages.length > 1 ? ` · ${pages.length} pages` : ''}</span></h2>
+                ${figuresHtml}
             </section>`;
         }).join('');
 
@@ -1736,23 +1849,28 @@ router.post('/correct/:sessionId', async (req, res) => {
             className: s.currentClass || ''
         }));
 
+        const groupedCopies = await loadCopyMetaForSession(session);
         const computedByUrl = new Map();
+        const secondaryUrlsToDrop = new Set();
 
-        for (const copyUrl of (session.copyUrls || [])) {
+        for (const group of groupedCopies) {
             try {
-                const one = await buildCorrectionForCopy(session, copyUrl, roster, students, {
+                const one = await buildCorrectionForCopy(session, group.url, roster, students, {
                     provider,
                     answerKey: ensured.answerKey,
-                    levelLabel: ensured.answerKeyLevel
+                    levelLabel: ensured.answerKeyLevel,
+                    pageUrls: group.pageUrls,
+                    studentNameHint: group.hasKnownStudent ? group.studentName : ''
                 });
                 if (one) {
-                    computedByUrl.set(String(copyUrl), one);
+                    computedByUrl.set(String(group.url), one);
+                    group.pageUrls.slice(1).forEach((secUrl) => secondaryUrlsToDrop.add(String(secUrl)));
                     if (one.studentId) {
                         await MistakeService.recordForStudent({
                             studentId: one.studentId,
                             mistakes: one.spellingMistakes || [],
                             sourceType: 'scan',
-                            sourceRef: `${session._id}:${copyUrl}:${provider}`,
+                            sourceRef: `${session._id}:${group.url}:${provider}`,
                             context: one.studentName || ''
                         });
                     }
@@ -1764,17 +1882,20 @@ router.post('/correct/:sessionId', async (req, res) => {
         const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
             const existingMap = new Map(
                 (Array.isArray(fresh.corrections) ? fresh.corrections : [])
+                    .filter((c) => !secondaryUrlsToDrop.has(String(c.originalUrl || '')))
                     .map((c) => [String(c.originalUrl || ''), c])
             );
             for (const [copyUrl, one] of computedByUrl.entries()) {
                 const merged = mergeCorrectionBySource(existingMap.get(copyUrl), one, provider);
                 existingMap.set(copyUrl, merged);
             }
-            return (fresh.copyUrls || [])
-                .map((url) => existingMap.get(String(url)))
+            const primaryUrls = groupedCopies.map((g) => String(g.url));
+            return primaryUrls
+                .map((url) => existingMap.get(url))
                 .filter(Boolean);
         });
-        res.json(savedSession || session);
+        const out = savedSession ? savedSession.toObject?.() || savedSession : session;
+        res.json({ ...out, groupedCopies });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -1807,17 +1928,26 @@ router.post('/correct-one/:sessionId', async (req, res) => {
             fullNameNorm: norm(`${s.firstName || ''} ${s.lastName || ''}`),
             className: s.currentClass || ''
         }));
-        const one = await buildCorrectionForCopy(session, copyUrl, roster, students, {
+        const groupedCopies = await loadCopyMetaForSession(session);
+        const matchedGroup = groupedCopies.find((g) => g.url === copyUrl || (g.pageUrls || []).includes(copyUrl))
+            || { url: copyUrl, pageUrls: [copyUrl], pageCount: 1, studentName: '', hasKnownStudent: false };
+        const canonicalUrl = String(matchedGroup.url);
+        const secondaryUrls = new Set((matchedGroup.pageUrls || []).slice(1).map((u) => String(u)));
+
+        const one = await buildCorrectionForCopy(session, canonicalUrl, roster, students, {
             provider,
             answerKey: ensured.answerKey,
-            levelLabel: ensured.answerKeyLevel
+            levelLabel: ensured.answerKeyLevel,
+            pageUrls: matchedGroup.pageUrls,
+            studentNameHint: matchedGroup.hasKnownStudent ? matchedGroup.studentName : ''
         });
         if (!one) return res.status(400).json({ error: "URL copie invalide" });
 
         let finalMerged = one;
         const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
-            const existing = Array.isArray(fresh.corrections) ? [...fresh.corrections] : [];
-            const idx = existing.findIndex(c => String(c.originalUrl) === copyUrl);
+            const existing = (Array.isArray(fresh.corrections) ? [...fresh.corrections] : [])
+                .filter((c) => !secondaryUrls.has(String(c.originalUrl || '')));
+            const idx = existing.findIndex(c => String(c.originalUrl) === canonicalUrl);
             const merged = mergeCorrectionBySource(idx >= 0 ? existing[idx] : null, one, provider);
             finalMerged = merged;
             if (idx >= 0) existing[idx] = merged;
@@ -1831,21 +1961,23 @@ router.post('/correct-one/:sessionId', async (req, res) => {
                 studentId: finalMerged.studentId,
                 mistakes: finalMerged.spellingMistakes || [],
                 sourceType: 'scan',
-                sourceRef: `${session._id}:${copyUrl}:${provider}`,
+                sourceRef: `${session._id}:${canonicalUrl}:${provider}`,
                 context: finalMerged.studentName || ''
             });
         }
 
         const flags = Array.isArray(one.qualityFlags) ? one.qualityFlags : [];
         const hadError = flags.includes('ALBERT_ERROR') || String(one.grade || '').trim() === '?';
+        const outSession = savedSession.toObject?.() || savedSession;
         res.json({
             ok: true,
             hadError,
             errorMessage: hadError ? String(one.appreciation || 'Échec correction IA') : '',
             durationMs: Date.now() - startedAt,
+            pageCount: matchedGroup.pageUrls.length,
             correction: finalMerged,
             providerCorrection: one,
-            session: savedSession
+            session: { ...outSession, groupedCopies }
         });
     } catch (e) {
         res.status(500).json({ error: e.message, durationMs: Date.now() - startedAt });
@@ -1940,10 +2072,12 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             className: s.currentClass || ''
         }));
 
+        const groupedCopies = await loadCopyMetaForSession(session);
         const share = await ScanSessionShare.findOne({ sessionId: session._id, expiresAt: { $gt: new Date() } }).lean();
         const shareCodes = (share && share.imageCodes && typeof share.imageCodes === 'object') ? share.imageCodes : {};
-        const imported = buildManualImportPayload(req.body?.rawText || '', session);
+        const imported = buildManualImportPayload(req.body?.rawText || '', session, groupedCopies);
         const importedByUrl = new Map();
+        const secondaryUrlsToDrop = new Set();
         let verifiedCount = 0;
         let unverifiedCount = 0;
         const unverifiedDetails = [];
@@ -1954,22 +2088,28 @@ router.post('/manual-import/:sessionId', async (req, res) => {
                 skippedInaccessible.push(`Copie ${row.copyIndex}`);
                 continue;
             }
-            const expectedCode = normalizeVerificationCode(shareCodes[`copy:${row.copyIndex - 1}`] || '');
-            const providedCode = normalizeVerificationCode(row.imageCode || '');
-            const hasExpected = Boolean(expectedCode);
-            const codeVerified = hasExpected ? (providedCode === expectedCode) : false;
+            const expectedCodesForCopy = (row.pages || [])
+                .map((p) => normalizeVerificationCode(shareCodes[`copy:${p.urlIndex}`] || ''))
+                .filter(Boolean);
+            const providedRaw = String(row.imageCode || '');
+            const providedTokens = providedRaw.split(/[^A-Z0-9]+/i).map((t) => normalizeVerificationCode(t)).filter(Boolean);
+            const providedWhole = normalizeVerificationCode(providedRaw);
+            const hasExpected = expectedCodesForCopy.length > 0;
+            const codeVerified = hasExpected
+                ? expectedCodesForCopy.some((exp) => providedTokens.includes(exp) || providedWhole.includes(exp))
+                : false;
             if (hasExpected) {
                 if (codeVerified) verifiedCount += 1;
                 else {
                     unverifiedCount += 1;
-                    unverifiedDetails.push(`Copie ${row.copyIndex} (code reçu : ${providedCode || 'absent'})`);
+                    unverifiedDetails.push(`Copie ${row.copyIndex} (code reçu : ${providedWhole || 'absent'})`);
                 }
             }
 
             const one = buildCorrectionFromAiResult({ ...row.aiResult, source: 'chatgpt' }, row.copyUrl, roster);
             if (!one.studentId) {
                 try {
-                    const linkedScan = await ClassroomScan.findOne({ imageUrl: row.copyUrl }).lean();
+                    const linkedScan = await ClassroomScan.findOne({ imageUrl: { $in: row.pageUrls || [row.copyUrl] } }).lean();
                     if (linkedScan) {
                         const matchedById = linkedScan.studentId
                             ? roster.find((s) => String(s.id) === String(linkedScan.studentId))
@@ -1990,6 +2130,9 @@ router.post('/manual-import/:sessionId', async (req, res) => {
                 : null;
             const rawMerged = {
                 ...one,
+                originalUrl: row.copyUrl,
+                pageUrls: row.pageUrls || [row.copyUrl],
+                pageCount: row.pageCount || 1,
                 source: 'chatgpt',
                 appreciation: (hasExpected && !codeVerified)
                     ? `⚠️ IMAGE NON VÉRIFIÉE (ChatGPT n'a pas confirmé le code visuel de cette copie) — ${one.appreciation}`
@@ -2002,6 +2145,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
                 ]
             };
             importedByUrl.set(String(row.copyUrl), rawMerged);
+            (row.pageUrls || []).slice(1).forEach((secUrl) => secondaryUrlsToDrop.add(String(secUrl)));
             if (rawMerged.studentId) {
                 await MistakeService.recordForStudent({
                     studentId: rawMerged.studentId,
@@ -2016,16 +2160,21 @@ router.post('/manual-import/:sessionId', async (req, res) => {
         const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
             const existingMap = new Map(
                 (Array.isArray(fresh.corrections) ? fresh.corrections : [])
+                    .filter((c) => !secondaryUrlsToDrop.has(String(c.originalUrl || '')))
                     .map(c => [String(c.originalUrl || ''), c])
             );
             for (const [copyUrl, rawMerged] of importedByUrl.entries()) {
                 const merged = mergeCorrectionBySource(existingMap.get(copyUrl), rawMerged, 'chatgpt');
                 existingMap.set(copyUrl, merged);
             }
-            return (fresh.copyUrls || [])
-                .map(url => existingMap.get(String(url)))
-                .filter(Boolean);
+            const orderedUrls = groupedCopies.map((g) => String(g.url));
+            const ordered = orderedUrls.map((url) => existingMap.get(url)).filter(Boolean);
+            for (const [url, val] of existingMap.entries()) {
+                if (!orderedUrls.includes(url)) ordered.push(val);
+            }
+            return ordered;
         });
+        const outSession = savedSession ? (savedSession.toObject?.() || savedSession) : session;
         res.json({
             ok: true,
             importedCount: importedByUrl.size,
@@ -2033,7 +2182,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             unverifiedCount,
             unverifiedDetails,
             skippedInaccessible,
-            session: savedSession || session
+            session: { ...outSession, groupedCopies }
         });
     } catch (e) {
         res.status(400).json({ error: e.message });
