@@ -89,7 +89,10 @@ const StudentSchema = new mongoose.Schema({
     isDil: { type: Boolean, default: false },
     lastLogin: { type: Date, default: Date.now },
     connectionDaysCount: { type: Number, default: 0 },
-    lastConnectionDay: { type: String, default: '' }
+    lastConnectionDay: { type: String, default: '' },
+    trainingStars: { type: Number, default: 0, min: 0 },
+    rqpTrainingPoints: { type: Number, default: 0, min: 0, max: 3 },
+    pendingCorrectionBonus: { type: mongoose.Schema.Types.Mixed, default: null }
 }, { collection: 'students', versionKey: false, optimisticConcurrency: false });
 
 function normalizeStudentUpdate(update) {

@@ -278,6 +278,8 @@
     .condaapp-mobile-bottom button { display: grid; place-items: center; gap: 2px; border: 0; border-radius: 15px; padding: 7px 3px; background: transparent; color: #94a3b8; font-size: .63rem; }
     .condaapp-mobile-bottom button span { font-size: 1.05rem; }
     .condaapp-mobile-bottom button.active { background: #eff6ff; color: #2563eb; }
+    .condaapp-mobile-bottom .mobile-writing-tab { border: 2px solid #f0abfc; background: linear-gradient(145deg,#fdf4ff,#fae8ff); color: #a21caf; box-shadow: 0 0 18px #e879f955; }
+    .condaapp-mobile-bottom .mobile-writing-tab.active { border-color: #c026d3; background: linear-gradient(145deg,#c026d3,#7e22ce); color: #fff; box-shadow: 0 0 24px #c026d388; }
     .punishment-alert {
         border-radius: 14px;
         font-size: 0.74rem;

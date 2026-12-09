@@ -143,6 +143,8 @@ const StudentSchema = new mongoose.Schema({
     isDil: { type: Boolean, default: false },
     // Total d'étoiles gagnées dans les entraînements élèves.
     trainingStars: { type: Number, default: 0, min: 0 },
+    rqpTrainingPoints: { type: Number, default: 0, min: 0, max: 3 },
+    pendingCorrectionBonus: { type: mongoose.Schema.Types.Mixed, default: null },
     // Compteurs journaliers anti-abus, indexés par date puis par activité.
     // Exemple : { "2026-08-26": { exercise: 20, video: 5 } }
     starDailyRewards: { type: mongoose.Schema.Types.Mixed, default: () => ({}) }
@@ -702,6 +704,13 @@ const Models = {
         },
         completedAt: { type: Date, default: null },
         awardedBonus: { type: Boolean, default: false },
+        aiValidated: { type: Boolean, default: false },
+        aiScore: { type: Number, default: 0 },
+        aiFeedback: { type: String, default: '' },
+        aiAdvice: { type: [String], default: [] },
+        aiTranscription: { type: String, default: '' },
+        bonusPoints: { type: Number, default: 0 },
+        assignmentKey: { type: String, default: '', index: true },
         teacherValidated: { type: Boolean, default: false },
         teacherValidatedAt: { type: Date, default: null }
     }),

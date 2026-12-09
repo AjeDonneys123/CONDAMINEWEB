@@ -199,6 +199,12 @@ export default function GamesGrid({ user, lockedLesson = null, allowedGames = nu
 
   return (
     <div className="flex flex-col gap-4 animate-in pb-6">
+        {!lockedLesson && <section className="mx-1 overflow-hidden rounded-[26px] border-4 border-fuchsia-300 bg-gradient-to-r from-fuchsia-700 via-violet-700 to-indigo-700 p-5 text-white shadow-xl md:mx-4">
+            <div className="flex items-center justify-between gap-4">
+                <div><div className="text-xs font-black uppercase tracking-[.2em] text-fuchsia-100">✍️ Bonus rédaction</div><h2 className="mt-1 text-2xl font-black">RQP / Rédactions : {Math.max(0, Math.min(3, Number(user?.rqpTrainingPoints || 0)))}/3 points</h2><p className="mt-1 font-bold text-violet-100">Chaque excellente production manuscrite validée par l’IA rapporte 1 point.</p></div>
+                <div className="shrink-0 text-5xl">{Number(user?.rqpTrainingPoints || 0) >= 3 ? '🏆' : '📝'}</div>
+            </div>
+        </section>}
         {lockedLesson ? (
             <div className="mx-1 md:mx-4 space-y-3">
                 {typeof onBack === 'function' && (

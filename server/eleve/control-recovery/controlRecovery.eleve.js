@@ -3,8 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
+const AIEngine = require('../../core/ai.engine');
+const OCREngine = require('../../core/ocr.engine');
 const router = express.Router();
-const { Student, ControlRecovery, Homework, ClassroomScan } = require('../models/eleve.models');
+const { Student, ControlRecovery, Homework, ClassroomScan, Submission } = require('../models/eleve.models');
 
 const uploadDir = path.join(process.cwd(), 'public', 'uploads', 'recoveries');
 fs.mkdirSync(uploadDir, { recursive: true });
@@ -17,6 +19,73 @@ function finalizeUpload(file) {
     const finalPath = path.join(uploadDir, finalName);
     fs.renameSync(file.path, finalPath);
     return `/uploads/recoveries/${finalName}`;
+}
+
+async function extractUploadedText(urls = []) {
+    const pages = [];
+    for (const url of urls) {
+        const localPath = path.join(process.cwd(), 'public', String(url || '').replace(/^\//, '').replace(/^uploads\//, 'uploads/'));
+        if (!fs.existsSync(localPath)) continue;
+        const result = await OCREngine.extractText(fs.readFileSync(localPath).toString('base64'));
+        const text = String(result?.filteredText || result?.text || '').trim();
+        if (text) pages.push(text);
+    }
+    return pages.join('\n\n--- PAGE SUIVANTE ---\n\n').slice(0, 24000);
+}
+
+async function askJson(prompt, system, fallback, feature) {
+    try {
+        const raw = await AIEngine.ask(prompt, system, {
+            route: 'eleve-control-recovery',
+            feature,
+            temperature: 0.1,
+            maxOutputTokens: 1800,
+            responseMimeType: 'application/json'
+        });
+        return AIEngine.sanitizeJSON(raw) || fallback;
+    } catch (error) {
+        console.warn(`[Correction IA] ${feature}:`, error?.message || error);
+        return fallback;
+    }
+}
+
+const classLevel = (student) => {
+    const cls = normalizeClass(student?.currentClass);
+    if (/^5/.test(cls)) return '5e';
+    if (/^3/.test(cls)) return '3e';
+    return cls || 'collège';
+};
+
+async function applyHalfPointBonus(student, assignment, assignmentKey) {
+    let updatedGrade = '';
+    if (assignment?.type === 'homework') {
+        const homeworkId = assignmentKey.split(':')[1];
+        const submission = await Submission.findOne({ studentId: student._id, homeworkId }).sort({ createdAt: -1 });
+        if (submission) {
+            const rawGrade = String(submission.grade || submission.revisedGrade || '').trim();
+            const match = rawGrade.match(/(\d+(?:[.,]\d+)?)/);
+            if (match) {
+                const next = Math.min(20, Number(match[1].replace(',', '.')) + 0.5);
+                updatedGrade = `${next.toLocaleString('fr-FR', { maximumFractionDigits: 1 })}/20`;
+                submission.revisedGrade = updatedGrade;
+                submission.grade = updatedGrade;
+                await submission.save();
+            }
+        }
+    }
+    await Student.findByIdAndUpdate(student._id, {
+        $set: {
+            pendingCorrectionBonus: {
+                assignmentKey,
+                assignmentTitle: assignment?.title || 'Devoir corrigé',
+                bonus: 0.5,
+                updatedGrade,
+                validatedAt: new Date(),
+                needsTeacherSync: true
+            }
+        }
+    });
+    return updatedGrade;
 }
 
 function cleanQuestionRow(row = {}) {
@@ -162,6 +231,35 @@ router.post('/submit-correction', uploadBatch.array('files', 6), async (req, res
         const files = Array.isArray(req.files) ? req.files : [];
         if (files.length === 0) return res.status(400).json({ error: 'Aucune photo envoyée' });
         const urls = files.map(finalizeUpload);
+        const alreadyAwarded = await ControlRecovery.findOne({
+            studentId,
+            subject: 'CORRECTION CONDAAPP',
+            assignmentKey,
+            awardedBonus: true
+        }).lean();
+        const transcription = await extractUploadedText(urls);
+        const ai = await askJson([
+            `Niveau de l'élève : ${classLevel(student)}.`,
+            `Devoir corrigé : ${assignment.title}.`,
+            'Voici la transcription OCR des pages de correction manuscrites :',
+            transcription || '(aucun texte lisible)',
+            '',
+            "Vérifie si ces pages montrent un véritable travail de correction : erreurs reprises, réponses améliorées, explications ou connaissances corrigées.",
+            "Ne valide pas une page vide, illisible, une simple copie du sujet ou quelques mots sans effort réel."
+        ].join('\n'), [
+            "Tu es un professeur d'histoire-géographie exigeant et juste.",
+            'Réponds uniquement en JSON strict :',
+            '{"validated":boolean,"score":number,"feedback":"message élève","advice":["conseil 1","conseil 2"]}',
+            'score est sur 20. validated vaut true seulement si le travail de correction est réel et suffisant.'
+        ].join('\n'), {
+            validated: false,
+            score: 0,
+            feedback: transcription ? "La correction doit être vérifiée de nouveau par l'IA." : "Le texte manuscrit n'est pas assez lisible. Reprends une photo nette et bien cadrée.",
+            advice: ['Photographie la page entière avec une bonne lumière.']
+        }, 'validate-student-correction');
+        const validated = ai?.validated === true && Number(ai?.score || 0) >= 10 && transcription.length >= 40;
+        const bonusAwarded = validated && !alreadyAwarded;
+        const updatedGrade = bonusAwarded ? await applyHalfPointBonus(student, assignment, assignmentKey) : '';
         const doc = await ControlRecovery.create({
             studentId,
             title: assignment.title.slice(0, 160),
@@ -170,13 +268,146 @@ router.post('/submit-correction', uploadBatch.array('files', 6), async (req, res
             uploadedPhotoUrl: urls[0] || '',
             uploadedPhotoUrls: urls,
             nextCourseNote: `CONDAAPP_CORRECTION|T${term}|${assignment.key}`,
+            assignmentKey,
             phase: 1,
             status: 'done',
+            aiValidated: validated,
+            aiScore: Math.max(0, Math.min(20, Number(ai?.score || 0))),
+            aiFeedback: String(ai?.feedback || '').slice(0, 1500),
+            aiAdvice: Array.isArray(ai?.advice) ? ai.advice.map((item) => String(item).slice(0, 300)).slice(0, 4) : [],
+            aiTranscription: transcription,
+            awardedBonus: bonusAwarded,
+            bonusPoints: bonusAwarded ? 0.5 : 0,
             completedAt: new Date()
         });
-        res.json({ ok: true, id: String(doc._id) });
+        res.json({
+            ok: true,
+            id: String(doc._id),
+            validated,
+            bonusAwarded,
+            updatedGrade,
+            message: bonusAwarded
+                ? 'Correction validée : tu as +0,5 sur ton devoir.'
+                : validated && alreadyAwarded
+                    ? 'Correction validée. Le bonus de ce devoir avait déjà été attribué.'
+                    : String(ai?.feedback || "Ta correction n'est pas encore assez complète."),
+            advice: doc.aiAdvice
+        });
     } catch (e) {
         res.status(500).json({ error: e.message });
+    }
+});
+
+router.post('/rqp-training/generate', async (req, res) => {
+    try {
+        const studentId = String(req.body?.studentId || '').trim();
+        const chapter = String(req.body?.chapter || '').trim().slice(0, 300);
+        const student = await Student.findById(studentId).lean();
+        if (!student) return res.status(404).json({ error: 'Élève introuvable' });
+        if (chapter.length < 3) return res.status(400).json({ error: 'Indique le chapitre sur lequel tu veux travailler.' });
+        const level = classLevel(student);
+        const isFifth = level === '5e';
+        const ai = await askJson([
+            `Niveau : ${level}.`,
+            `Chapitre demandé : ${chapter}.`,
+            isFifth
+                ? "Crée un sujet simple de rédaction d'histoire-géographie adapté à une classe de 5e."
+                : "Crée un sujet typique de RQP du brevet en histoire-géographie, faisable à la main en 20 à 30 minutes.",
+            'Le sujet doit être clair, précis et ne pas donner la réponse.'
+        ].join('\n'), [
+            "Tu es professeur d'histoire-géographie.",
+            'Réponds uniquement en JSON strict :',
+            '{"title":"titre","subject":"consigne complète","methodTips":["conseil 1","conseil 2","conseil 3"]}'
+        ].join('\n'), {
+            title: isFifth ? `Rédaction · ${chapter}` : `RQP Brevet · ${chapter}`,
+            subject: isFifth
+                ? `Rédige un texte organisé pour expliquer ce que tu as appris dans le chapitre « ${chapter} ». Utilise des exemples précis.`
+                : `Dans un développement construit, explique les idées principales du chapitre « ${chapter} » en utilisant des connaissances précises et un plan organisé.`,
+            methodTips: ['Prépare un plan au brouillon.', 'Utilise des exemples précis.', 'Relis ton texte avant la photo.']
+        }, 'generate-rqp-training');
+        res.json({ ok: true, level, kind: isFifth ? 'redaction' : 'rqp', ...ai });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+router.post('/rqp-training/submit', uploadBatch.array('files', 6), async (req, res) => {
+    try {
+        const studentId = String(req.body?.studentId || '').trim();
+        const subject = String(req.body?.subject || '').trim().slice(0, 4000);
+        const chapter = String(req.body?.chapter || '').trim().slice(0, 300);
+        const student = await Student.findById(studentId);
+        if (!student) return res.status(404).json({ error: 'Élève introuvable' });
+        const files = Array.isArray(req.files) ? req.files : [];
+        if (!subject || files.length === 0) return res.status(400).json({ error: 'Sujet ou photo manquant.' });
+        const urls = files.map(finalizeUpload);
+        const transcription = await extractUploadedText(urls);
+        const level = classLevel(student);
+        const isFifth = level === '5e';
+        const ai = await askJson([
+            `Niveau : ${level}.`,
+            `Type : ${isFifth ? 'rédaction simple' : 'RQP de type brevet'}.`,
+            `Sujet : ${subject}.`,
+            'Transcription OCR du travail photographié :',
+            transcription || '(aucun texte lisible)',
+            '',
+            "Évalue si le travail est bien une production manuscrite substantielle et de qualité pour ce niveau.",
+            "Sois plutôt exigeant. Si la production ne mérite pas une excellente note, donne clairement les conseils prioritaires pour l'améliorer."
+        ].join('\n'), [
+            "Tu es un professeur d'histoire-géographie qui corrige une rédaction ou une RQP adaptée au niveau de l'élève.",
+            'Réponds uniquement en JSON strict :',
+            '{"handwritten":boolean,"qualityValidated":boolean,"score":number,"feedback":"retour détaillé","congratulations":"message si réussi","advice":["conseil 1","conseil 2","conseil 3"]}',
+            'score est sur 20. qualityValidated vaut true seulement pour une production manuscrite complète, organisée, précise et de très bonne qualité.'
+        ].join('\n'), {
+            handwritten: transcription.length >= 80,
+            qualityValidated: false,
+            score: 0,
+            feedback: transcription ? "Le travail est lisible, mais l'évaluation IA doit être relancée." : "La photo ne permet pas de lire suffisamment le travail.",
+            congratulations: '',
+            advice: ['Prends une photo nette de toute la copie.', 'Rédige un texte complet et organisé.']
+        }, 'assess-rqp-training');
+        const validated = ai?.handwritten === true && ai?.qualityvalidated === true && Number(ai?.score || 0) >= 15 && transcription.length >= 100;
+        const currentPoints = Math.max(0, Math.min(3, Number(student.rqpTrainingPoints || 0)));
+        const bonusAwarded = validated && currentPoints < 3;
+        if (bonusAwarded) {
+            student.rqpTrainingPoints = currentPoints + 1;
+            student.trainingStars = Math.max(0, Number(student.trainingStars || 0)) + 1;
+            await student.save();
+        }
+        const doc = await ControlRecovery.create({
+            studentId,
+            title: `${isFifth ? 'Rédaction' : 'RQP'} · ${chapter || 'Entraînement'}`.slice(0, 160),
+            subject: 'RQP TRAINING',
+            submissionMode: 'photo',
+            uploadedPhotoUrl: urls[0] || '',
+            uploadedPhotoUrls: urls,
+            typedRedoText: subject,
+            status: 'done',
+            phase: 1,
+            aiValidated: validated,
+            aiScore: Math.max(0, Math.min(20, Number(ai?.score || 0))),
+            aiFeedback: String(ai?.feedback || '').slice(0, 2000),
+            aiAdvice: Array.isArray(ai?.advice) ? ai.advice.map((item) => String(item).slice(0, 300)).slice(0, 5) : [],
+            aiTranscription: transcription,
+            awardedBonus: bonusAwarded,
+            bonusPoints: bonusAwarded ? 1 : 0,
+            completedAt: new Date()
+        });
+        res.json({
+            ok: true,
+            validated,
+            bonusAwarded,
+            score: doc.aiScore,
+            feedback: doc.aiFeedback,
+            advice: doc.aiAdvice,
+            message: validated
+                ? String(ai?.congratulations || 'Félicitations ! Ta production est de grande qualité.')
+                : doc.aiFeedback,
+            rqpTrainingPoints: bonusAwarded ? currentPoints + 1 : currentPoints,
+            pointsRemaining: Math.max(0, 3 - (bonusAwarded ? currentPoints + 1 : currentPoints))
+        });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
     }
 });
 

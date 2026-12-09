@@ -207,6 +207,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
                 ? <button onClick={() => onTabChange('controles')} className={`tab-item ${activeTab === 'controles' ? 'tab-active' : ''}`}>📝 RÉCUP CONTRÔLE</button>
                 : <button onClick={() => onTabChange('francais')} className={`tab-item ${activeTab === 'francais' ? 'tab-active' : ''}`}>🇫🇷 FRANÇAIS</button>}
             <button onClick={() => onTabChange('training')} className={`tab-item ${activeTab === 'training' ? 'tab-active' : ''}`}>{trainingTabLabel}</button>
+            <button onClick={() => onTabChange('correction')} className={`tab-item ${activeTab === 'correction' ? 'tab-active' : ''}`}>✍️ CORRIGER</button>
             {hasDilMode && <button onClick={() => onTabChange('dil')} className={`tab-item ${activeTab === 'dil' ? 'tab-active' : ''}`}>🌍 DIL</button>}
             <button onClick={() => onTabChange('jeux')} className={`tab-item ${activeTab === 'jeux' ? 'tab-active' : ''}`}>🎮 JEUX</button>
             <button onClick={() => onTabChange('chat')} className={`tab-item ${activeTab === 'chat' ? 'tab-active' : ''}`}>🔎 RECHERCHE</button>
@@ -230,7 +231,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
       <nav className="condaapp-mobile-bottom" aria-label="Navigation CondaApp">
         <button type="button" className={activeTab === 'learning' ? 'active' : ''} onClick={() => onTabChange('learning')}><span>🧠</span><strong>Leçons</strong></button>
         <button type="button" className={activeTab === 'francais' ? 'active' : ''} onClick={() => onTabChange('francais')}><span>🇫🇷</span><strong>Français</strong></button>
-        <button type="button" className={activeTab === 'correction' ? 'active' : ''} onClick={() => onTabChange('correction')}><span>📸</span><strong>Correction</strong></button>
+        <button type="button" className={`mobile-writing-tab ${activeTab === 'correction' ? 'active' : ''}`} onClick={() => onTabChange('correction')}><span>✍️</span><strong>Rédaction</strong></button>
       </nav>
     </div>
   );

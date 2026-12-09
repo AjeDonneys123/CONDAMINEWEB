@@ -3056,3 +3056,24 @@
         height: 44px;
     }
 }
+.student-card-drag.has-correction-bonus {
+    border-color: #facc15 !important;
+    background: linear-gradient(145deg, #fff7b8, #ffffff 52%, #fef08a) !important;
+    box-shadow: 0 0 0 4px #fde04788, 0 0 28px #facc15cc !important;
+    animation: correction-bonus-glow 1.15s ease-in-out infinite alternate;
+}
+.student-correction-bonus {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    padding: 2px 6px;
+    background: #facc15;
+    color: #713f12;
+    font-size: .62rem;
+    font-weight: 950;
+    white-space: nowrap;
+}
+@keyframes correction-bonus-glow {
+    from { filter: brightness(1); transform: translateY(0); }
+    to { filter: brightness(1.1); transform: translateY(-2px); }
+}
