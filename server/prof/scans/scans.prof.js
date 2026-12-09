@@ -1230,6 +1230,7 @@ router.post('/correct/:sessionId', async (req, res) => {
 });
 
 router.post('/correct-one/:sessionId', async (req, res) => {
+    const startedAt = Date.now();
     try {
         const session = await ScanSession.findById(req.params.sessionId);
         if (!session) return res.status(404).json({ error: "Session introuvable" });
@@ -1268,9 +1269,19 @@ router.post('/correct-one/:sessionId', async (req, res) => {
         session.corrections = existing;
         session.markModified('corrections');
         await session.save();
-        res.json({ ok: true, correction: merged, session });
+        const flags = Array.isArray(one.qualityFlags) ? one.qualityFlags : [];
+        const hadError = flags.includes('ALBERT_ERROR') || String(one.grade || '').trim() === '?';
+        res.json({
+            ok: true,
+            hadError,
+            errorMessage: hadError ? String(one.appreciation || 'Échec correction IA') : '',
+            durationMs: Date.now() - startedAt,
+            correction: merged,
+            providerCorrection: one,
+            session
+        });
     } catch (e) {
-        res.status(500).json({ error: e.message });
+        res.status(500).json({ error: e.message, durationMs: Date.now() - startedAt });
     }
 });
 

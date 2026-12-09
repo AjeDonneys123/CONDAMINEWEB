@@ -949,3 +949,187 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* === ALBERT VISION LIVE PROGRESS BAR === */
+.ia-run-btn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+.albert-progress-card {
+    margin: 0 0 16px;
+    padding: 14px 16px;
+    border-radius: 16px;
+    border: 1.5px solid #c7d2fe;
+    background: linear-gradient(135deg, #eef2ff 0%, #f8fafc 100%);
+    box-shadow: 0 8px 22px rgba(79, 70, 229, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.albert-progress-card.is-success {
+    border-color: #86efac;
+    background: linear-gradient(135deg, #f0fdf4 0%, #f8fafc 100%);
+    box-shadow: 0 8px 22px rgba(22, 163, 74, 0.08);
+}
+.albert-progress-card.is-warning {
+    border-color: #fcd34d;
+    background: linear-gradient(135deg, #fffbeb 0%, #fef2f2 100%);
+    box-shadow: 0 8px 22px rgba(217, 119, 6, 0.08);
+}
+.albert-progress-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.albert-progress-title-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+}
+.albert-progress-dot {
+    width: 11px;
+    height: 11px;
+    margin-top: 4px;
+    border-radius: 999px;
+    background: #4f46e5;
+    flex-shrink: 0;
+}
+.albert-progress-card.is-success .albert-progress-dot { background: #16a34a; }
+.albert-progress-card.is-warning .albert-progress-dot { background: #d97706; }
+.albert-progress-dot.is-pulsing {
+    animation: albertPulse 1.2s ease-in-out infinite;
+}
+@keyframes albertPulse {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.5); }
+    50% { transform: scale(1.18); box-shadow: 0 0 0 6px rgba(79, 70, 229, 0); }
+}
+.albert-progress-title {
+    display: block;
+    font-size: 14px;
+    font-weight: 900;
+    color: #0f172a;
+}
+.albert-progress-sub {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: #334155;
+}
+.albert-progress-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.albert-progress-stop-btn,
+.albert-progress-results-btn,
+.albert-progress-close-btn {
+    border: none;
+    border-radius: 10px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 900;
+    cursor: pointer;
+    transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.albert-progress-stop-btn {
+    background: #dc2626;
+    color: #ffffff;
+}
+.albert-progress-stop-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+.albert-progress-results-btn {
+    background: #0f172a;
+    color: #ffffff;
+}
+.albert-progress-close-btn {
+    background: #e2e8f0;
+    color: #334155;
+    padding: 7px 10px;
+}
+.albert-progress-bar-track {
+    width: 100%;
+    height: 12px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.1);
+    overflow: hidden;
+}
+.albert-progress-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #4f46e5 0%, #0ea5e9 100%);
+    transition: width 0.35s ease;
+    position: relative;
+}
+.albert-progress-card.is-success .albert-progress-bar-fill {
+    background: linear-gradient(90deg, #16a34a 0%, #22c55e 100%);
+}
+.albert-progress-card.is-warning .albert-progress-bar-fill {
+    background: linear-gradient(90deg, #d97706 0%, #f59e0b 100%);
+}
+.albert-progress-bar-fill.is-animated::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
+    animation: albertShimmer 1.4s linear infinite;
+}
+@keyframes albertShimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+}
+.albert-progress-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: #334155;
+}
+.albert-meta-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.albert-badge-ok,
+.albert-badge-err,
+.albert-badge-time,
+.albert-badge-eta {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+}
+.albert-badge-ok { background: #dcfce7; color: #166534; }
+.albert-badge-err { background: #fee2e2; color: #b91c1c; }
+.albert-badge-time { background: #e2e8f0; color: #334155; }
+.albert-badge-eta { background: #dbeafe; color: #1d4ed8; }
+.albert-progress-logs {
+    max-height: 150px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+.albert-log-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.8);
+}
+.albert-log-row.ok { color: #14532d; }
+.albert-log-row.err { color: #991b1b; background: #fef2f2; }
+.albert-log-icon { font-weight: 900; flex-shrink: 0; }
+.albert-log-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.albert-log-time { font-size: 11px; font-weight: 800; color: #64748b; flex-shrink: 0; }

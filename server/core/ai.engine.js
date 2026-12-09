@@ -39,12 +39,13 @@ const pickAlbertModel = (models = []) => {
     return preferredPatterns.map((pattern) => ids.find((id) => pattern.test(id))).find(Boolean) || ids[0] || '';
 };
 
-const resolveAlbertModel = async (apiKey, baseUrl) => {
+const resolveAlbertModel = async (apiKey, baseUrl, signal = undefined) => {
     const explicit = String(process.env.ALBERT_MODEL || '').trim();
     if (explicit) return explicit;
     if (cachedAlbertModel) return cachedAlbertModel;
     const response = await fetch(`${baseUrl}/v1/models`, {
-        headers: { Authorization: `Bearer ${apiKey}` }
+        headers: { Authorization: `Bearer ${apiKey}` },
+        ...(signal ? { signal } : {})
     });
     if (!response.ok) {
         const errText = await response.text().catch(() => '');
@@ -102,7 +103,10 @@ const AIEngine = {
 
     askAlbert: async (prompt, systemInstruction = "", options = {}) => {
         const apiKey = resolveAlbertApiKey();
-        if (!apiKey) return "ERROR_KEY";
+        if (!apiKey) {
+            if (options?.throwOnError) throw new Error('ALBERT_API_KEY manquante sur le serveur.');
+            return "ERROR_KEY";
+        }
         const baseUrl = resolveAlbertBaseUrl();
         const userText = promptToText(prompt);
         const inlineImages = Array.isArray(prompt)
@@ -120,10 +124,11 @@ const AIEngine = {
         if (!userText && allImages.length === 0) return "";
         const defaultTimeout = allImages.length > 0 ? 90000 : 60000;
         const timeoutMs = Number(options?.timeoutMs || process.env.ALBERT_API_TIMEOUT_MS || defaultTimeout);
+        const effectiveTimeoutMs = Number.isFinite(timeoutMs) ? timeoutMs : defaultTimeout;
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), Number.isFinite(timeoutMs) ? timeoutMs : defaultTimeout);
+        const timeout = setTimeout(() => controller.abort(), effectiveTimeoutMs);
         try {
-            const model = String(options?.model || '').trim() || await resolveAlbertModel(apiKey, baseUrl);
+            const model = String(options?.model || '').trim() || await resolveAlbertModel(apiKey, baseUrl, controller.signal);
             options.onStatus?.({
                 phase: 'request',
                 model,
@@ -172,7 +177,12 @@ const AIEngine = {
             const data = await response.json();
             return String(data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || '').trim() || "[]";
         } catch (e) {
-            console.error('AI Albert Error:', e.message);
+            const isTimeout = e?.name === 'AbortError' || /abort/i.test(String(e?.message || ''));
+            const readable = isTimeout
+                ? `Délai dépassé : Albert n'a pas répondu en ${Math.round(effectiveTimeoutMs / 1000)}s.`
+                : String(e?.message || 'Erreur réseau Albert');
+            console.error('AI Albert Error:', readable);
+            if (options?.throwOnError) throw new Error(readable);
             return "[]";
         } finally {
             clearTimeout(timeout);

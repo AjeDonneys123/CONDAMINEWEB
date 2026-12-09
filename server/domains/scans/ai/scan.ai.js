@@ -1,7 +1,8 @@
 // @signatures: getImageData, streamToBuffer
 const AIEngine = require('../../../core/ai.engine');
 const OCREngine = require('../../../core/ocr.engine'); 
-const StructureDrive = require('../../structure/experts/structure.drive'); 
+const StructureDrive = require('../../structure/experts/structure.drive');
+const ProfDrive = require('../../../prof/core/drive.prof');
 const { preprocessForScan, splitIntoZones } = require('./image.preprocess');
 let sharpLib = null;
 try {
@@ -30,12 +31,29 @@ const prepareVisionJpegB64 = async (base64Image = '', { rotateClassroomLandscape
     }
 };
 
-const streamToBuffer = async (stream) => {
+const streamToBuffer = async (stream, timeoutMs = 25000) => {
     const chunks = [];
     return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            try { stream.destroy?.(); } catch (_) {}
+            reject(new Error(`Timeout lecture image Drive (${Math.round(timeoutMs / 1000)}s)`));
+        }, timeoutMs);
         stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-        stream.on('error', (err) => reject(err));
-        stream.on('end', () => resolve(Buffer.concat(chunks)));
+        stream.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+        });
+        stream.on('end', () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(Buffer.concat(chunks));
+        });
     });
 };
 
@@ -203,10 +221,16 @@ const ScanAI = {
             try {
                 const fileId = extractFileId(url);
                 if (!fileId) return null;
-                const stream = await StructureDrive.getFileStream(fileId);
-                const buffer = await streamToBuffer(stream);
+                let stream = null;
+                try {
+                    stream = await ProfDrive.getFileStream(fileId);
+                } catch (_) {
+                    stream = await StructureDrive.getFileStream(fileId);
+                }
+                const buffer = await streamToBuffer(stream, 25000);
                 return buffer.toString('base64');
             } catch (e) {
+                console.error('❌ [SCAN-AI] Image load error:', e.message);
                 return null;
             }
         };
@@ -273,7 +297,8 @@ Réponds UNIQUEMENT avec un objet JSON strict valide (sans texte avant ni après
                     responseMimeType: 'application/json',
                     temperature: 0.15,
                     maxOutputTokens: 2400,
-                    timeoutMs: 95000
+                    timeoutMs: 65000,
+                    throwOnError: true
                 });
                 let parsed = parseOrFirstObject(raw);
                 if (!parsed || (!parsed.literaltranscription && !parsed.orthographycorrected && !parsed.appreciation)) {
@@ -284,7 +309,8 @@ Réponds UNIQUEMENT avec un objet JSON strict valide (sans texte avant ni après
                         feature: 'scan_albert_vision_retry',
                         temperature: 0.1,
                         maxOutputTokens: 2400,
-                        timeoutMs: 95000
+                        timeoutMs: 65000,
+                        throwOnError: true
                     });
                     parsed = parseOrFirstObject(raw);
                 }

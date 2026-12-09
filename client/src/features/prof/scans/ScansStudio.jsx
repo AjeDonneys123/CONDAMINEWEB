@@ -30,6 +30,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [shareFeedback, setShareFeedback] = useState('');
     const [resultsViewMode, setResultsViewMode] = useState('auto'); // 'auto' | 'compare' | 'albert' | 'chatgpt'
     const [modalCompareMode, setModalCompareMode] = useState('compare'); // 'compare' | 'albert' | 'chatgpt'
+    const [correctionProgress, setCorrectionProgress] = useState(null);
+    const [progressNow, setProgressNow] = useState(() => Date.now());
     const [gradingSession, setGradingSession] = useState(null);
     const [gradingStudents, setGradingStudents] = useState([]);
     const [selectedGradingStudentId, setSelectedGradingStudentId] = useState('');
@@ -55,6 +57,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const localQueueRef = useRef([]);
     const batchPageIndexRef = useRef(1);
     const handledLaunchIntentRef = useRef('');
+    const correctionCancelRef = useRef(false);
+    const correctionAbortRef = useRef(null);
     const teacherId = user?.id || user?._id || '';
     const normalizedGlobalClassId = String(globalClassId || '').trim();
     const gradeClass = (corr = {}) => {
@@ -164,6 +168,16 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
 
     useEffect(() => { loadSessions(); }, [teacherId, normalizedGlobalClassId, isDesktopMode, activeTerm]);
     useEffect(() => { localQueueRef.current = localQueue; }, [localQueue]);
+    useEffect(() => {
+        if (!correctionProgress?.active) return undefined;
+        setProgressNow(Date.now());
+        const timer = setInterval(() => setProgressNow(Date.now()), 500);
+        return () => clearInterval(timer);
+    }, [correctionProgress?.active]);
+    useEffect(() => () => {
+        correctionCancelRef.current = true;
+        try { correctionAbortRef.current?.abort(); } catch (_) {}
+    }, []);
     useEffect(() => {
         const syncViewport = () => {
             const ua = navigator?.userAgent || '';
@@ -469,23 +483,172 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const clearAssetSelection = () => setSelectedAssetUrls([]);
 
+    const formatDurationSec = (ms = 0) => {
+        const totalSec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+        if (totalSec < 60) return `${totalSec}s`;
+        const min = Math.floor(totalSec / 60);
+        const sec = totalSec % 60;
+        return `${min}m ${String(sec).padStart(2, '0')}s`;
+    };
+
+    const handleStopCorrection = () => {
+        correctionCancelRef.current = true;
+        setCorrectionProgress((prev) => (prev ? { ...prev, cancelling: true } : prev));
+        try { correctionAbortRef.current?.abort(); } catch (_) {}
+    };
+
     const handleLaunchCorrection = async (sessionId, provider = 'albert') => {
-        setLoading(true);
-        setStatus(provider === 'albert' ? "Albert Vision analyse et corrige les copies..." : "L'IA analyse les copies...");
-        try {
-            const res = await fetch(`/api/scans/correct/${sessionId}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data?.error || 'Erreur correction IA');
-            await loadSessions();
-            setView('results');
-        } catch (e) {
-            alert(e?.message || "Erreur IA");
+        if (correctionProgress?.active) return;
+        const targetSession = sessions.find((s) => String(s._id) === String(sessionId))
+            || (activeSession && String(activeSession._id) === String(sessionId) ? activeSession : null);
+        const copyUrls = Array.isArray(targetSession?.copyUrls) ? targetSession.copyUrls : [];
+        if (copyUrls.length === 0) {
+            alert("Aucune copie à corriger dans cette session.");
+            return;
         }
-        setLoading(false);
+
+        const existingByUrl = new Map(
+            (Array.isArray(targetSession?.corrections) ? targetSession.corrections : [])
+                .map((c) => [String(c.originalUrl || ''), String(c.studentName || '').trim()])
+        );
+        const shareMetaByUrl = new Map(
+            (Array.isArray(shareBySession[sessionId]?.copiesMeta) ? shareBySession[sessionId].copiesMeta : [])
+                .map((c) => [String(c.url || ''), c.hasKnownStudent ? String(c.studentName || '').trim() : ''])
+        );
+        const labelForCopy = (url, idx) => {
+            const known = shareMetaByUrl.get(String(url)) || existingByUrl.get(String(url)) || '';
+            return known && known.toLowerCase() !== 'inconnu' && known.toLowerCase() !== 'erreur'
+                ? known
+                : `Copie ${idx + 1}`;
+        };
+
+        correctionCancelRef.current = false;
+        const startedAt = Date.now();
+        setProgressNow(startedAt);
+        setCorrectionProgress({
+            active: true,
+            done: false,
+            cancelled: false,
+            cancelling: false,
+            sessionId: String(sessionId),
+            provider,
+            total: copyUrls.length,
+            completed: 0,
+            succeeded: 0,
+            failed: 0,
+            currentIndex: 1,
+            currentLabel: labelForCopy(copyUrls[0], 0),
+            startedAt,
+            copyStartedAt: startedAt,
+            finishedAt: null,
+            logs: []
+        });
+
+        let succeededCount = 0;
+        let failedCount = 0;
+
+        for (let i = 0; i < copyUrls.length; i += 1) {
+            if (correctionCancelRef.current) break;
+            const copyUrl = copyUrls[i];
+            const copyStart = Date.now();
+            const currentLabel = labelForCopy(copyUrl, i);
+            setProgressNow(copyStart);
+            setCorrectionProgress((prev) => (prev ? {
+                ...prev,
+                currentIndex: i + 1,
+                currentLabel,
+                copyStartedAt: copyStart
+            } : prev));
+
+            const controller = new AbortController();
+            correctionAbortRef.current = controller;
+            const reqTimeout = setTimeout(() => controller.abort(), 110000);
+
+            try {
+                const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ copyUrl, provider }),
+                    signal: controller.signal
+                });
+                clearTimeout(reqTimeout);
+                const data = await res.json().catch(() => ({}));
+                const durationMs = Number(data?.durationMs || (Date.now() - copyStart));
+                const hadError = !res.ok || data?.hadError === true;
+
+                if (data?.session) {
+                    setSessions((prev) => prev.map((s) => (String(s._id) === String(sessionId) ? data.session : s)));
+                    setActiveSession((prev) => (prev && String(prev._id) === String(sessionId) ? data.session : prev));
+                }
+
+                const corr = data?.providerCorrection || data?.correction || {};
+                const studentName = String(corr.studentName || currentLabel || `Copie ${i + 1}`).trim();
+                const grade = String(corr.grade || '').trim();
+                const score20 = Number.isFinite(Number(corr.score20)) ? Number(corr.score20) : null;
+                const errorText = hadError
+                    ? String(data?.error || data?.errorMessage || corr.appreciation || `Erreur HTTP ${res.status}`)
+                    : '';
+
+                if (hadError) failedCount += 1;
+                else succeededCount += 1;
+
+                setCorrectionProgress((prev) => (prev ? {
+                    ...prev,
+                    completed: prev.completed + 1,
+                    succeeded: succeededCount,
+                    failed: failedCount,
+                    logs: [{
+                        index: i + 1,
+                        studentName,
+                        grade,
+                        score20,
+                        ok: !hadError,
+                        error: errorText,
+                        durationMs
+                    }, ...prev.logs]
+                } : prev));
+            } catch (e) {
+                clearTimeout(reqTimeout);
+                if (correctionCancelRef.current) break;
+                failedCount += 1;
+                const isAbort = e?.name === 'AbortError';
+                const errorText = isAbort
+                    ? "Temps d'attente dépassé (110s) — Albert n'a pas répondu"
+                    : String(e?.message || 'Erreur réseau');
+                setCorrectionProgress((prev) => (prev ? {
+                    ...prev,
+                    completed: prev.completed + 1,
+                    succeeded: succeededCount,
+                    failed: failedCount,
+                    logs: [{
+                        index: i + 1,
+                        studentName: currentLabel,
+                        grade: '?',
+                        score20: null,
+                        ok: false,
+                        error: errorText,
+                        durationMs: Date.now() - copyStart
+                    }, ...prev.logs]
+                } : prev));
+            } finally {
+                correctionAbortRef.current = null;
+            }
+        }
+
+        const wasCancelled = correctionCancelRef.current;
+        await loadSessions().catch(() => {});
+        setCorrectionProgress((prev) => (prev ? {
+            ...prev,
+            active: false,
+            done: true,
+            cancelled: wasCancelled,
+            cancelling: false,
+            finishedAt: Date.now()
+        } : prev));
+
+        if (!wasCancelled && failedCount === 0 && succeededCount > 0) {
+            setView('results');
+        }
     };
     const handleReCorrectOne = async (sessionId, copyUrl, provider = 'albert') => {
         if (!sessionId || !copyUrl) return;
@@ -941,6 +1104,118 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
 
                 {!workspaceCollapsed && (
                     <div className="workspace-content">
+                        {correctionProgress && String(correctionProgress.sessionId) === String(session._id) && (() => {
+                            const prog = correctionProgress;
+                            const pct = prog.total > 0 ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
+                            const endTs = prog.active ? progressNow : (prog.finishedAt || progressNow);
+                            const totalElapsedMs = Math.max(0, endTs - prog.startedAt);
+                            const copyElapsedMs = prog.active ? Math.max(0, progressNow - prog.copyStartedAt) : 0;
+                            const avgMsPerCopy = prog.completed > 0 ? totalElapsedMs / prog.completed : 0;
+                            const remainingCount = Math.max(0, prog.total - prog.completed);
+                            const etaMs = prog.active && avgMsPerCopy > 0 ? avgMsPerCopy * remainingCount : 0;
+                            const cardTone = prog.active
+                                ? 'is-running'
+                                : (prog.failed > 0 || prog.cancelled ? 'is-warning' : 'is-success');
+                            return (
+                                <div className={`albert-progress-card ${cardTone}`} role="status" aria-live="polite">
+                                    <div className="albert-progress-head">
+                                        <div className="albert-progress-title-wrap">
+                                            <span className={`albert-progress-dot ${prog.active ? 'is-pulsing' : ''}`} />
+                                            <div>
+                                                <strong className="albert-progress-title">
+                                                    {prog.active
+                                                        ? (prog.cancelling ? 'Arrêt en cours…' : '🤖 Correction Albert Vision en cours…')
+                                                        : prog.cancelled
+                                                            ? `⏹ Correction interrompue (${prog.completed}/${prog.total})`
+                                                            : prog.failed > 0
+                                                                ? `⚠️ Correction terminée avec ${prog.failed} erreur(s)`
+                                                                : `✅ Correction Albert terminée (${prog.succeeded}/${prog.total})`}
+                                                </strong>
+                                                <div className="albert-progress-sub">
+                                                    {prog.active ? (
+                                                        <>
+                                                            Copie <b>{prog.currentIndex}/{prog.total}</b> ({prog.currentLabel}) • attente réponse Albert : <b>{formatDurationSec(copyElapsedMs)}</b>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            Durée totale : <b>{formatDurationSec(totalElapsedMs)}</b>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div className="albert-progress-actions">
+                                            {prog.active ? (
+                                                <button
+                                                    type="button"
+                                                    className="albert-progress-stop-btn"
+                                                    onClick={handleStopCorrection}
+                                                    disabled={prog.cancelling}
+                                                >
+                                                    {prog.cancelling ? 'Arrêt…' : '⏹ Arrêter'}
+                                                </button>
+                                            ) : (
+                                                <>
+                                                    {view !== 'results' && prog.succeeded > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            className="albert-progress-results-btn"
+                                                            onClick={() => setView('results')}
+                                                        >
+                                                            📊 Voir résultats ({prog.succeeded})
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        className="albert-progress-close-btn"
+                                                        onClick={() => setCorrectionProgress(null)}
+                                                        title="Fermer la barre de progression"
+                                                    >
+                                                        ✕
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div className="albert-progress-bar-track" aria-label={`Progression ${pct}%`}>
+                                        <div
+                                            className={`albert-progress-bar-fill ${prog.active ? 'is-animated' : ''}`}
+                                            style={{ width: `${prog.active ? Math.max(pct, 4) : pct}%` }}
+                                        />
+                                    </div>
+
+                                    <div className="albert-progress-meta">
+                                        <span><strong>{prog.completed} / {prog.total}</strong> copie(s) ({pct}%)</span>
+                                        <span className="albert-meta-badges">
+                                            <span className="albert-badge-ok">✓ {prog.succeeded} réussie(s)</span>
+                                            {prog.failed > 0 && <span className="albert-badge-err">✕ {prog.failed} échec(s)</span>}
+                                            <span className="albert-badge-time">⏱ {formatDurationSec(totalElapsedMs)}</span>
+                                            {prog.active && etaMs > 0 && (
+                                                <span className="albert-badge-eta">~{formatDurationSec(etaMs)} restantes</span>
+                                            )}
+                                        </span>
+                                    </div>
+
+                                    {prog.logs.length > 0 && (
+                                        <div className="albert-progress-logs">
+                                            {prog.logs.map((entry) => (
+                                                <div key={entry.index} className={`albert-log-row ${entry.ok ? 'ok' : 'err'}`}>
+                                                    <span className="albert-log-icon">{entry.ok ? '✓' : '✕'}</span>
+                                                    <span className="albert-log-main">
+                                                        <strong>Copie {entry.index}</strong> · {entry.studentName}
+                                                        {entry.ok
+                                                            ? ` — ${entry.grade}${entry.score20 !== null ? ` (${entry.score20}/20)` : ''}`
+                                                            : ` — ${entry.error}`}
+                                                    </span>
+                                                    <span className="albert-log-time">{formatDurationSec(entry.durationMs)}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })()}
                         {(view === 'sujets' || view === 'scan') && (
                             <div className="camera-view">
                                 {batchScan && <div className="scan-batch-tools"><strong>{batchScan.title} · Série {batchNumber} · {batchPages.length} page(s)</strong><label>Consigne de correction du devoir<textarea value={batchPrompt} onChange={(e) => setBatchPrompt(e.target.value)} placeholder="Critères, attentes, barème et remarques à transmettre à l’IA…" /></label></div>}
@@ -1136,8 +1411,11 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 <button
                                     onClick={() => handleLaunchCorrection(session._id, 'albert')}
                                     className="ia-run-btn"
+                                    disabled={Boolean(correctionProgress?.active)}
                                 >
-                                    🤖 Corriger les {session.copyUrls?.length || 0} copie(s) avec Albert
+                                    {correctionProgress?.active && String(correctionProgress.sessionId) === String(session._id)
+                                        ? `⏳ Correction Albert en cours (${correctionProgress.completed}/${correctionProgress.total})…`
+                                        : `🤖 Corriger les ${session.copyUrls?.length || 0} copie(s) avec Albert`}
                                 </button>
                                 <textarea
                                     className="ia-instructions-input"
