@@ -4,9 +4,11 @@ import LearningWorkspace from './LearningWorkspace';
 import './LearningList.css';
 import { fetchActivityJson, invalidateActivityCache, readActivityCache } from '../utils/activityCache';
 import {
+    PART_REVIEW_QUESTION_COUNT,
     buildPartReviewLesson,
     buildStableTierKey,
     getLocalDayKey,
+    getPartReviewDay,
     getTierBlockDay,
     hasUnsyncedMasteryDiff,
     isPartReviewPassed,
@@ -63,36 +65,47 @@ const getLessonModeStats = (module) => {
             ? module._lessonTierKeys.map((id) => ({ id: String(id), altKey: '' }))
             : (module?._lessonSheetId ? [{ id: String(module._lessonSheetId), altKey: '' }] : []));
 
+    const requiresPartReview = !module?._isChapterReview && !module?._isPartReview && tierEntries.length >= 2;
+    const partSectionId = String(module?._lessonSectionId || module?._virtualLessonId || module?._id || '').trim();
+
     const hasTrackedData = tierEntries.some((entry) => {
         const l1 = entry.id ? tierLevels[entry.id] : null;
         const l2 = entry.altKey ? tierLevels[entry.altKey] : null;
         return (l1 && typeof l1 === 'object' && Object.keys(l1).length > 0)
             || (l2 && typeof l2 === 'object' && Object.keys(l2).length > 0);
-    });
+    }) || (requiresPartReview && ['easy', 'medium', 'hard'].some((m) => isPartReviewPassed(masteryPath, partSectionId, m)));
 
-    // La progression est sauvegardée uniquement à la fin d'un bloc complet (tierLevels[key][mode] === true).
+    // Pour valider un niveau (Facile / Moyen / Difficile) sur une leçon multi-blocs,
+    // l'élève doit valider tous les blocs PUIS réussir le test final de toute la leçon (6 questions aléatoires).
     const computeMode = (modeKey, legacyDone) => {
         if (tierEntries.length > 0 && hasTrackedData) {
             const completedBlocks = tierEntries.filter((entry) => isTierBlockValidated(tierLevels, entry, modeKey)).length;
-            const done = completedBlocks >= tierEntries.length || legacyDone;
+            const allBlocksDone = completedBlocks >= tierEntries.length;
+            const partReviewDone = requiresPartReview ? isPartReviewPassed(masteryPath, partSectionId, modeKey) : true;
+            const done = legacyDone || (allBlocksDone && partReviewDone);
+            const awaitingFinalTest = requiresPartReview && allBlocksDone && !partReviewDone && !legacyDone;
             if (done) {
-                const days = tierEntries
-                    .map((entry) => getTierBlockDay(tierLevelDates, entry, modeKey))
-                    .filter(Boolean)
-                    .sort();
+                const days = [
+                    ...tierEntries.map((entry) => getTierBlockDay(tierLevelDates, entry, modeKey)),
+                    ...(requiresPartReview ? [getPartReviewDay(masteryPath, partSectionId, modeKey)] : [])
+                ].filter(Boolean).sort();
                 const completedDay = days.length > 0 ? days[days.length - 1] : '';
-                return { pct: 100, done: true, points: 1, completedDay };
+                return { pct: 100, done: true, points: 1, completedDay, allBlocksDone: true, awaitingFinalTest: false };
             }
+            const totalSteps = tierEntries.length + (requiresPartReview ? 1 : 0);
+            const doneSteps = completedBlocks + (requiresPartReview && partReviewDone ? 1 : 0);
             return {
-                pct: Math.max(0, Math.min(99, Math.round((completedBlocks / tierEntries.length) * 100))),
+                pct: Math.max(0, Math.min(99, Math.round((doneSteps / Math.max(1, totalSteps)) * 100))),
                 done: false,
                 points: 0,
-                completedDay: ''
+                completedDay: '',
+                allBlocksDone,
+                awaitingFinalTest
             };
         }
         return legacyDone
-            ? { pct: 100, done: true, points: 1, completedDay: '' }
-            : { pct: 0, done: false, points: 0, completedDay: '' };
+            ? { pct: 100, done: true, points: 1, completedDay: '', allBlocksDone: true, awaitingFinalTest: false }
+            : { pct: 0, done: false, points: 0, completedDay: '', allBlocksDone: false, awaitingFinalTest: false };
     };
 
     const storedScore = Number(masteryPath?.difficultyScore);
@@ -587,25 +600,24 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                         const isHardJustUnlocked = Boolean(justUnlocked[lid]) && !hardLocked;
                                         const isGamesJustUnlocked = Boolean(justUnlockedGames[lid]);
                                         const showConfetti = Boolean(confettiLessons[lid]);
-                                        const openPartReview = (mode) => {
-                                            const partLesson = buildPartReviewLesson(lesson, mode);
-                                            if (!partLesson) return;
-                                            setLastOpenedLessonId(lid);
-                                            setSelected(partLesson);
-                                        };
-                                        const isMultiBlockPart = !lesson._isChapterReview && (lesson._lessonTierKeys || []).length >= 2;
-                                        const unlockedPartModes = [
-                                            ...(modes.easy.done ? [{ key: 'easy', label: 'Facile', passed: isPartReviewPassed(lesson.completion?.masteryPath, lesson._lessonSectionId, 'easy') }] : []),
-                                            ...(modes.medium.done ? [{ key: 'medium', label: 'Moyen', passed: isPartReviewPassed(lesson.completion?.masteryPath, lesson._lessonSectionId, 'medium') }] : []),
-                                            ...(modes.hard.done ? [{ key: 'hard', label: 'Difficile', passed: isPartReviewPassed(lesson.completion?.masteryPath, lesson._lessonSectionId, 'hard') }] : [])
+                                        const awaitingModes = [
+                                            ...(modes.easy.awaitingFinalTest && !easyDailyLocked ? ['Facile'] : []),
+                                            ...(modes.medium.awaitingFinalTest && !mediumDailyLocked ? ['Moyen'] : []),
+                                            ...(modes.hard.awaitingFinalTest && !hardLocked ? ['Difficile'] : [])
                                         ];
-                                        const partReviewUnlocked = unlockedPartModes.length > 0;
                                         const openMode = (mode) => {
                                             if (mode === 'easy' && easyDailyLocked) return;
                                             if (mode === 'medium' && mediumDailyLocked) return;
                                             if (mode === 'hard' && hardLocked) return;
                                             if (lastOpenedLessonId && lastOpenedLessonId !== lid && !window.confirm('Veux-tu changer de fiche ?')) return;
                                             setLastOpenedLessonId(lid);
+                                            if (modes[mode]?.awaitingFinalTest) {
+                                                const partLesson = buildPartReviewLesson(lesson, mode, { maxQuestions: PART_REVIEW_QUESTION_COUNT });
+                                                if (partLesson) {
+                                                    setSelected(partLesson);
+                                                    return;
+                                                }
+                                            }
                                             setSelected({ ...lesson, requestedDifficulty: mode });
                                         };
                                         const nextRecommendedMode = dailyLockedForNewLevel
@@ -667,75 +679,36 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                                 <button
                                                     type="button"
                                                     disabled={easyDailyLocked}
-                                                    className={modes.easy.done ? 'is-done easy' : easyDailyLocked ? 'easy is-daily-locked' : 'easy'}
+                                                    className={modes.easy.done ? 'is-done easy' : easyDailyLocked ? 'easy is-daily-locked' : modes.easy.awaitingFinalTest ? 'easy is-final-ready' : 'easy'}
                                                     onClick={() => openMode('easy')}
                                                 >
-                                                    {easyDailyLocked ? '⏳ ' : ''}Facile{modes.easy.done ? ' ✓' : ''}
+                                                    {easyDailyLocked ? '⏳ ' : modes.easy.awaitingFinalTest ? '🎯 ' : ''}Facile{modes.easy.done ? ' ✓' : ''}
                                                 </button>
                                                 <button
                                                     type="button"
                                                     disabled={mediumDailyLocked}
-                                                    className={modes.medium.done ? 'is-done medium' : mediumDailyLocked ? 'medium is-daily-locked' : 'medium'}
+                                                    className={modes.medium.done ? 'is-done medium' : mediumDailyLocked ? 'medium is-daily-locked' : modes.medium.awaitingFinalTest ? 'medium is-final-ready' : 'medium'}
                                                     onClick={() => openMode('medium')}
                                                 >
-                                                    {mediumDailyLocked ? '⏳ ' : ''}Moyen{modes.medium.done ? ' ✓' : ''}
+                                                    {mediumDailyLocked ? '⏳ ' : modes.medium.awaitingFinalTest ? '🎯 ' : ''}Moyen{modes.medium.done ? ' ✓' : ''}
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className={hardPrereqLocked ? 'hard is-locked' : hardDailyLocked ? 'hard is-daily-locked' : modes.hard.done ? 'hard is-done' : `hard${isHardJustUnlocked ? ' is-just-unlocked' : ''}`}
+                                                    className={hardPrereqLocked ? 'hard is-locked' : hardDailyLocked ? 'hard is-daily-locked' : modes.hard.done ? 'hard is-done' : `hard${modes.hard.awaitingFinalTest ? ' is-final-ready' : ''}${isHardJustUnlocked ? ' is-just-unlocked' : ''}`}
                                                     disabled={hardLocked}
                                                     onClick={() => openMode('hard')}
                                                 >
-                                                    {hardPrereqLocked ? '🔒 ' : hardDailyLocked ? '⏳ ' : isHardJustUnlocked ? '🔓 ' : ''}Difficile{modes.hard.done ? ' ✓' : ''}
+                                                    {hardPrereqLocked ? '🔒 ' : hardDailyLocked ? '⏳ ' : modes.hard.awaitingFinalTest ? '🎯 ' : isHardJustUnlocked ? '🔓 ' : ''}Difficile{modes.hard.done ? ' ✓' : ''}
                                                 </button>
                                             </div>
+                                            {awaitingModes.length > 0 && (
+                                                <div className="learning-mobile-final-note">
+                                                    🎯 Blocs validés ! Passe le test final ({PART_REVIEW_QUESTION_COUNT} questions) en {awaitingModes.join(' / ')} pour valider le niveau.
+                                                </div>
+                                            )}
                                             {dailyLockedForNewLevel && (
                                                 <div className="learning-mobile-daily-note">
                                                     ⏳ 1 niveau validé aujourd’hui · Reviens demain pour le suivant !
-                                                </div>
-                                            )}
-                                            {isMultiBlockPart && (
-                                                <div className="learning-mobile-part-review-row">
-                                                    {!partReviewUnlocked ? (
-                                                        <button
-                                                            type="button"
-                                                            disabled
-                                                            className="learning-mobile-part-review-btn is-locked"
-                                                        >
-                                                            <span aria-hidden="true">🔒</span>
-                                                            <strong>Toute la partie</strong>
-                                                            <small>Valide tous les blocs pour débloquer</small>
-                                                        </button>
-                                                    ) : unlockedPartModes.length === 1 ? (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => openPartReview(unlockedPartModes[0].key)}
-                                                            className={`learning-mobile-part-review-btn is-unlocked${unlockedPartModes[0].passed ? ' is-passed' : ''}`}
-                                                        >
-                                                            <span aria-hidden="true">{unlockedPartModes[0].passed ? '🌟' : '🎯'}</span>
-                                                            <strong>Toute la partie ({unlockedPartModes[0].label})</strong>
-                                                            <small>{unlockedPartModes[0].passed ? 'Validée ✓ · Refaire →' : 'Être interrogé →'}</small>
-                                                        </button>
-                                                    ) : (
-                                                        <div className="learning-mobile-part-review-box">
-                                                            <div className="learning-mobile-part-review-title">
-                                                                <span aria-hidden="true">🎯</span>
-                                                                <strong>Être interrogé sur toute la partie</strong>
-                                                            </div>
-                                                            <div className="learning-mobile-part-review-pills">
-                                                                {unlockedPartModes.map((pm) => (
-                                                                    <button
-                                                                        key={pm.key}
-                                                                        type="button"
-                                                                        onClick={() => openPartReview(pm.key)}
-                                                                        className={`learning-mobile-part-pill is-${pm.key}${pm.passed ? ' is-passed' : ''}`}
-                                                                    >
-                                                                        {pm.label}{pm.passed ? ' ✓' : ' →'}
-                                                                    </button>
-                                                                ))}
-                                                            </div>
-                                                        </div>
-                                                    )}
                                                 </div>
                                             )}
                                             <div className="learning-mobile-games-row">

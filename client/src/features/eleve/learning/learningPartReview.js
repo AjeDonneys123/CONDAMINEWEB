@@ -167,6 +167,44 @@ export const getTierBlockDay = (tierLevelDates = {}, entry, modeKey = 'easy') =>
     return d1 || d2;
 };
 
+export const PART_REVIEW_QUESTION_COUNT = 6;
+
+export const shuffleArray = (items = []) => {
+    const arr = Array.isArray(items) ? [...items] : [];
+    for (let i = arr.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+};
+
+/**
+ * Pioche jusqu'à `maxCount` éléments de façon équilibrée sur tous les blocs
+ * (au moins 1 par bloc quand c'est possible), puis mélange l'ordre final.
+ */
+export const sampleBalancedRandom = (buckets = [], maxCount = PART_REVIEW_QUESTION_COUNT) => {
+    const cleanBuckets = (Array.isArray(buckets) ? buckets : [])
+        .map((bucket) => shuffleArray(Array.isArray(bucket) ? bucket : []))
+        .filter((bucket) => bucket.length > 0);
+    if (cleanBuckets.length === 0) return [];
+    const target = Math.max(1, Number(maxCount) || PART_REVIEW_QUESTION_COUNT);
+    const orderedBuckets = shuffleArray(cleanBuckets);
+    const picked = [];
+    let round = 0;
+    while (picked.length < target) {
+        let addedInRound = false;
+        for (let b = 0; b < orderedBuckets.length && picked.length < target; b += 1) {
+            if (round < orderedBuckets[b].length) {
+                picked.push(orderedBuckets[b][round]);
+                addedInRound = true;
+            }
+        }
+        if (!addedInRound) break;
+        round += 1;
+    }
+    return shuffleArray(picked);
+};
+
 export const isPartReviewPassed = (masteryPath = {}, sectionId = '', modeKey = 'easy') => {
     const sec = String(sectionId || '').trim();
     if (!sec || !masteryPath || typeof masteryPath !== 'object') return false;
@@ -176,12 +214,23 @@ export const isPartReviewPassed = (masteryPath = {}, sectionId = '', modeKey = '
     );
 };
 
-export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy') => {
+export const getPartReviewDay = (masteryPath = {}, sectionId = '', modeKey = 'easy') => {
+    const sec = String(sectionId || '').trim();
+    if (!sec || !masteryPath || typeof masteryPath !== 'object') return '';
+    const d1 = String(masteryPath.partReviewDates?.[sec]?.[modeKey] || '').trim();
+    const d2 = String(masteryPath.tierLevelDates?.[`part-review:${sec}`]?.[modeKey] || '').trim();
+    if (d1 && d2) return d1 < d2 ? d1 : d2;
+    return d1 || d2;
+};
+
+export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy', options = {}) => {
     if (!lesson) return null;
+    const maxQuestions = Math.max(1, Number(options?.maxQuestions || PART_REVIEW_QUESTION_COUNT));
     const partSectionId = String(lesson._lessonSectionId || lesson._virtualLessonId || lesson._id || 'part').trim();
-    const displayTitle = String(lesson._displayTitle || lesson.title || 'Partie').trim();
+    const displayTitle = String(lesson._displayTitle || lesson.title || 'Leçon').trim();
     const reviewSectionId = `part-review-sec:${partSectionId}`;
     const reviewTierKey = `part-review:${partSectionId}`;
+    const attemptNonce = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     const rawSteps = Array.isArray(lesson.steps) ? lesson.steps : [];
     const scopedSteps = lesson._lessonSectionId
@@ -199,14 +248,20 @@ export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy') => {
 
     const sheetTexts = [];
     const sheetHtmls = [];
-    const easyQuestions = [];
+    const easyBucketsMap = new Map();
+    const mediumBucketsMap = new Map();
     const seenEasyKeys = new Set();
-    const mediumQuestions = [];
     const seenMediumKeys = new Set();
     const fillPairs = [];
     const seenPairKeys = new Set();
 
+    const pushToBucket = (map, bucketKey, item) => {
+        if (!map.has(bucketKey)) map.set(bucketKey, []);
+        map.get(bucketKey).push(item);
+    };
+
     orderedSteps.forEach((step, sIdx) => {
+        const blockBucketKey = String(step?.autoLinkedSheetId || step?.tierIndex || `step_${sIdx}`);
         if (step?.type === 'sheet' && step?.isGeneralSheetMaster !== true && step?.informationalOnly !== true) {
             const txt = String(step?.sheetText || '').trim();
             const html = String(step?.sheetTextHtml || '').trim();
@@ -219,7 +274,7 @@ export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy') => {
                 const key = qText.toLowerCase().replace(/\s+/g, ' ');
                 if (!qText || seenEasyKeys.has(key)) return;
                 seenEasyKeys.add(key);
-                easyQuestions.push({ ...q, id: `part_q_${sIdx}_${qIdx}` });
+                pushToBucket(easyBucketsMap, blockBucketKey, { ...q, id: `part_q_${sIdx}_${qIdx}` });
             });
         }
         if (step?.type === 'question') {
@@ -228,24 +283,27 @@ export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy') => {
                 const key = qText.toLowerCase().replace(/\s+/g, ' ');
                 if (!qText || seenEasyKeys.has(key)) return;
                 seenEasyKeys.add(key);
-                easyQuestions.push({ ...q, id: `part_eq_${sIdx}_${qIdx}` });
+                pushToBucket(easyBucketsMap, blockBucketKey, { ...q, id: `part_eq_${sIdx}_${qIdx}` });
             });
             (Array.isArray(step?.mediumQuizQuestions) ? step.mediumQuizQuestions : []).forEach((q, qIdx) => {
                 const qText = String(q?.question || '').trim();
                 const key = qText.toLowerCase().replace(/\s+/g, ' ');
                 if (!qText || seenMediumKeys.has(key)) return;
                 seenMediumKeys.add(key);
-                mediumQuestions.push({ ...q, id: `part_mq_${sIdx}_${qIdx}` });
+                pushToBucket(mediumBucketsMap, blockBucketKey, { ...q, id: `part_mq_${sIdx}_${qIdx}` });
             });
             (Array.isArray(step?.questionAnswerPairs) ? step.questionAnswerPairs : []).forEach((pair, pIdx) => {
                 const pText = String(pair?.question || '').trim();
                 const key = pText.toLowerCase().replace(/\s+/g, ' ');
                 if (!pText || seenPairKeys.has(key)) return;
                 seenPairKeys.add(key);
-                fillPairs.push({ ...pair, id: `part_pair_${sIdx}_${pIdx}` });
+                fillPairs.push({ ...pair, id: `part_pair_${sIdx}_${pIdx}`, _blockBucketKey: blockBucketKey });
             });
         }
     });
+
+    const easyQuestions = sampleBalancedRandom([...easyBucketsMap.values()], maxQuestions);
+    const mediumQuestions = sampleBalancedRandom([...mediumBucketsMap.values()], maxQuestions);
 
     if (easyQuestions.length === 0 && mediumQuestions.length === 0 && fillPairs.length === 0) return null;
 
@@ -261,18 +319,24 @@ export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy') => {
         order: 0
     };
     const reviewQuestionStep = {
-        id: `part-review-q:${partSectionId}`,
+        id: `part-review-q:${partSectionId}:${attemptNonce}`,
         type: 'question',
-        title: `Toute la partie · ${displayTitle}`,
+        title: `Toute la leçon · ${displayTitle}`,
         sectionId: reviewSectionId,
         autoLinkedSheetId: reviewTierKey,
         learningDifficulty: requestedDifficulty || (easyQuestions.length > 0 ? 'easy' : 'medium'),
         easyQuizQuestions: easyQuestions,
         mediumQuizQuestions: mediumQuestions,
         questionAnswerPairs: fillPairs,
+        maxRandomCards: maxQuestions,
         tierIndex: 1,
         tierTotal: 1,
         order: 1
+    };
+
+    const sourceSnapshot = lesson._sourceLessonForPartReview || {
+        ...lesson,
+        steps: scopedSteps
     };
 
     return {
@@ -285,10 +349,12 @@ export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy') => {
         _lessonTierEntries: [{ id: reviewTierKey, altKey: '' }],
         _isPartReview: true,
         _isChapterReview: false,
-        _displayTitle: `Toute la partie · ${displayTitle}`,
-        title: `Toute la partie · ${displayTitle}`,
+        _partReviewMaxQuestions: maxQuestions,
+        _sourceLessonForPartReview: sourceSnapshot,
+        _displayTitle: `Toute la leçon · ${displayTitle}`,
+        title: `Toute la leçon · ${displayTitle}`,
         requestedDifficulty: requestedDifficulty || 'easy',
-        sections: [{ id: reviewSectionId, name: `Toute la partie · ${displayTitle}`, visible: true }],
+        sections: [{ id: reviewSectionId, name: `Toute la leçon · ${displayTitle}`, visible: true }],
         steps: [reviewSheetStep, reviewQuestionStep]
     };
 };

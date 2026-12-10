@@ -7,11 +7,13 @@ import { getCachedFrenchToSpanish, translateFrenchToSpanishText } from '../../..
 import { awardStudentStars } from '../utils/studentStars';
 import { invalidateActivityCache } from '../utils/activityCache';
 import {
+    PART_REVIEW_QUESTION_COUNT,
     buildPartReviewLesson,
     buildStableTierKey,
     getLocalDayKey,
     isTierBlockValidated,
-    mergeMasteryObjects
+    mergeMasteryObjects,
+    sampleBalancedRandom
 } from './learningPartReview';
 import { startSpeechRecognitionWithFallback } from '../../../utils/speechRecognitionWithFallback';
 
@@ -1100,6 +1102,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [sheetSlidesIdx, setSheetSlidesIdx] = useState(0);
     const [activeBlankMic, setActiveBlankMic] = useState('');
     const saveQueueRef = useRef(Promise.resolve());
+    const sampledFillCardsRef = useRef({});
     const [masteryPath, setMasteryPath] = useState(() => initialMergedMastery);
     const masteryPathRef = useRef(masteryPath);
     useEffect(() => { masteryPathRef.current = masteryPath; }, [masteryPath]);
@@ -2716,17 +2719,36 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         setLeaveConfirmModal(null);
         learningHeartsRef.current = 3;
         setLearningHearts(3);
-        setValidated(new Set());
-        setStepIndex(0);
         setQuestionCursor(0);
         setQuizStates({});
         setEasyQuizSelections({});
         setEasyQuizChecked({});
         setEasyQuizCursor({});
         setEasyQuizWrongChoices({});
+        setFillCardCompleted({});
+        setFillCardFeedback({});
+        setFillCardCursor({});
         setMasteryRun(null);
         setMasteryAnswer('');
         setMasteryBlankAnswers({});
+        if (module?._isPartReview && module?._sourceLessonForPartReview) {
+            const refreshedPart = buildPartReviewLesson(
+                module._sourceLessonForPartReview,
+                module.requestedDifficulty || 'easy',
+                { maxQuestions: module._partReviewMaxQuestions || PART_REVIEW_QUESTION_COUNT }
+            );
+            if (refreshedPart) {
+                setModule({
+                    ...refreshedPart,
+                    completion: { ...(module?.completion || {}), masteryPath: masteryPathRef.current }
+                });
+                setStepIndex(1);
+                setGateHint('Tu as perdu tes 3 cœurs : un nouveau tirage aléatoire sur toute la leçon a été lancé !');
+                return;
+            }
+        }
+        setValidated(new Set());
+        setStepIndex(0);
         setGateHint('Tu as perdu tes 3 cœurs : recommence l’apprentissage depuis le début.');
         void saveProgress({ currentStep: 0, completed: false, validatedStepIndexes: [] }).catch(() => {});
     };
@@ -3729,7 +3751,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 _lessonSectionId: targetSecId || module?._lessonSectionId || String(module?._id || 'part'),
                 steps: sectionStepsForPart
             },
-            lvl
+            lvl,
+            { maxQuestions: PART_REVIEW_QUESTION_COUNT }
         );
         if (!partLesson) {
             void finishQuestionPage({ silent: true });
@@ -4116,7 +4139,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         <div className={`w-full max-w-sm rounded-[2rem] border-4 ${theme.border} bg-white p-7 text-center shadow-2xl`}>
                             <div className="mb-3 text-6xl" aria-hidden="true">{isPartReviewVictory ? '🌟' : '🏆'}</div>
                             <h2 id="learning-victory-title" className={`text-4xl font-black uppercase tracking-tight ${theme.title}`}>
-                                {isPartReviewVictory ? 'Partie maîtrisée !' : 'Victoire !'}
+                                {isPartReviewVictory ? 'Niveau validé !' : canLaunchPartReview ? 'Blocs validés !' : 'Victoire !'}
                             </h2>
                             <div className="mt-3 flex items-center justify-center gap-1.5 text-2xl" aria-hidden="true">
                                 {Array.from({ length: 3 }, (_, idx) => (
@@ -4127,10 +4150,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             </div>
                             <p className="mt-3 text-base font-bold text-slate-600">
                                 {isPartReviewVictory
-                                    ? `Bravo ! Tu as réussi l’interrogation sur toute la partie en niveau ${theme.label}.`
+                                    ? `Bravo ! Tu as réussi toute la leçon en niveau ${theme.label} (+1 pt).`
                                     : canLaunchPartReview
-                                        ? `Bravo ! Tu as validé tous les blocs de cette partie en niveau ${theme.label}.`
-                                        : `Bravo ! Tu as réussi le niveau ${theme.label}.`}
+                                        ? `Tous les blocs sont réussis ! Passe le test final (${PART_REVIEW_QUESTION_COUNT} questions aléatoires sur toute la leçon) pour valider le niveau ${theme.label}.`
+                                        : `Bravo ! Tu as réussi ce bloc en niveau ${theme.label}.`}
                             </p>
                             {canLaunchPartReview && (
                                 <button
@@ -4139,16 +4162,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     onClick={() => { void launchPartReviewFromVictory(); }}
                                     className="mt-6 w-full rounded-2xl bg-indigo-600 px-5 py-4 text-base font-black uppercase tracking-wide text-white shadow-lg transition hover:bg-indigo-700 active:scale-95 disabled:opacity-60"
                                 >
-                                    🎯 Être interrogé sur toute la partie
+                                    🎯 Test final : toute la leçon
                                 </button>
                             )}
                             <button
                                 type="button"
                                 disabled={saving}
                                 onClick={() => { void finishQuestionPage({ silent: true }); }}
-                                className={`${canLaunchPartReview ? 'mt-3' : 'mt-7'} w-full rounded-2xl ${theme.btn} px-6 py-4 text-xl font-black uppercase text-white shadow-lg transition active:scale-95 disabled:opacity-60`}
+                                className={canLaunchPartReview
+                                    ? 'mt-3 w-full rounded-2xl border border-slate-200 bg-slate-50 px-5 py-3 text-sm font-black uppercase text-slate-600 transition hover:bg-slate-100 disabled:opacity-60'
+                                    : `mt-7 w-full rounded-2xl ${theme.btn} px-6 py-4 text-xl font-black uppercase text-white shadow-lg transition active:scale-95 disabled:opacity-60`}
                             >
-                                {isPartReviewVictory ? 'Terminer' : (learningVictory.isLastStep ? 'Continuer' : 'Étape suivante')}
+                                {isPartReviewVictory ? 'Continuer' : canLaunchPartReview ? 'Plus tard (revenir au menu)' : (learningVictory.isLastStep ? 'Continuer' : 'Bloc suivant')}
                             </button>
                             {linkedSheetStepIndex >= 0 && !isPartReviewVictory && (
                                 <button
@@ -5451,7 +5476,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                 </span>
                                                 <span className="text-xs font-black text-slate-500">
                                                     {module?._isPartReview
-                                                        ? '🎯 Toute la partie · '
+                                                        ? '🎯 Toute la leçon · '
                                                         : module?._isChapterReview
                                                             ? '📚 Tout le chapitre · '
                                                             : (currentStep.tierIndex ? `Bloc ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : '')}
@@ -5640,7 +5665,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 }
 
                                 const completedMapForMask = fillCardCompleted[stepKey] || {};
-                                const cards = [];
+                                const allCards = [];
                                 questionItems.forEach((item) => {
                                     const parsed = parseFillBlankText(item.question);
                                     const completedBlankIndexes = new Set();
@@ -5653,7 +5678,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         const choices = effectiveMode !== 'hard'
                                             ? buildCoherentStudentChoices(parsed.answers[bIdx], item.blankChoices?.[bIdx], cardId, moduleBlankAnswerPool)
                                             : [];
-                                        cards.push({
+                                        allCards.push({
                                             cardId,
                                             itemId: item.id,
                                             blankIndex: bIdx,
@@ -5666,6 +5691,22 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         });
                                     });
                                 });
+                                const maxRandomCards = Number(currentStep?.maxRandomCards || 0);
+                                const cards = (() => {
+                                    if (maxRandomCards <= 0 || allCards.length <= maxRandomCards) return allCards;
+                                    if (!Array.isArray(sampledFillCardsRef.current[stepKey])) {
+                                        const byBlock = new Map();
+                                        allCards.forEach((c) => {
+                                            const bKey = String(c.itemId || 'block');
+                                            if (!byBlock.has(bKey)) byBlock.set(bKey, []);
+                                            byBlock.get(bKey).push(c.cardId);
+                                        });
+                                        sampledFillCardsRef.current[stepKey] = sampleBalancedRandom([...byBlock.values()], maxRandomCards);
+                                    }
+                                    const byId = new Map(allCards.map((c) => [c.cardId, c]));
+                                    const picked = sampledFillCardsRef.current[stepKey].map((id) => byId.get(id)).filter(Boolean);
+                                    return picked.length > 0 ? picked : allCards.slice(0, maxRandomCards);
+                                })();
                                 if (cards.length > 0) {
                                     const cursor = Math.max(0, Math.min(cards.length - 1, Number(fillCardCursor[stepKey] || 0)));
                                     const card = cards[cursor];
