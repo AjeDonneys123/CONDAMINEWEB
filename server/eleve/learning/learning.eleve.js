@@ -984,66 +984,224 @@ router.get('/list/:studentId', async (req, res) => {
     }
 });
 
+const mergeMasteryPathServer = (baseMp = null, incomingMp = null) => {
+    const base = baseMp && typeof baseMp === 'object' ? baseMp : {};
+    const inc = incomingMp && typeof incomingMp === 'object' ? incomingMp : {};
+
+    const mergedTierLevels = {};
+    const applyTierLevels = (src) => {
+        if (!src || typeof src !== 'object') return;
+        Object.entries(src).forEach(([tierKey, levels]) => {
+            if (!tierKey || !levels || typeof levels !== 'object') return;
+            const target = mergedTierLevels[tierKey] ? { ...mergedTierLevels[tierKey] } : {};
+            Object.entries(levels).forEach(([lvl, val]) => {
+                if (val === true) target[lvl] = true;
+                else if (target[lvl] === undefined && val !== undefined) target[lvl] = val;
+            });
+            mergedTierLevels[tierKey] = target;
+        });
+    };
+    applyTierLevels(base.tierLevels);
+    applyTierLevels(inc.tierLevels);
+
+    const mergedTierDates = {};
+    const applyTierDates = (src) => {
+        if (!src || typeof src !== 'object') return;
+        Object.entries(src).forEach(([tierKey, dates]) => {
+            if (!tierKey || !dates || typeof dates !== 'object') return;
+            const target = mergedTierDates[tierKey] ? { ...mergedTierDates[tierKey] } : {};
+            Object.entries(dates).forEach(([lvl, day]) => {
+                const cleanDay = String(day || '').trim();
+                if (!cleanDay) return;
+                if (!target[lvl] || cleanDay < String(target[lvl])) target[lvl] = cleanDay;
+            });
+            mergedTierDates[tierKey] = target;
+        });
+    };
+    applyTierDates(base.tierLevelDates);
+    applyTierDates(inc.tierLevelDates);
+
+    const mergedPartReviews = {};
+    const applyPartReviews = (src) => {
+        if (!src || typeof src !== 'object') return;
+        Object.entries(src).forEach(([partKey, levels]) => {
+            if (!partKey || !levels || typeof levels !== 'object') return;
+            const target = mergedPartReviews[partKey] ? { ...mergedPartReviews[partKey] } : {};
+            Object.entries(levels).forEach(([lvl, val]) => {
+                if (val === true) target[lvl] = true;
+            });
+            mergedPartReviews[partKey] = target;
+        });
+    };
+    applyPartReviews(base.partReviews);
+    applyPartReviews(inc.partReviews);
+
+    const mergedPartReviewDates = {};
+    const applyPartReviewDates = (src) => {
+        if (!src || typeof src !== 'object') return;
+        Object.entries(src).forEach(([partKey, dates]) => {
+            if (!partKey || !dates || typeof dates !== 'object') return;
+            const target = mergedPartReviewDates[partKey] ? { ...mergedPartReviewDates[partKey] } : {};
+            Object.entries(dates).forEach(([lvl, day]) => {
+                const cleanDay = String(day || '').trim();
+                if (!cleanDay) return;
+                if (!target[lvl] || cleanDay < String(target[lvl])) target[lvl] = cleanDay;
+            });
+            mergedPartReviewDates[partKey] = target;
+        });
+    };
+    applyPartReviewDates(base.partReviewDates);
+    applyPartReviewDates(inc.partReviewDates);
+
+    const mergeBoolMapTrueWins = (a, b) => {
+        const out = { ...(a && typeof a === 'object' ? a : {}) };
+        if (b && typeof b === 'object') {
+            Object.entries(b).forEach(([k, v]) => {
+                if (v === true || out[k] !== true) out[k] = v;
+            });
+        }
+        return out;
+    };
+
+    const mergeObjMap = (a, b) => ({
+        ...(a && typeof a === 'object' ? a : {}),
+        ...(b && typeof b === 'object' ? b : {})
+    });
+
+    const baseScore = Number(base.difficultyScore);
+    const incScore = Number(inc.difficultyScore);
+    const mergedScore = Number.isFinite(baseScore) || Number.isFinite(incScore)
+        ? Math.max(Number.isFinite(baseScore) ? baseScore : 0, Number.isFinite(incScore) ? incScore : 0)
+        : undefined;
+
+    return {
+        ...base,
+        ...inc,
+        learned: mergeObjMap(base.learned, inc.learned),
+        validated: mergeBoolMapTrueWins(base.validated, inc.validated),
+        halfGames: mergeBoolMapTrueWins(base.halfGames, inc.halfGames),
+        finalPassed: mergeBoolMapTrueWins(base.finalPassed, inc.finalPassed),
+        errors: mergeObjMap(base.errors, inc.errors),
+        wordsToLearn: mergeObjMap(base.wordsToLearn, inc.wordsToLearn),
+        studentSunoSongs: mergeObjMap(base.studentSunoSongs, inc.studentSunoSongs),
+        attempts: Math.max(Number(base.attempts || 0), Number(inc.attempts || 0)),
+        ...(mergedScore !== undefined ? { difficultyScore: mergedScore } : {}),
+        tierLevels: mergedTierLevels,
+        tierLevelDates: mergedTierDates,
+        ...(Object.keys(mergedPartReviews).length > 0 ? { partReviews: mergedPartReviews } : {}),
+        ...(Object.keys(mergedPartReviewDates).length > 0 ? { partReviewDates: mergedPartReviewDates } : {})
+    };
+};
+
 router.post('/progress', async (req, res) => {
     try {
         const LearningModule = mongoose.model('LearningModule');
-        const { moduleId, studentId, currentStep = 0, completed = false, sheetTimesMs = {}, validatedStepIndexes = [], masteryPath = null } = req.body || {};
+        const { moduleId, studentId, currentStep, completed = false, sheetTimesMs = {}, validatedStepIndexes = [], masteryPath = null } = req.body || {};
         if (!moduleId || !studentId) return res.status(400).json({ error: 'moduleId et studentId requis' });
 
         // Mode visiteur / prévisualisation : ne pas écrire un faux ObjectId en base (évite HTTP 500 CastError).
-        if (!mongoose.Types.ObjectId.isValid(String(studentId))) {
+        if (!mongoose.Types.ObjectId.isValid(String(studentId)) || !mongoose.Types.ObjectId.isValid(String(moduleId))) {
             return res.json({ ok: true, preview: true });
         }
 
-        const row = await LearningModule.findById(moduleId);
-        if (!row || row.active === false || row.isEnabled === false) return res.status(404).json({ error: 'Apprentissage introuvable' });
-
         const sid = String(studentId);
-        const now = new Date();
-        const next = Array.isArray(row.completions) ? [...row.completions] : [];
-        const idx = next.findIndex(c => String(c.studentId) === sid);
-        const patch = {
-            studentId: studentId,
-            currentStep: Number(currentStep || 0),
-            lastUpdateAt: now,
-            validatedStepIndexes: [...new Set((Array.isArray(validatedStepIndexes) ? validatedStepIndexes : []).map(Number).filter((value) => Number.isInteger(value) && value >= 0 && value < (row.steps || []).length))],
-            sheetTimesMs: {}
-        };
-        if (masteryPath && typeof masteryPath === 'object') patch.masteryPath = masteryPath;
-        if (sheetTimesMs && typeof sheetTimesMs === 'object') {
-            Object.keys(sheetTimesMs).forEach((k) => {
-                const key = String(k || '').trim();
-                if (!key) return;
-                patch.sheetTimesMs[key] = Math.max(0, Number(sheetTimesMs[k] || 0));
-            });
-        }
-        // Un parcours n'est achevé que lorsque toutes ses étapes ont été validées,
-        // même si l'élève a utilisé « suivant sans valider ».
-        const visibleStepsLength = (row.steps || []).filter(isStudentVisibleLearningStep).length;
-        if (completed && patch.validatedStepIndexes.length >= visibleStepsLength) patch.completedAt = now;
+        const studentObjectId = new mongoose.Types.ObjectId(sid);
+        const hasExplicitStep = currentStep !== undefined && currentStep !== null && currentStep !== '' && Number.isFinite(Number(currentStep));
 
-        if (idx >= 0) {
-            const base = typeof next[idx]?.toObject === 'function' ? next[idx].toObject() : next[idx];
-            const prevTimes = base?.sheetTimesMs && typeof base.sheetTimesMs === 'object' ? base.sheetTimesMs : {};
-            const mergedTimes = { ...prevTimes };
-            Object.keys(patch.sheetTimesMs || {}).forEach((k) => {
-                mergedTimes[k] = Math.max(Number(prevTimes[k] || 0), Number(patch.sheetTimesMs[k] || 0));
-            });
-            patch.sheetTimesMs = mergedTimes;
-            patch.validatedStepIndexes = [...new Set([
-                ...(Array.isArray(base?.validatedStepIndexes) ? base.validatedStepIndexes : []),
-                ...patch.validatedStepIndexes
-            ].map(Number).filter((value) => Number.isInteger(value) && value >= 0 && value < (row.steps || []).length))];
-            if (completed && patch.validatedStepIndexes.length >= visibleStepsLength) patch.completedAt = now;
-            next[idx] = { ...base, ...patch };
-        }
-        else next.push(patch);
+        // Mises à jour atomiques sur completions afin d'éviter toute Mongoose VersionError
+        // lorsque plusieurs élèves d'une même classe (ou deux requêtes rapprochées sur mobile)
+        // sauvegardent en même temps sur le même module.
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+            const row = await LearningModule.findById(moduleId, 'active isEnabled steps completions').lean();
+            if (!row || row.active === false || row.isEnabled === false) {
+                return res.status(404).json({ error: 'Apprentissage introuvable' });
+            }
 
-        row.completions = next;
-        await row.save();
-        res.json({ ok: true });
+            const now = new Date();
+            const stepsArr = Array.isArray(row.steps) ? row.steps : [];
+            const visibleStepsLength = stepsArr.filter(isStudentVisibleLearningStep).length;
+            const existing = (Array.isArray(row.completions) ? row.completions : []).find(
+                (c) => String(c?.studentId || '') === sid
+            );
+
+            const incomingValidated = [...new Set(
+                (Array.isArray(validatedStepIndexes) ? validatedStepIndexes : [])
+                    .map(Number)
+                    .filter((value) => Number.isInteger(value) && value >= 0 && value < stepsArr.length)
+            )];
+
+            const cleanTimes = {};
+            if (sheetTimesMs && typeof sheetTimesMs === 'object') {
+                Object.keys(sheetTimesMs).forEach((k) => {
+                    const key = String(k || '').trim();
+                    if (!key) return;
+                    cleanTimes[key] = Math.max(0, Number(sheetTimesMs[k] || 0));
+                });
+            }
+
+            if (existing) {
+                const prevTimes = existing?.sheetTimesMs && typeof existing.sheetTimesMs === 'object' ? existing.sheetTimesMs : {};
+                const mergedTimes = { ...prevTimes };
+                Object.keys(cleanTimes).forEach((k) => {
+                    mergedTimes[k] = Math.max(Number(prevTimes[k] || 0), Number(cleanTimes[k] || 0));
+                });
+                const mergedValidated = [...new Set([
+                    ...(Array.isArray(existing?.validatedStepIndexes) ? existing.validatedStepIndexes : []),
+                    ...incomingValidated
+                ].map(Number).filter((value) => Number.isInteger(value) && value >= 0 && value < stepsArr.length))];
+
+                const mergedMastery = (masteryPath && typeof masteryPath === 'object')
+                    ? mergeMasteryPathServer(existing.masteryPath, masteryPath)
+                    : (existing.masteryPath || {});
+
+                const mergedEntry = {
+                    ...existing,
+                    studentId: existing.studentId || studentObjectId,
+                    currentStep: hasExplicitStep ? Number(currentStep) : Number(existing.currentStep || 0),
+                    lastUpdateAt: now,
+                    validatedStepIndexes: mergedValidated,
+                    sheetTimesMs: mergedTimes,
+                    masteryPath: mergedMastery
+                };
+                if (completed && mergedValidated.length >= visibleStepsLength) {
+                    mergedEntry.completedAt = existing.completedAt || now;
+                }
+
+                const upd = await LearningModule.updateOne(
+                    { _id: moduleId, 'completions.studentId': existing.studentId },
+                    { $set: { 'completions.$': mergedEntry } }
+                );
+                if (upd.matchedCount > 0) {
+                    return res.json({ ok: true, completion: mergedEntry });
+                }
+            } else {
+                const newEntry = {
+                    studentId: studentObjectId,
+                    currentStep: hasExplicitStep ? Number(currentStep) : 0,
+                    lastUpdateAt: now,
+                    validatedStepIndexes: incomingValidated,
+                    sheetTimesMs: cleanTimes,
+                    masteryPath: (masteryPath && typeof masteryPath === 'object')
+                        ? mergeMasteryPathServer({}, masteryPath)
+                        : {}
+                };
+                if (completed && incomingValidated.length >= visibleStepsLength) {
+                    newEntry.completedAt = now;
+                }
+
+                const upd = await LearningModule.updateOne(
+                    { _id: moduleId, 'completions.studentId': { $ne: studentObjectId } },
+                    { $push: { completions: newEntry } }
+                );
+                if (upd.modifiedCount > 0) {
+                    return res.json({ ok: true, completion: newEntry });
+                }
+            }
+        }
+
+        return res.status(503).json({ error: 'Conflit de sauvegarde temporaire, réessaie.' });
     } catch (e) {
-        res.status(500).json({ error: e.message });
+        return res.status(500).json({ error: e.message });
     }
 });
 

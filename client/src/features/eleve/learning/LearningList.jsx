@@ -2,7 +2,17 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import DashboardFolder from '../components/DashboardFolder';
 import LearningWorkspace from './LearningWorkspace';
 import './LearningList.css';
-import { fetchActivityJson, readActivityCache } from '../utils/activityCache';
+import { fetchActivityJson, invalidateActivityCache, readActivityCache } from '../utils/activityCache';
+import {
+    buildPartReviewLesson,
+    buildStableTierKey,
+    getLocalDayKey,
+    getTierBlockDay,
+    hasUnsyncedMasteryDiff,
+    isPartReviewPassed,
+    isTierBlockValidated,
+    mergeMasteryObjects
+} from './learningPartReview';
 
 const GamesGrid = lazy(() => import('../games/GamesGrid'));
 const LESSON_ALLOWED_GAMES = ['condagame', 'starship', 'forest', 'zombie'];
@@ -43,65 +53,38 @@ const readLocalMasteryMap = (user) => {
     }
 };
 
-const getLocalDayKey = (date = new Date()) => {
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, '0');
-    const d = String(date.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-};
-
-const mergeCompletionMastery = (serverMp, localMp) => {
-    if (!localMp || typeof localMp !== 'object') return serverMp;
-    const s = serverMp && typeof serverMp === 'object' ? serverMp : {};
-    const mergedLevels = { ...(s.tierLevels || {}) };
-    Object.entries(localMp.tierLevels || {}).forEach(([k, v]) => {
-        mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
-    });
-    const mergedDates = { ...(s.tierLevelDates || {}) };
-    Object.entries(localMp.tierLevelDates || {}).forEach(([k, v]) => {
-        const base = { ...(mergedDates[k] || {}) };
-        Object.entries(v || {}).forEach(([lvl, day]) => {
-            if (!day) return;
-            if (!base[lvl] || String(day) < String(base[lvl])) base[lvl] = String(day);
-        });
-        mergedDates[k] = base;
-    });
-    return {
-        ...s,
-        ...localMp,
-        tierLevels: mergedLevels,
-        tierLevelDates: mergedDates
-    };
-};
-
 const getLessonModeStats = (module) => {
     const masteryPath = module?.completion?.masteryPath || {};
     const tierLevels = masteryPath?.tierLevels && typeof masteryPath.tierLevels === 'object' ? masteryPath.tierLevels : {};
     const tierLevelDates = masteryPath?.tierLevelDates && typeof masteryPath.tierLevelDates === 'object' ? masteryPath.tierLevelDates : {};
-    const tierKeys = Array.isArray(module?._lessonTierKeys) && module._lessonTierKeys.length > 0
-        ? module._lessonTierKeys
-        : (module?._lessonSheetId ? [String(module._lessonSheetId)] : []);
+    const tierEntries = Array.isArray(module?._lessonTierEntries) && module._lessonTierEntries.length > 0
+        ? module._lessonTierEntries
+        : (Array.isArray(module?._lessonTierKeys) && module._lessonTierKeys.length > 0
+            ? module._lessonTierKeys.map((id) => ({ id: String(id), altKey: '' }))
+            : (module?._lessonSheetId ? [{ id: String(module._lessonSheetId), altKey: '' }] : []));
 
-    const hasTrackedData = tierKeys.some((key) => {
-        const lvl = tierLevels[key];
-        return lvl && typeof lvl === 'object' && Object.keys(lvl).length > 0;
+    const hasTrackedData = tierEntries.some((entry) => {
+        const l1 = entry.id ? tierLevels[entry.id] : null;
+        const l2 = entry.altKey ? tierLevels[entry.altKey] : null;
+        return (l1 && typeof l1 === 'object' && Object.keys(l1).length > 0)
+            || (l2 && typeof l2 === 'object' && Object.keys(l2).length > 0);
     });
 
     // La progression est sauvegardée uniquement à la fin d'un bloc complet (tierLevels[key][mode] === true).
     const computeMode = (modeKey, legacyDone) => {
-        if (tierKeys.length > 0 && hasTrackedData) {
-            const completedBlocks = tierKeys.filter((key) => tierLevels[key]?.[modeKey] === true).length;
-            const done = completedBlocks >= tierKeys.length;
+        if (tierEntries.length > 0 && hasTrackedData) {
+            const completedBlocks = tierEntries.filter((entry) => isTierBlockValidated(tierLevels, entry, modeKey)).length;
+            const done = completedBlocks >= tierEntries.length || legacyDone;
             if (done) {
-                const days = tierKeys
-                    .map((key) => String(tierLevelDates[key]?.[modeKey] || '').trim())
+                const days = tierEntries
+                    .map((entry) => getTierBlockDay(tierLevelDates, entry, modeKey))
                     .filter(Boolean)
                     .sort();
                 const completedDay = days.length > 0 ? days[days.length - 1] : '';
                 return { pct: 100, done: true, points: 1, completedDay };
             }
             return {
-                pct: Math.max(0, Math.min(99, Math.round((completedBlocks / tierKeys.length) * 100))),
+                pct: Math.max(0, Math.min(99, Math.round((completedBlocks / tierEntries.length) * 100))),
                 done: false,
                 points: 0,
                 completedDay: ''
@@ -140,7 +123,18 @@ const expandModuleLessons = (module) => {
         const sheet = sectionSheets.find((step) => /leçon\s*\d+/i.test(String(step?.title || '')) || step?.generalSheetPartIndex !== undefined)
             || sectionSheets[0];
         if (!sheet) return null;
-        const lessonTierKeys = [...new Set(sectionSheets.map((s) => String(s?.id || '')).filter(Boolean))];
+        const lessonTierEntries = [];
+        const seenTierIds = new Set();
+        sectionSheets.forEach((s) => {
+            const id = String(s?.id || '').trim();
+            if (!id || seenTierIds.has(id)) return;
+            seenTierIds.add(id);
+            lessonTierEntries.push({
+                id,
+                altKey: buildStableTierKey(sectionId, s?.tierIndex)
+            });
+        });
+        const lessonTierKeys = lessonTierEntries.map((e) => e.id);
         const match = String(sheet.title || '').match(/leçon\s*(\d+)\s*[·:\-]?\s*(.*)$/i);
         const lessonNumber = Number(match?.[1]) || Number(sheet.generalSheetPartIndex) + 1 || sectionIndex + 1;
         const sheetHeading = String(sheet.sheetText || '').split(/\n+/).map((line) => line.trim()).find((line) => /^(?:VIII|VII|VI|IV|III|II|IX|X|V|I)[.):\-–—]\s*.+/i.test(line));
@@ -153,6 +147,7 @@ const expandModuleLessons = (module) => {
             _lessonSectionId: sectionId,
             _lessonSheetId: String(sheet.id || ''),
             _lessonTierKeys: lessonTierKeys.length > 0 ? lessonTierKeys : [String(sheet.id || '')].filter(Boolean),
+            _lessonTierEntries: lessonTierEntries.length > 0 ? lessonTierEntries : (sheet.id ? [{ id: String(sheet.id), altKey: buildStableTierKey(sectionId, sheet?.tierIndex) }] : []),
             _lessonNumber: lessonNumber,
             _displayTitle: lessonTitle,
             title: `Leçon ${lessonNumber} · ${lessonTitle}`,
@@ -162,15 +157,16 @@ const expandModuleLessons = (module) => {
         };
     }).filter(Boolean).sort((a, b) => a._lessonNumber - b._lessonNumber);
     if (lessons.length) return lessons;
-    const fallbackSheets = steps
+    const fallbackSheetObjs = steps
         .filter((step) => step?.type === 'sheet' && step?.isGeneralSheetMaster !== true && step?.informationalOnly !== true)
-        .map((s) => String(s?.id || ''))
-        .filter(Boolean);
+        .filter((step) => String(step?.id || '').trim());
+    const fallbackSheets = [...new Set(fallbackSheetObjs.map((s) => String(s.id)))];
     return [{
         ...module,
         _virtualLessonId: String(module?._id || ''),
         _lessonSheetId: fallbackSheets[0] || '',
-        _lessonTierKeys: [...new Set(fallbackSheets)],
+        _lessonTierKeys: fallbackSheets,
+        _lessonTierEntries: fallbackSheetObjs.map((s) => ({ id: String(s.id), altKey: buildStableTierKey(s.sectionId, s.tierIndex) })),
         _lessonNumber: 1,
         _displayTitle: module?.title || 'Leçon 1'
     }];
@@ -295,11 +291,17 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     const loadData = async () => {
         setLoading(true);
         try {
-            const rows = await fetchActivityJson(learningUrl, { force: modules.length > 0 });
+            const rows = await fetchActivityJson(learningUrl, { force: true });
             const localMap = readLocalMasteryMap(user);
-            setModules((rows || []).map((m) => {
+            const studentId = String(user?._id || user?.id || '').trim();
+            const canSyncServer = !user?.isVisitor && !user?.isVisitorPreview && /^[0-9a-fA-F]{24}$/.test(studentId);
+            const pendingSyncs = [];
+            const mapped = (rows || []).map((m) => {
                 const localMp = localMap[String(m._id)];
-                const mergedMastery = mergeCompletionMastery(m.completion?.masteryPath, localMp);
+                const mergedMastery = localMp ? mergeMasteryObjects(m.completion?.masteryPath, localMp) : m.completion?.masteryPath;
+                if (canSyncServer && localMp && hasUnsyncedMasteryDiff(m.completion?.masteryPath, localMp)) {
+                    pendingSyncs.push({ moduleId: String(m._id), masteryPath: mergedMastery });
+                }
                 const mergedCompletion = localMp
                     ? { ...(m.completion || {}), masteryPath: mergedMastery }
                     : m.completion;
@@ -310,7 +312,20 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                     status: mergedCompletion?.completedAt ? 'done' : 'todo',
                     subject: m.chapterSection || m.subject || 'GÉNÉRAL'
                 };
-            }));
+            });
+            setModules(mapped);
+            // Auto-rattrapage des sauvegardes locales restées sur le téléphone (ex: coupure réseau mobile).
+            if (pendingSyncs.length > 0) {
+                void Promise.allSettled(pendingSyncs.map((entry) => fetch('/api/eleve/learning/progress', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        moduleId: entry.moduleId,
+                        studentId,
+                        masteryPath: entry.masteryPath
+                    })
+                }))).then(() => invalidateActivityCache('/api/eleve/learning/list/'));
+            }
         } catch (e) {
             setModules([]);
         }
@@ -318,6 +333,12 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
     };
 
     useEffect(() => { loadData(); }, [learningUrl]);
+
+    useEffect(() => {
+        const onOnline = () => { void loadData(); };
+        window.addEventListener('online', onOnline);
+        return () => window.removeEventListener('online', onOnline);
+    }, [learningUrl]);
 
     useEffect(() => {
         const targetId = String(openItemId || '').trim();
@@ -566,6 +587,19 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                         const isHardJustUnlocked = Boolean(justUnlocked[lid]) && !hardLocked;
                                         const isGamesJustUnlocked = Boolean(justUnlockedGames[lid]);
                                         const showConfetti = Boolean(confettiLessons[lid]);
+                                        const openPartReview = (mode) => {
+                                            const partLesson = buildPartReviewLesson(lesson, mode);
+                                            if (!partLesson) return;
+                                            setLastOpenedLessonId(lid);
+                                            setSelected(partLesson);
+                                        };
+                                        const isMultiBlockPart = !lesson._isChapterReview && (lesson._lessonTierKeys || []).length >= 2;
+                                        const unlockedPartModes = [
+                                            ...(modes.easy.done ? [{ key: 'easy', label: 'Facile', passed: isPartReviewPassed(lesson.completion?.masteryPath, lesson._lessonSectionId, 'easy') }] : []),
+                                            ...(modes.medium.done ? [{ key: 'medium', label: 'Moyen', passed: isPartReviewPassed(lesson.completion?.masteryPath, lesson._lessonSectionId, 'medium') }] : []),
+                                            ...(modes.hard.done ? [{ key: 'hard', label: 'Difficile', passed: isPartReviewPassed(lesson.completion?.masteryPath, lesson._lessonSectionId, 'hard') }] : [])
+                                        ];
+                                        const partReviewUnlocked = unlockedPartModes.length > 0;
                                         const openMode = (mode) => {
                                             if (mode === 'easy' && easyDailyLocked) return;
                                             if (mode === 'medium' && mediumDailyLocked) return;
@@ -658,6 +692,50 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                             {dailyLockedForNewLevel && (
                                                 <div className="learning-mobile-daily-note">
                                                     ⏳ 1 niveau validé aujourd’hui · Reviens demain pour le suivant !
+                                                </div>
+                                            )}
+                                            {isMultiBlockPart && (
+                                                <div className="learning-mobile-part-review-row">
+                                                    {!partReviewUnlocked ? (
+                                                        <button
+                                                            type="button"
+                                                            disabled
+                                                            className="learning-mobile-part-review-btn is-locked"
+                                                        >
+                                                            <span aria-hidden="true">🔒</span>
+                                                            <strong>Toute la partie</strong>
+                                                            <small>Valide tous les blocs pour débloquer</small>
+                                                        </button>
+                                                    ) : unlockedPartModes.length === 1 ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openPartReview(unlockedPartModes[0].key)}
+                                                            className={`learning-mobile-part-review-btn is-unlocked${unlockedPartModes[0].passed ? ' is-passed' : ''}`}
+                                                        >
+                                                            <span aria-hidden="true">{unlockedPartModes[0].passed ? '🌟' : '🎯'}</span>
+                                                            <strong>Toute la partie ({unlockedPartModes[0].label})</strong>
+                                                            <small>{unlockedPartModes[0].passed ? 'Validée ✓ · Refaire →' : 'Être interrogé →'}</small>
+                                                        </button>
+                                                    ) : (
+                                                        <div className="learning-mobile-part-review-box">
+                                                            <div className="learning-mobile-part-review-title">
+                                                                <span aria-hidden="true">🎯</span>
+                                                                <strong>Être interrogé sur toute la partie</strong>
+                                                            </div>
+                                                            <div className="learning-mobile-part-review-pills">
+                                                                {unlockedPartModes.map((pm) => (
+                                                                    <button
+                                                                        key={pm.key}
+                                                                        type="button"
+                                                                        onClick={() => openPartReview(pm.key)}
+                                                                        className={`learning-mobile-part-pill is-${pm.key}${pm.passed ? ' is-passed' : ''}`}
+                                                                    >
+                                                                        {pm.label}{pm.passed ? ' ✓' : ' →'}
+                                                                    </button>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             )}
                                             <div className="learning-mobile-games-row">

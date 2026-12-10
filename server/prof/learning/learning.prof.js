@@ -2328,6 +2328,8 @@ router.post('/', async (req, res) => {
     try {
         const data = { ...req.body };
         if (!data._id || data._id === 'null') delete data._id;
+        // Ne jamais écraser les progressions élèves (completions) lors d'une sauvegarde prof.
+        delete data.completions;
         const active = typeof data.active === 'boolean'
             ? data.active
             : (typeof data.isEnabled === 'boolean' ? data.isEnabled : true);

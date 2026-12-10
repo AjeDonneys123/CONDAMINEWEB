@@ -342,6 +342,98 @@
     animation: learningHardUnlock 1.1s cubic-bezier(.22, 1, .36, 1);
   }
 
+  /* Interrogation sur toute la partie (débloquée dès que tous les blocs d'un niveau sont validés) */
+  .learning-mobile-part-review-row {
+    padding: 0 14px 7px 56px;
+  }
+  .learning-mobile-part-review-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1.5px solid #c7d2fe;
+    border-radius: 13px;
+    font-size: .64rem;
+    font-weight: 900;
+    transition: transform .16s ease, box-shadow .25s ease, background .25s ease;
+  }
+  .learning-mobile-part-review-btn strong {
+    font-size: .66rem;
+    font-weight: 950;
+    white-space: nowrap;
+  }
+  .learning-mobile-part-review-btn small {
+    font-size: .56rem;
+    font-weight: 800;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .learning-mobile-part-review-btn.is-locked {
+    background: #f8fafc;
+    border-color: #e2e8f0;
+    color: #64748b;
+    opacity: .76;
+    cursor: not-allowed;
+  }
+  .learning-mobile-part-review-btn.is-locked small { color: #94a3b8; }
+  .learning-mobile-part-review-btn.is-unlocked {
+    border-color: #4f46e5;
+    background: linear-gradient(135deg, #6366f1, #4f46e5);
+    color: #fff;
+    box-shadow: 0 5px 14px rgba(79, 70, 229, .24);
+  }
+  .learning-mobile-part-review-btn.is-unlocked small { color: #e0e7ff; }
+  .learning-mobile-part-review-btn.is-unlocked.is-passed {
+    border-color: #0d9488;
+    background: linear-gradient(135deg, #14b8a6, #0f766e);
+    box-shadow: 0 5px 14px rgba(13, 148, 136, .24);
+  }
+  .learning-mobile-part-review-btn.is-unlocked.is-passed small { color: #ccfbf1; }
+  .learning-mobile-part-review-btn.is-unlocked:active { transform: scale(.97); }
+  .learning-mobile-part-review-box {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1.5px solid #c7d2fe;
+    border-radius: 13px;
+    background: linear-gradient(180deg, #eef2ff 0%, #e0e7ff 100%);
+  }
+  .learning-mobile-part-review-title {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    color: #312e81;
+    font-size: .64rem;
+    font-weight: 950;
+  }
+  .learning-mobile-part-review-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    justify-content: center;
+  }
+  .learning-mobile-part-pill {
+    flex: 1 1 0;
+    min-width: 72px;
+    padding: 6px 8px;
+    border: 1.5px solid transparent;
+    border-radius: 10px;
+    font-size: .62rem;
+    font-weight: 900;
+    color: #fff;
+    text-align: center;
+    transition: transform .15s ease;
+  }
+  .learning-mobile-part-pill:active { transform: scale(.96); }
+  .learning-mobile-part-pill.is-easy { background: #16a34a; border-color: #15803d; }
+  .learning-mobile-part-pill.is-medium { background: #2563eb; border-color: #1d4ed8; }
+  .learning-mobile-part-pill.is-hard { background: #7c3aed; border-color: #6d28d9; }
+  .learning-mobile-part-pill.is-passed { box-shadow: 0 3px 10px rgba(15, 23, 42, .18); }
+
   /* 4e niveau après Difficile : Jeux (débloqué uniquement après Difficile) */
   .learning-mobile-games-row {
     padding: 0 14px 13px 56px;

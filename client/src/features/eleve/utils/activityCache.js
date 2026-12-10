@@ -14,6 +14,22 @@ export const readActivityCache = (url, ttl = DEFAULT_TTL) => {
   }
 };
 
+export const invalidateActivityCache = (urlOrPrefix = '') => {
+  if (typeof window === 'undefined') return;
+  try {
+    const needle = String(urlOrPrefix || '');
+    if (!needle) return;
+    const keysToDelete = [];
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith(CACHE_PREFIX) && k.includes(needle)) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => window.sessionStorage.removeItem(k));
+  } catch (_) {}
+};
+
 export const fetchActivityJson = async (url, { ttl = DEFAULT_TTL, force = false } = {}) => {
   const cached = !force ? readActivityCache(url, ttl) : null;
   if (cached !== null) return cached;

@@ -6754,6 +6754,7 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             const media = extractOwnBlockMedia(candidate);
             const list = previousBlockSheetsBySection.get(secId) || [];
             list.push({
+                id: String(candidate?.id || ''),
                 tierIndex: Number(candidate?.tierIndex || 0),
                 title: String(candidate?.title || ''),
                 media,
@@ -6927,14 +6928,20 @@ export default function LearningStudio({ initialData, chapters, user, targetSect
             let mediumCursor = 0;
             const createdPartSheets = [];
 
+            const usedStepIds = new Set();
             thirds.forEach((tier, tIdx) => {
                 const matchedPrevBlock = prevSectionBlocks.find((entry) => !entry.used && entry.tierIndex === Number(tier.tierIndex))
                     || (prevSectionBlocks[tIdx] && !prevSectionBlocks[tIdx].used ? prevSectionBlocks[tIdx] : null)
                     || prevSectionBlocks.find((entry) => !entry.used && entry.media.hasAny);
                 if (matchedPrevBlock) matchedPrevBlock.used = true;
                 const ownMedia = matchedPrevBlock?.media?.hasAny ? matchedPrevBlock.media : null;
+                const preservedSheetId = matchedPrevBlock?.id && !usedStepIds.has(matchedPrevBlock.id)
+                    ? matchedPrevBlock.id
+                    : '';
+                if (preservedSheetId) usedStepIds.add(preservedSheetId);
                 const partSheet = {
                     ...emptyStep('sheet'),
+                    ...(preservedSheetId ? { id: preservedSheetId } : {}),
                     sectionId,
                     tierIndex: tier.tierIndex,
                     tierTotal: tier.tierTotal,

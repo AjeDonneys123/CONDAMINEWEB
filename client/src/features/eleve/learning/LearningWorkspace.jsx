@@ -5,6 +5,14 @@ import { resolveBackendAssetUrl, resolveDriveAssetUrl, resolveDriveVideoUrl } fr
 import { getSunoEmbedUrl, getSunoSongUrl, isSunoEmbedMedia, parseSunoUrl } from '../../../utils/sunoUrl';
 import { getCachedFrenchToSpanish, translateFrenchToSpanishText } from '../../../utils/spanishPageTranslator';
 import { awardStudentStars } from '../utils/studentStars';
+import { invalidateActivityCache } from '../utils/activityCache';
+import {
+    buildPartReviewLesson,
+    buildStableTierKey,
+    getLocalDayKey,
+    isTierBlockValidated,
+    mergeMasteryObjects
+} from './learningPartReview';
 import { startSpeechRecognitionWithFallback } from '../../../utils/speechRecognitionWithFallback';
 
 const normalize = (txt = '') =>
@@ -833,11 +841,11 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     // la progression personnalisée ajoutée par /list/:studentId.
     useEffect(() => {
         setModule(initialModule);
-    }, [initialModule?._id, initialModule?.updatedAt]);
+    }, [initialModule?._id, initialModule?._virtualLessonId, initialModule?.requestedDifficulty, initialModule?.updatedAt]);
 
     useEffect(() => {
         const moduleId = String(initialModule?._id || initialModule?.id || '').trim();
-        if (!moduleId) return undefined;
+        if (!moduleId || initialModule?._isChapterReview || initialModule?._isPartReview) return undefined;
         let cancelled = false;
         const refreshModule = async () => {
             try {
@@ -847,6 +855,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
                 const fresh = await response.json().catch(() => null);
                 if (!cancelled && response.ok && fresh?._id) {
                     setModule((previous) => {
+                        if (previous?._isChapterReview || previous?._isPartReview) return previous;
                         const lessonSectionId = String(previous?._lessonSectionId || initialModule?._lessonSectionId || '').trim();
                         const lessonSteps = lessonSectionId
                             ? (Array.isArray(fresh.steps) ? fresh.steps : [])
@@ -866,8 +875,11 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
                                 _virtualLessonId: previous?._virtualLessonId || initialModule?._virtualLessonId,
                                 _lessonSectionId: lessonSectionId,
                                 _lessonSheetId: previous?._lessonSheetId || initialModule?._lessonSheetId,
+                                _lessonTierKeys: previous?._lessonTierKeys || initialModule?._lessonTierKeys,
+                                _lessonTierEntries: previous?._lessonTierEntries || initialModule?._lessonTierEntries,
                                 _lessonNumber: previous?._lessonNumber || initialModule?._lessonNumber,
                                 title: previous?.title || initialModule?.title,
+                                _displayTitle: previous?._displayTitle || initialModule?._displayTitle,
                                 requestedDifficulty: previous?.requestedDifficulty || initialModule?.requestedDifficulty
                             } : {}),
                             completion: previous?.completion || initialModule?.completion || null
@@ -890,7 +902,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
             window.removeEventListener('focus', onFocus);
             document.removeEventListener('visibilitychange', onVisibility);
         };
-    }, [initialModule?._id, initialModule?.id]);
+    }, [initialModule?._id, initialModule?.id, initialModule?._isChapterReview, initialModule?._isPartReview]);
 
     const visibleSectionIds = useMemo(() => {
         const rows = Array.isArray(module?.sections) ? module.sections : [];
@@ -930,18 +942,64 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
             return 0;
         });
     }, [allModuleSteps, visibleSectionIds]);
+    const localMasteryStorageKey = `condaweb_learning_mastery_v1:${String(user?._id || user?.id || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const readLocalMasteryForModule = (modId) => {
+        if (typeof window === 'undefined' || !modId) return null;
+        try {
+            const raw = window.localStorage.getItem(localMasteryStorageKey);
+            const parsed = raw ? JSON.parse(raw) : {};
+            const entry = parsed?.[String(modId)];
+            return entry && typeof entry === 'object' ? entry : null;
+        } catch (_) {
+            return null;
+        }
+    };
+    const initialMergedMastery = mergeMasteryObjects(
+        module?.completion?.masteryPath,
+        readLocalMasteryForModule(module?._id)
+    );
     const requestedDifficulty = String(module?.requestedDifficulty || '').trim();
-    const requestedStepIndex = requestedDifficulty === 'easy'
-        ? steps.findIndex((candidate) => candidate?.type === 'quiz' || candidate?.learningDifficulty === 'easy')
-        : requestedDifficulty === 'medium' || requestedDifficulty === 'hard'
-            ? steps.findIndex((candidate) => candidate?.type === 'question' && candidate?.trainingMode !== true)
-            : -1;
     const savedCurrentStep = Number(module?.completion?.currentStep || 0);
-    const initialStep = requestedStepIndex >= 0
-        ? requestedStepIndex
-        : (requestedDifficulty === 'easy' && savedCurrentStep >= steps.length)
-            ? 0
-            : Math.max(0, Math.min(savedCurrentStep, Math.max(0, steps.length - 1)));
+    const initialStep = (() => {
+        if (module?._isPartReview || module?._isChapterReview) {
+            const qIdx = steps.findIndex((candidate) => candidate?.type === 'question' || candidate?.type === 'quiz');
+            return qIdx >= 0 ? qIdx : 0;
+        }
+        if (requestedDifficulty === 'easy' || requestedDifficulty === 'medium' || requestedDifficulty === 'hard') {
+            const initialTierLevels = initialMergedMastery?.tierLevels || {};
+            const isSheetDone = (sheetStep) => isTierBlockValidated(
+                initialTierLevels,
+                {
+                    id: String(sheetStep?.id || ''),
+                    altKey: buildStableTierKey(sheetStep?.sectionId, sheetStep?.tierIndex)
+                },
+                requestedDifficulty
+            );
+            const blockSheetIndexes = steps
+                .map((s, idx) => ({ s, idx }))
+                .filter(({ s }) => s?.type === 'sheet' && s?.isGeneralSheetMaster !== true && s?.informationalOnly !== true);
+            if (blockSheetIndexes.length > 0) {
+                const firstTodo = blockSheetIndexes.find(({ s }) => !isSheetDone(s)) || blockSheetIndexes[0];
+                if (requestedDifficulty === 'easy') {
+                    return firstTodo.idx;
+                }
+                const targetSheet = firstTodo.s;
+                const linkedQIdx = steps.findIndex((candidate) => candidate?.type === 'question'
+                    && candidate?.trainingMode !== true
+                    && (
+                        (targetSheet?.id && String(candidate?.autoLinkedSheetId || '') === String(targetSheet.id))
+                        || (Number(targetSheet?.tierIndex || 0) > 0 && Number(candidate?.tierIndex || 0) === Number(targetSheet.tierIndex || 0))
+                    ));
+                if (linkedQIdx >= 0) return linkedQIdx;
+                return firstTodo.idx;
+            }
+            const fallbackQ = requestedDifficulty === 'easy'
+                ? steps.findIndex((candidate) => candidate?.type === 'quiz' || candidate?.learningDifficulty === 'easy')
+                : steps.findIndex((candidate) => candidate?.type === 'question' && candidate?.trainingMode !== true);
+            return fallbackQ >= 0 ? fallbackQ : 0;
+        }
+        return Math.max(0, Math.min(savedCurrentStep, Math.max(0, steps.length - 1)));
+    })();
     const [stepIndex, setStepIndex] = useState(initialStep);
     const [validated, setValidated] = useState(() => new Set(
         Array.isArray(module?.completion?.validatedStepIndexes)
@@ -1041,54 +1099,8 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [sheetSlidesError, setSheetSlidesError] = useState('');
     const [sheetSlidesIdx, setSheetSlidesIdx] = useState(0);
     const [activeBlankMic, setActiveBlankMic] = useState('');
-    const localMasteryStorageKey = `condaweb_learning_mastery_v1:${String(user?._id || user?.id || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const readLocalMasteryForModule = (modId) => {
-        if (typeof window === 'undefined' || !modId) return null;
-        try {
-            const raw = window.localStorage.getItem(localMasteryStorageKey);
-            const parsed = raw ? JSON.parse(raw) : {};
-            const entry = parsed?.[String(modId)];
-            return entry && typeof entry === 'object' ? entry : null;
-        } catch (_) {
-            return null;
-        }
-    };
-    const getLocalDayKey = (date = new Date()) => {
-        const y = date.getFullYear();
-        const m = String(date.getMonth() + 1).padStart(2, '0');
-        const d = String(date.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    };
-
-    const mergeMasterySnapshots = (serverMp, localMp) => {
-        const s = serverMp && typeof serverMp === 'object' ? serverMp : {};
-        const l = localMp && typeof localMp === 'object' ? localMp : {};
-        const mergedLevels = { ...(s.tierLevels || {}) };
-        Object.entries(l.tierLevels || {}).forEach(([k, v]) => {
-            mergedLevels[k] = { ...(mergedLevels[k] || {}), ...(v || {}) };
-        });
-        const mergedDates = { ...(s.tierLevelDates || {}) };
-        Object.entries(l.tierLevelDates || {}).forEach(([k, v]) => {
-            const base = { ...(mergedDates[k] || {}) };
-            Object.entries(v || {}).forEach(([lvl, day]) => {
-                if (!day) return;
-                if (!base[lvl] || String(day) < String(base[lvl])) base[lvl] = String(day);
-            });
-            mergedDates[k] = base;
-        });
-        return {
-            learned: {}, validated: {}, errors: {}, halfGames: {}, finalPassed: {}, attempts: 0,
-            ...s,
-            ...l,
-            tierLevels: mergedLevels,
-            tierLevelDates: mergedDates
-        };
-    };
-
-    const [masteryPath, setMasteryPath] = useState(() => mergeMasterySnapshots(
-        module?.completion?.masteryPath,
-        readLocalMasteryForModule(module?._id)
-    ));
+    const saveQueueRef = useRef(Promise.resolve());
+    const [masteryPath, setMasteryPath] = useState(() => initialMergedMastery);
     const masteryPathRef = useRef(masteryPath);
     useEffect(() => { masteryPathRef.current = masteryPath; }, [masteryPath]);
     const [masteryRun, setMasteryRun] = useState(null);
@@ -1097,7 +1109,7 @@ export default function LearningWorkspace({ module: initialModule, user, onQuit 
     const [masteryFeedback, setMasteryFeedback] = useState('');
 
     useEffect(() => {
-        const nextMp = mergeMasterySnapshots(
+        const nextMp = mergeMasteryObjects(
             module?.completion?.masteryPath,
             readLocalMasteryForModule(module?._id)
         );
@@ -2515,17 +2527,28 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             const raw = window.localStorage.getItem(localMasteryStorageKey);
             const parsed = raw ? JSON.parse(raw) : {};
             const all = parsed && typeof parsed === 'object' ? parsed : {};
-            all[String(module._id)] = nextMp;
+            all[String(module._id)] = mergeMasteryObjects(all[String(module._id)], nextMp);
             window.localStorage.setItem(localMasteryStorageKey, JSON.stringify(all));
         } catch (_) {}
     };
 
-    const saveProgress = async (payload) => {
+    const flushSaveQueue = async () => {
+        try {
+            await saveQueueRef.current;
+        } catch (_) {}
+    };
+
+    const saveProgress = (payload = {}) => {
         const studentId = String(user?._id || user?.id || '').trim();
-        const mpToSave = payload?.masteryPath || masteryPathRef.current;
-        if (mpToSave && typeof mpToSave === 'object') saveLocalMasteryMirror(mpToSave);
+        const mpToSave = payload?.masteryPath
+            ? mergeMasteryObjects(masteryPathRef.current, payload.masteryPath)
+            : masteryPathRef.current;
+        if (mpToSave && typeof mpToSave === 'object') {
+            masteryPathRef.current = mpToSave;
+            saveLocalMasteryMirror(mpToSave);
+        }
         if (user?.isVisitor || user?.isVisitorPreview || !/^[0-9a-fA-F]{24}$/.test(studentId)) {
-            return;
+            return Promise.resolve({ ok: true, preview: true });
         }
         const sheetTimesMs = { ...(sheetTimesRef.current || {}) };
         if (currentStep?.type === 'sheet') {
@@ -2533,26 +2556,67 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             const base = Math.max(0, Number(sheetTimesMs[currentSheetKey] || 0));
             sheetTimesMs[currentSheetKey] = Math.max(base, sheetReadMs, base + running);
         }
-        await fetch('/api/eleve/learning/progress', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                moduleId: module._id,
-                studentId,
-                sheetTimesMs,
-                validatedStepIndexes: [...validated],
-                ...(mpToSave && typeof mpToSave === 'object' ? { masteryPath: mpToSave } : {}),
-                ...payload
-            })
-        });
+        const bodyObj = {
+            moduleId: module._id,
+            studentId,
+            sheetTimesMs,
+            validatedStepIndexes: [...validated],
+            ...payload,
+            ...(mpToSave && typeof mpToSave === 'object' ? { masteryPath: mpToSave } : {})
+        };
+        const bodyJson = JSON.stringify(bodyObj);
+        const allowKeepalive = bodyJson.length < 55000;
+
+        const runAttempt = async () => {
+            let lastErr = null;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                try {
+                    const response = await fetch('/api/eleve/learning/progress', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: bodyJson,
+                        ...(allowKeepalive ? { keepalive: true } : {})
+                    });
+                    const data = await response.json().catch(() => ({}));
+                    if (!response.ok) {
+                        const err = new Error(data?.error || `HTTP ${response.status}`);
+                        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                            throw err;
+                        }
+                        lastErr = err;
+                    } else {
+                        invalidateActivityCache('/api/eleve/learning/list/');
+                        if (data?.completion?.masteryPath && typeof data.completion.masteryPath === 'object') {
+                            const mergedFromServer = mergeMasteryObjects(data.completion.masteryPath, masteryPathRef.current);
+                            masteryPathRef.current = mergedFromServer;
+                            saveLocalMasteryMirror(mergedFromServer);
+                        }
+                        return data;
+                    }
+                } catch (err) {
+                    lastErr = err;
+                }
+                if (attempt < 2) {
+                    await new Promise((resolve) => window.setTimeout(resolve, 350 * (attempt + 1)));
+                }
+            }
+            throw lastErr || new Error('Sauvegarde réseau impossible');
+        };
+
+        const queued = saveQueueRef.current.catch(() => {}).then(runAttempt);
+        saveQueueRef.current = queued.catch(() => {});
+        return queued;
     };
 
     const persistMasteryPath = async (next) => {
-        masteryPathRef.current = next;
-        setMasteryPath(next);
-        saveLocalMasteryMirror(next);
-        try { await saveProgress({ masteryPath: next }); } catch (_) {
-            setMasteryFeedback('Ta progression est gardée sur cet écran, mais la sauvegarde réseau a échoué.');
+        const merged = mergeMasteryObjects(masteryPathRef.current, next);
+        masteryPathRef.current = merged;
+        setMasteryPath(merged);
+        saveLocalMasteryMirror(merged);
+        try {
+            await saveProgress({ masteryPath: merged });
+        } catch (_) {
+            setMasteryFeedback('Ta progression est gardée sur cet appareil et sera renvoyée au serveur dès que possible.');
         }
     };
 
@@ -2921,9 +2985,18 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         setValidated(next);
         setGateHint('');
         setLearningVictory(null);
-        const isLast = stepIndex >= steps.length - 1;
+        const isVirtualReview = Boolean(module?._isPartReview || module?._isChapterReview);
+        const isLast = isVirtualReview || stepIndex >= steps.length - 1;
         setSaving(true);
         try {
+            await flushSaveQueue();
+            if (isVirtualReview) {
+                await saveProgress({ masteryPath: masteryPathRef.current });
+                speakAiText('Bravo, tu as terminé cette interrogation.');
+                if (!silent) alert('Interrogation validée ✅');
+                onQuit();
+                return;
+            }
             if (isLast) {
                 await saveProgress({ currentStep: steps.length, completed: true, validatedStepIndexes: [...next] });
                 speakAiText('Bravo, tu as terminé cette séquence.');
@@ -3024,6 +3097,12 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         if (failed.length === 0) {
             updateCurrentQuizState((state) => ({ ...state, results: nextResults, stage: 'complete' }));
             const hasFillBlank = questionItems.some((item) => item.validationType === 'fill_blanks');
+            const verifiedLevel = requestedDifficulty === 'hard'
+                ? 'hard'
+                : requestedDifficulty === 'easy'
+                    ? 'easy'
+                    : (String(currentStep?.learningDifficulty || '') === 'hard' ? 'hard' : 'medium');
+            recordTierLevelPassed(currentStep, verifiedLevel);
             awardLearningStars(`success:${currentQuizKey}`, hasFillBlank ? 40 : 10);
             await finishQuestionPage();
             return;
@@ -3549,27 +3628,139 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         return String(stepObj?.id || '');
     };
 
+    const resolveStableTierKeyForStep = (stepObj) => {
+        if (module?._isPartReview || module?._isChapterReview) return '';
+        const linkedSheet = (() => {
+            if (stepObj?.type === 'sheet') return stepObj;
+            const byAuto = String(stepObj?.autoLinkedSheetId || '').trim();
+            if (byAuto) {
+                const found = steps.find((s) => s?.type === 'sheet' && String(s?.id || '') === byAuto);
+                if (found) return found;
+            }
+            if (linkedSheetStepIndex >= 0 && steps[linkedSheetStepIndex]?.type === 'sheet') {
+                return steps[linkedSheetStepIndex];
+            }
+            return null;
+        })();
+        const secId = String(linkedSheet?.sectionId || stepObj?.sectionId || module?._lessonSectionId || '').trim();
+        const tIdx = Number(linkedSheet?.tierIndex || stepObj?.tierIndex || 0);
+        return buildStableTierKey(secId, tIdx);
+    };
+
+    const checkAllPartBlocksDone = (tierLevelsMap, stepObj, level = 'easy') => {
+        if (module?._isPartReview || module?._isChapterReview) return false;
+        const targetSecId = String(stepObj?.sectionId || module?._lessonSectionId || '').trim();
+        const sectionSheets = steps.filter((s) => (
+            s?.type === 'sheet'
+            && s?.isGeneralSheetMaster !== true
+            && s?.informationalOnly !== true
+            && (!targetSecId || String(s?.sectionId || '') === targetSecId)
+        ));
+        if (sectionSheets.length < 2) return false;
+        return sectionSheets.every((sh) => isTierBlockValidated(
+            tierLevelsMap,
+            { id: String(sh.id || ''), altKey: buildStableTierKey(sh.sectionId || targetSecId, sh.tierIndex) },
+            level
+        ));
+    };
+
     const recordTierLevelPassed = (stepObj, level = 'easy') => {
         const tierKey = resolveTierKeyForStep(stepObj);
-        if (!tierKey) return;
+        if (!tierKey) return { allPartBlocksDone: false };
+        const stableKey = resolveStableTierKeyForStep(stepObj);
         const currentMp = masteryPathRef.current && typeof masteryPathRef.current === 'object' ? masteryPathRef.current : {};
         const prevLevelsAll = currentMp.tierLevels && typeof currentMp.tierLevels === 'object' ? currentMp.tierLevels : {};
-        const prevTierLevels = prevLevelsAll[tierKey] && typeof prevLevelsAll[tierKey] === 'object' ? prevLevelsAll[tierKey] : {};
-        if (prevTierLevels[level] === true) return;
         const prevDatesAll = currentMp.tierLevelDates && typeof currentMp.tierLevelDates === 'object' ? currentMp.tierLevelDates : {};
-        const prevTierDates = prevDatesAll[tierKey] && typeof prevDatesAll[tierKey] === 'object' ? prevDatesAll[tierKey] : {};
         const todayKey = getLocalDayKey();
-        void persistMasteryPath({
-            ...currentMp,
-            tierLevels: {
-                ...prevLevelsAll,
-                [tierKey]: { ...prevTierLevels, [level]: true }
-            },
-            tierLevelDates: {
-                ...prevDatesAll,
-                [tierKey]: { ...prevTierDates, [level]: prevTierDates[level] || todayKey }
-            }
+
+        const keysToMark = [tierKey, ...(stableKey && stableKey !== tierKey ? [stableKey] : [])];
+        const nextLevelsAll = { ...prevLevelsAll };
+        const nextDatesAll = { ...prevDatesAll };
+        let changed = false;
+
+        keysToMark.forEach((k) => {
+            const prevTierLevels = nextLevelsAll[k] && typeof nextLevelsAll[k] === 'object' ? nextLevelsAll[k] : {};
+            const prevTierDates = nextDatesAll[k] && typeof nextDatesAll[k] === 'object' ? nextDatesAll[k] : {};
+            if (prevTierLevels[level] !== true) changed = true;
+            nextLevelsAll[k] = { ...prevTierLevels, [level]: true };
+            nextDatesAll[k] = { ...prevTierDates, [level]: prevTierDates[level] || todayKey };
         });
+
+        let nextPartReviews = currentMp.partReviews && typeof currentMp.partReviews === 'object' ? { ...currentMp.partReviews } : undefined;
+        let nextPartReviewDates = currentMp.partReviewDates && typeof currentMp.partReviewDates === 'object' ? { ...currentMp.partReviewDates } : undefined;
+        if (module?._isPartReview && module?._partReviewSectionId) {
+            const partSecId = String(module._partReviewSectionId).trim();
+            nextPartReviews = nextPartReviews || {};
+            nextPartReviewDates = nextPartReviewDates || {};
+            if (nextPartReviews[partSecId]?.[level] !== true) changed = true;
+            nextPartReviews[partSecId] = { ...(nextPartReviews[partSecId] || {}), [level]: true };
+            nextPartReviewDates[partSecId] = {
+                ...(nextPartReviewDates[partSecId] || {}),
+                [level]: nextPartReviewDates[partSecId]?.[level] || todayKey
+            };
+        }
+
+        const nextMp = {
+            ...currentMp,
+            tierLevels: nextLevelsAll,
+            tierLevelDates: nextDatesAll,
+            ...(nextPartReviews ? { partReviews: nextPartReviews } : {}),
+            ...(nextPartReviewDates ? { partReviewDates: nextPartReviewDates } : {})
+        };
+        if (changed) {
+            void persistMasteryPath(nextMp);
+        }
+        return {
+            allPartBlocksDone: checkAllPartBlocksDone(nextLevelsAll, stepObj, level),
+            nextMp
+        };
+    };
+
+    const launchPartReviewFromVictory = async () => {
+        if (saving) return;
+        const lvl = learningVictory?.level || requestedDifficulty || 'easy';
+        const targetSecId = String(currentStep?.sectionId || module?._lessonSectionId || '').trim();
+        const sectionStepsForPart = targetSecId
+            ? allModuleSteps.filter((s) => !s?.sectionId || String(s.sectionId) === targetSecId)
+            : allModuleSteps;
+        const partLesson = buildPartReviewLesson(
+            {
+                ...module,
+                _lessonSectionId: targetSecId || module?._lessonSectionId || String(module?._id || 'part'),
+                steps: sectionStepsForPart
+            },
+            lvl
+        );
+        if (!partLesson) {
+            void finishQuestionPage({ silent: true });
+            return;
+        }
+        setSaving(true);
+        try {
+            await flushSaveQueue();
+        } finally {
+            setSaving(false);
+        }
+        setEasyQuizSelections({});
+        setEasyQuizWrongChoices({});
+        setEasyQuizCursor({});
+        setFillCardCompleted({});
+        setFillCardFeedback({});
+        setFillCardCursor({});
+        setFillDifficultyOverride({});
+        setExerciseMaxDifficulty({});
+        setQuizStates({});
+        learningHeartsRef.current = 3;
+        setLearningHearts(3);
+        setLearningGameOver(false);
+        setLearningVictory(null);
+        setLeaveConfirmModal(null);
+        setGateHint('');
+        setModule({
+            ...partLesson,
+            completion: { ...(module?.completion || {}), masteryPath: masteryPathRef.current }
+        });
+        setStepIndex(1);
     };
 
     const toggleReadSheetAloud = async () => {
@@ -3634,7 +3825,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         if (linkedQuestionStepIndex >= 0) {
             const targetStep = steps[linkedQuestionStepIndex];
             const targetKey = String(targetStep?.id || linkedQuestionStepIndex);
-            const effectiveStart = (level === 'easy' && !linkedQuestionHasEasy) ? 'medium' : level;
+            const effectiveStart = level;
             setFillDifficultyOverride((prev) => ({ ...prev, [targetKey]: effectiveStart }));
             setExerciseMaxDifficulty((prev) => ({ ...prev, [targetKey]: effectiveStart }));
             setEasyQuizSelections((prev) => ({ ...prev, [targetKey]: {}, [`${targetKey}::medium`]: {} }));
@@ -3913,6 +4104,8 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             )}
             {learningVictory && (() => {
                 const lvl = learningVictory.level || 'easy';
+                const isPartReviewVictory = Boolean(learningVictory.isPartReview || module?._isPartReview);
+                const canLaunchPartReview = Boolean(learningVictory.canLaunchPartReview) && !isPartReviewVictory && !module?._isChapterReview;
                 const theme = lvl === 'hard'
                     ? { border: 'border-violet-300', title: 'text-violet-600', btn: 'bg-violet-600 hover:bg-violet-700', label: 'Difficile' }
                     : lvl === 'medium'
@@ -3921,9 +4114,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 return (
                     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 px-5 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="learning-victory-title">
                         <div className={`w-full max-w-sm rounded-[2rem] border-4 ${theme.border} bg-white p-7 text-center shadow-2xl`}>
-                            <div className="mb-3 text-6xl" aria-hidden="true">🏆</div>
+                            <div className="mb-3 text-6xl" aria-hidden="true">{isPartReviewVictory ? '🌟' : '🏆'}</div>
                             <h2 id="learning-victory-title" className={`text-4xl font-black uppercase tracking-tight ${theme.title}`}>
-                                Victoire !
+                                {isPartReviewVictory ? 'Partie maîtrisée !' : 'Victoire !'}
                             </h2>
                             <div className="mt-3 flex items-center justify-center gap-1.5 text-2xl" aria-hidden="true">
                                 {Array.from({ length: 3 }, (_, idx) => (
@@ -3933,24 +4126,41 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 ))}
                             </div>
                             <p className="mt-3 text-base font-bold text-slate-600">
-                                Bravo ! Tu as réussi le niveau {theme.label}.
+                                {isPartReviewVictory
+                                    ? `Bravo ! Tu as réussi l’interrogation sur toute la partie en niveau ${theme.label}.`
+                                    : canLaunchPartReview
+                                        ? `Bravo ! Tu as validé tous les blocs de cette partie en niveau ${theme.label}.`
+                                        : `Bravo ! Tu as réussi le niveau ${theme.label}.`}
                             </p>
+                            {canLaunchPartReview && (
+                                <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => { void launchPartReviewFromVictory(); }}
+                                    className="mt-6 w-full rounded-2xl bg-indigo-600 px-5 py-4 text-base font-black uppercase tracking-wide text-white shadow-lg transition hover:bg-indigo-700 active:scale-95 disabled:opacity-60"
+                                >
+                                    🎯 Être interrogé sur toute la partie
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 disabled={saving}
                                 onClick={() => { void finishQuestionPage({ silent: true }); }}
-                                className={`mt-7 w-full rounded-2xl ${theme.btn} px-6 py-4 text-xl font-black uppercase text-white shadow-lg transition active:scale-95 disabled:opacity-60`}
+                                className={`${canLaunchPartReview ? 'mt-3' : 'mt-7'} w-full rounded-2xl ${theme.btn} px-6 py-4 text-xl font-black uppercase text-white shadow-lg transition active:scale-95 disabled:opacity-60`}
                             >
-                                {learningVictory.isLastStep ? 'Continuer' : 'Étape suivante'}
+                                {isPartReviewVictory ? 'Terminer' : (learningVictory.isLastStep ? 'Continuer' : 'Étape suivante')}
                             </button>
-                            {linkedSheetStepIndex >= 0 && (
+                            {linkedSheetStepIndex >= 0 && !isPartReviewVictory && (
                                 <button
                                     type="button"
-                                    onClick={() => {
+                                    disabled={saving}
+                                    onClick={async () => {
+                                        setSaving(true);
+                                        try { await flushSaveQueue(); } finally { setSaving(false); }
                                         setLearningVictory(null);
                                         setStepIndex(linkedSheetStepIndex);
                                     }}
-                                    className="mt-3 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-black text-slate-600 transition hover:bg-slate-100"
+                                    className="mt-3 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-black text-slate-600 transition hover:bg-slate-100 disabled:opacity-60"
                                 >
                                     ← Revenir à la fiche
                                 </button>
@@ -4049,7 +4259,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             />
                         ) : isTieredLessonSheet ? (() => {
                             const tierKey = String(currentStep.id || '');
-                            const tierLevels = masteryPath.tierLevels?.[tierKey] || {};
+                            const stableKey = buildStableTierKey(currentStep.sectionId || module?._lessonSectionId, currentStep.tierIndex);
+                            const tierLevels = {
+                                ...(stableKey ? (masteryPath.tierLevels?.[stableKey] || {}) : {}),
+                                ...(masteryPath.tierLevels?.[tierKey] || {})
+                            };
                             return (
                                 <div className="space-y-4">
                                     {/* Barre supérieure : Lire, Chanson, Vidéo */}
@@ -5001,10 +5215,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             const nextAnsweredCount = quizQuestions.filter((q, idx) => isQuizQuestionAnswered(q, idx, nextSelections)).length;
                             const nextIdx = findNextUnansweredQuizIdx(nextSelections, cursor);
                             if (nextAnsweredCount >= quizQuestions.length) {
-                                recordTierLevelPassed(currentStep, 'easy');
+                                const resTier = recordTierLevelPassed(currentStep, 'easy');
                                 awardLearningStars(`easy-quiz:${stepKey}`, 20);
                                 window.setTimeout(() => {
-                                    setLearningVictory({ level: 'easy', stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                    setLearningVictory({
+                                        level: 'easy',
+                                        stepKey,
+                                        isLastStep: stepIndex >= steps.length - 1,
+                                        canLaunchPartReview: Boolean(resTier?.allPartBlocksDone),
+                                        isPartReview: Boolean(module?._isPartReview)
+                                    });
                                 }, 450);
                             } else if (nextIdx >= 0 && nextIdx !== cursor) {
                                 window.setTimeout(() => {
@@ -5230,7 +5450,12 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                                     {modeChip.label}
                                                 </span>
                                                 <span className="text-xs font-black text-slate-500">
-                                                    {currentStep.tierIndex ? `Tiers ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : ''}Question {questionIndex + 1} / {totalQuestions}
+                                                    {module?._isPartReview
+                                                        ? '🎯 Toute la partie · '
+                                                        : module?._isChapterReview
+                                                            ? '📚 Tout le chapitre · '
+                                                            : (currentStep.tierIndex ? `Bloc ${currentStep.tierIndex}/${currentStep.tierTotal || 3} · ` : '')}
+                                                    Question {questionIndex + 1} / {totalQuestions}
                                                 </span>
                                             </div>
                                             <div className="mb-4 h-2 w-full overflow-hidden rounded-full bg-slate-100">
@@ -5289,10 +5514,16 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             const nextAnsweredCount = activePreciseQuestions.filter((q, idx) => isPreciseQuestionAnswered(q, idx, nextSelections)).length;
                                             const nextIdx = findNextUnansweredPreciseIdx(nextSelections, cursor);
                                             if (nextAnsweredCount >= activePreciseQuestions.length) {
-                                                recordTierLevelPassed(currentStep, effectiveMode);
+                                                const resTier = recordTierLevelPassed(currentStep, effectiveMode);
                                                 awardLearningStars(`${effectiveMode}-done:${stepKey}`, isMediumPrecise ? 30 : 20);
                                                 window.setTimeout(() => {
-                                                    setLearningVictory({ level: effectiveMode, stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                                    setLearningVictory({
+                                                        level: effectiveMode,
+                                                        stepKey,
+                                                        isLastStep: stepIndex >= steps.length - 1,
+                                                        canLaunchPartReview: Boolean(resTier?.allPartBlocksDone),
+                                                        isPartReview: Boolean(module?._isPartReview)
+                                                    });
                                                 }, 450);
                                             } else if (nextIdx >= 0 && nextIdx !== cursor) {
                                                 window.setTimeout(() => {
@@ -5458,11 +5689,19 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                     const advanceOrFinishCard = (nextCompletedMap) => {
                                         const allDone = cards.every((c) => nextCompletedMap[c.cardId] === true);
                                         if (allDone) {
-                                            const passedLevel = effectiveMode === 'hard' ? 'hard' : 'medium';
-                                            recordTierLevelPassed(currentStep, passedLevel);
+                                            const passedLevel = effectiveMode === 'hard'
+                                                ? 'hard'
+                                                : (effectiveMode === 'easy' || requestedDifficulty === 'easy' ? 'easy' : 'medium');
+                                            const resTier = recordTierLevelPassed(currentStep, passedLevel);
                                             awardLearningStars(`success:${currentQuizKey}`, 40);
                                             window.setTimeout(() => {
-                                                setLearningVictory({ level: passedLevel, stepKey, isLastStep: stepIndex >= steps.length - 1 });
+                                                setLearningVictory({
+                                                    level: passedLevel,
+                                                    stepKey,
+                                                    isLastStep: stepIndex >= steps.length - 1,
+                                                    canLaunchPartReview: Boolean(resTier?.allPartBlocksDone),
+                                                    isPartReview: Boolean(module?._isPartReview)
+                                                });
                                             }, 450);
                                         } else {
                                             const nextIdx = cards.findIndex((c, idx) => idx > cursor && !nextCompletedMap[c.cardId]);
