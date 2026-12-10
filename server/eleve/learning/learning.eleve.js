@@ -1068,6 +1068,28 @@ const mergeMasteryPathServer = (baseMp = null, incomingMp = null) => {
         ...(b && typeof b === 'object' ? b : {})
     });
 
+    const mergeMissedQuestions = (a, b) => {
+        const out = {};
+        const apply = (src) => {
+            if (!src || typeof src !== 'object') return;
+            Object.entries(src).forEach(([k, v]) => {
+                if (!k || !v || typeof v !== 'object') return;
+                const prev = out[k];
+                const prevAt = String(prev?.updatedAt || '');
+                const nextAt = String(v?.updatedAt || '');
+                if (!prev || nextAt >= prevAt) {
+                    out[k] = {
+                        ...v,
+                        count: Math.max(0, Number(v.count || 0))
+                    };
+                }
+            });
+        };
+        apply(a);
+        apply(b);
+        return out;
+    };
+
     const baseScore = Number(base.difficultyScore);
     const incScore = Number(inc.difficultyScore);
     const mergedScore = Number.isFinite(baseScore) || Number.isFinite(incScore)
@@ -1083,6 +1105,7 @@ const mergeMasteryPathServer = (baseMp = null, incomingMp = null) => {
         finalPassed: mergeBoolMapTrueWins(base.finalPassed, inc.finalPassed),
         errors: mergeObjMap(base.errors, inc.errors),
         wordsToLearn: mergeObjMap(base.wordsToLearn, inc.wordsToLearn),
+        missedQuestions: mergeMissedQuestions(base.missedQuestions, inc.missedQuestions),
         studentSunoSongs: mergeObjMap(base.studentSunoSongs, inc.studentSunoSongs),
         attempts: Math.max(Number(base.attempts || 0), Number(inc.attempts || 0)),
         ...(mergedScore !== undefined ? { difficultyScore: mergedScore } : {}),

@@ -612,7 +612,10 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                             if (lastOpenedLessonId && lastOpenedLessonId !== lid && !window.confirm('Veux-tu changer de fiche ?')) return;
                                             setLastOpenedLessonId(lid);
                                             if (modes[mode]?.awaitingFinalTest) {
-                                                const partLesson = buildPartReviewLesson(lesson, mode, { maxQuestions: PART_REVIEW_QUESTION_COUNT });
+                                                const partLesson = buildPartReviewLesson(lesson, mode, {
+                                                    maxQuestions: PART_REVIEW_QUESTION_COUNT,
+                                                    masteryPath: lesson.completion?.masteryPath
+                                                });
                                                 if (partLesson) {
                                                     setSelected(partLesson);
                                                     return;

@@ -98,6 +98,28 @@ export const mergeMasteryObjects = (serverMp, localMp) => {
         ? Math.max(Number.isFinite(sScore) ? sScore : 0, Number.isFinite(lScore) ? lScore : 0)
         : undefined;
 
+    const mergeMissedQuestions = (a, b) => {
+        const out = {};
+        const apply = (src) => {
+            if (!src || typeof src !== 'object') return;
+            Object.entries(src).forEach(([k, v]) => {
+                if (!k || !v || typeof v !== 'object') return;
+                const prev = out[k];
+                const prevAt = String(prev?.updatedAt || '');
+                const nextAt = String(v?.updatedAt || '');
+                if (!prev || nextAt >= prevAt) {
+                    out[k] = {
+                        ...v,
+                        count: Math.max(0, Number(v.count || 0))
+                    };
+                }
+            });
+        };
+        apply(a);
+        apply(b);
+        return out;
+    };
+
     return {
         learned: {},
         validated: {},
@@ -113,6 +135,7 @@ export const mergeMasteryObjects = (serverMp, localMp) => {
         finalPassed: mergeBoolMapTrueWins(s.finalPassed, l.finalPassed),
         errors: { ...(s.errors || {}), ...(l.errors || {}) },
         wordsToLearn: { ...(s.wordsToLearn || {}), ...(l.wordsToLearn || {}) },
+        missedQuestions: mergeMissedQuestions(s.missedQuestions, l.missedQuestions),
         studentSunoSongs: { ...(s.studentSunoSongs || {}), ...(l.studentSunoSongs || {}) },
         attempts: Math.max(Number(s.attempts || 0), Number(l.attempts || 0)),
         ...(mergedScore !== undefined ? { difficultyScore: mergedScore } : {}),
@@ -169,6 +192,25 @@ export const getTierBlockDay = (tierLevelDates = {}, entry, modeKey = 'easy') =>
 
 export const PART_REVIEW_QUESTION_COUNT = 6;
 
+export const makeMissedQuestionKey = (mode = 'easy', rawText = '') => {
+    const cleanMode = String(mode || 'easy').trim().toLowerCase();
+    const cleanText = String(rawText || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .slice(0, 140);
+    if (!cleanText) return '';
+    return `${cleanMode}::${cleanText}`;
+};
+
+export const getMissedQuestionCount = (masteryPath = {}, mode = 'easy', rawText = '') => {
+    const key = makeMissedQuestionKey(mode, rawText);
+    if (!key) return 0;
+    return Math.max(0, Number(masteryPath?.missedQuestions?.[key]?.count || 0));
+};
+
 export const shuffleArray = (items = []) => {
     const arr = Array.isArray(items) ? [...items] : [];
     for (let i = arr.length - 1; i > 0; i -= 1) {
@@ -180,28 +222,57 @@ export const shuffleArray = (items = []) => {
 
 /**
  * Pioche jusqu'à `maxCount` éléments de façon équilibrée sur tous les blocs
- * (au moins 1 par bloc quand c'est possible), puis mélange l'ordre final.
+ * en donnant la PRIORITÉ aux éléments mal répondus (`getPriority(item) > 0`),
+ * puis mélange l'ordre final.
  */
-export const sampleBalancedRandom = (buckets = [], maxCount = PART_REVIEW_QUESTION_COUNT) => {
-    const cleanBuckets = (Array.isArray(buckets) ? buckets : [])
-        .map((bucket) => shuffleArray(Array.isArray(bucket) ? bucket : []))
-        .filter((bucket) => bucket.length > 0);
-    if (cleanBuckets.length === 0) return [];
+export const sampleBalancedRandom = (buckets = [], maxCount = PART_REVIEW_QUESTION_COUNT, getPriority = null) => {
     const target = Math.max(1, Number(maxCount) || PART_REVIEW_QUESTION_COUNT);
+    const priorityFn = typeof getPriority === 'function' ? getPriority : () => 0;
+
+    const cleanBuckets = (Array.isArray(buckets) ? buckets : [])
+        .map((bucket) => {
+            const shuffled = shuffleArray(Array.isArray(bucket) ? bucket : []);
+            const priorityItems = shuffled
+                .filter((item) => Number(priorityFn(item) || 0) > 0)
+                .sort((a, b) => Number(priorityFn(b) || 0) - Number(priorityFn(a) || 0));
+            const regularItems = shuffled.filter((item) => Number(priorityFn(item) || 0) <= 0);
+            return { priorityItems, regularItems };
+        })
+        .filter((b) => b.priorityItems.length > 0 || b.regularItems.length > 0);
+
+    if (cleanBuckets.length === 0) return [];
+
     const orderedBuckets = shuffleArray(cleanBuckets);
     const picked = [];
-    let round = 0;
+
+    // 1. D'abord, inclure prioritairement les questions mal répondues (en round-robin par bloc)
+    let pRound = 0;
     while (picked.length < target) {
-        let addedInRound = false;
+        let added = false;
         for (let b = 0; b < orderedBuckets.length && picked.length < target; b += 1) {
-            if (round < orderedBuckets[b].length) {
-                picked.push(orderedBuckets[b][round]);
-                addedInRound = true;
+            if (pRound < orderedBuckets[b].priorityItems.length) {
+                picked.push(orderedBuckets[b].priorityItems[pRound]);
+                added = true;
             }
         }
-        if (!addedInRound) break;
-        round += 1;
+        if (!added) break;
+        pRound += 1;
     }
+
+    // 2. Ensuite, compléter jusqu'à `target` en round-robin équilibré sur les autres questions des blocs
+    let rRound = 0;
+    while (picked.length < target) {
+        let added = false;
+        for (let b = 0; b < orderedBuckets.length && picked.length < target; b += 1) {
+            if (rRound < orderedBuckets[b].regularItems.length) {
+                picked.push(orderedBuckets[b].regularItems[rRound]);
+                added = true;
+            }
+        }
+        if (!added) break;
+        rRound += 1;
+    }
+
     return shuffleArray(picked);
 };
 
@@ -302,8 +373,23 @@ export const buildPartReviewLesson = (lesson, requestedDifficulty = 'easy', opti
         }
     });
 
-    const easyQuestions = sampleBalancedRandom([...easyBucketsMap.values()], maxQuestions);
-    const mediumQuestions = sampleBalancedRandom([...mediumBucketsMap.values()], maxQuestions);
+    const masteryPath = options?.masteryPath || lesson?.completion?.masteryPath || {};
+    const easyQuestions = sampleBalancedRandom(
+        [...easyBucketsMap.values()],
+        maxQuestions,
+        (q) => getMissedQuestionCount(masteryPath, 'easy', q?.question)
+    ).map((q) => ({
+        ...q,
+        _wasPreviouslyMissed: getMissedQuestionCount(masteryPath, 'easy', q?.question) > 0
+    }));
+    const mediumQuestions = sampleBalancedRandom(
+        [...mediumBucketsMap.values()],
+        maxQuestions,
+        (q) => getMissedQuestionCount(masteryPath, 'medium', q?.question)
+    ).map((q) => ({
+        ...q,
+        _wasPreviouslyMissed: getMissedQuestionCount(masteryPath, 'medium', q?.question) > 0
+    }));
 
     if (easyQuestions.length === 0 && mediumQuestions.length === 0 && fillPairs.length === 0) return null;
 

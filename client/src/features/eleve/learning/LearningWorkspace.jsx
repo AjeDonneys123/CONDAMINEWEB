@@ -11,7 +11,9 @@ import {
     buildPartReviewLesson,
     buildStableTierKey,
     getLocalDayKey,
+    getMissedQuestionCount,
     isTierBlockValidated,
+    makeMissedQuestionKey,
     mergeMasteryObjects,
     sampleBalancedRandom
 } from './learningPartReview';
@@ -2623,6 +2625,39 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         }
     };
 
+    const recordMissedQuestion = (mode = 'easy', rawText = '') => {
+        const key = makeMissedQuestionKey(mode, rawText);
+        if (!key) return;
+        const currentMp = masteryPathRef.current && typeof masteryPathRef.current === 'object' ? masteryPathRef.current : {};
+        const prevMap = currentMp.missedQuestions && typeof currentMp.missedQuestions === 'object' ? currentMp.missedQuestions : {};
+        const prevCount = Math.max(0, Number(prevMap[key]?.count || 0));
+        const nextMissed = {
+            ...prevMap,
+            [key]: {
+                count: prevCount + 1,
+                updatedAt: new Date().toISOString()
+            }
+        };
+        void persistMasteryPath({ ...currentMp, missedQuestions: nextMissed });
+    };
+
+    const markMissedQuestionResolved = (mode = 'easy', rawText = '') => {
+        if (!module?._isPartReview) return;
+        const key = makeMissedQuestionKey(mode, rawText);
+        if (!key) return;
+        const currentMp = masteryPathRef.current && typeof masteryPathRef.current === 'object' ? masteryPathRef.current : {};
+        const prevMap = currentMp.missedQuestions && typeof currentMp.missedQuestions === 'object' ? currentMp.missedQuestions : {};
+        if (!(Number(prevMap[key]?.count || 0) > 0)) return;
+        const nextMissed = {
+            ...prevMap,
+            [key]: {
+                count: 0,
+                updatedAt: new Date().toISOString()
+            }
+        };
+        void persistMasteryPath({ ...currentMp, missedQuestions: nextMissed });
+    };
+
     const markPointLearned = (point) => {
         const selected = !masteryPath.learned?.[point.id];
         const next = {
@@ -2735,7 +2770,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
             const refreshedPart = buildPartReviewLesson(
                 module._sourceLessonForPartReview,
                 module.requestedDifficulty || 'easy',
-                { maxQuestions: module._partReviewMaxQuestions || PART_REVIEW_QUESTION_COUNT }
+                {
+                    maxQuestions: module._partReviewMaxQuestions || PART_REVIEW_QUESTION_COUNT,
+                    masteryPath: masteryPathRef.current
+                }
             );
             if (refreshedPart) {
                 setModule({
@@ -3752,7 +3790,10 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 steps: sectionStepsForPart
             },
             lvl,
-            { maxQuestions: PART_REVIEW_QUESTION_COUNT }
+            {
+                maxQuestions: PART_REVIEW_QUESTION_COUNT,
+                masteryPath: masteryPathRef.current
+            }
         );
         if (!partLesson) {
             void finishQuestionPage({ silent: true });
@@ -5233,6 +5274,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                         if (isAnsweredRight) return;
                         setGateHint('');
                         if (cIdx === correctIndex) {
+                            if (wrongList.length === 0) markMissedQuestionResolved('easy', quizQuestion.question);
                             const nextSelections = { ...selectedMap, [qKey]: cIdx };
                             setEasyQuizSelections((prev) => ({ ...prev, [stepKey]: nextSelections }));
                             setEasyQuizChecked((prev) => ({ ...prev, [stepKey]: false }));
@@ -5257,6 +5299,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                 }, 550);
                             }
                         } else {
+                            recordMissedQuestion('easy', quizQuestion.question);
                             if (registerLearningMistakes(1)) return;
                             setEasyQuizWrongChoices((prev) => ({
                                 ...prev,
@@ -5530,6 +5573,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         setGateHint('');
                                         if (cIdx === correctIndex) {
                                             showPepitoFeedback('correct');
+                                            if (wrongList.length === 0) markMissedQuestionResolved(effectiveMode, quizQuestion.question);
                                             const nextSelections = { ...selectedMap, [qKey]: cIdx };
                                             setEasyQuizSelections((prev) => ({
                                                 ...prev,
@@ -5557,6 +5601,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             }
                                         } else {
                                             showPepitoFeedback('incorrect');
+                                            recordMissedQuestion(effectiveMode, quizQuestion.question);
                                             if (registerLearningMistakes(1)) return;
                                             setEasyQuizWrongChoices((prev) => ({
                                                 ...prev,
@@ -5580,6 +5625,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         <div className="mx-auto max-w-2xl">
                                             {renderExerciseHeader(cursor, activePreciseQuestions.length, answeredCount, isMediumPrecise ? 'bg-blue-600' : 'bg-emerald-500')}
                                             <article key={`${preciseStateKey}_${qKey}`} className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                                                {module?._isPartReview && (quizQuestion._wasPreviouslyMissed || getMissedQuestionCount(masteryPath, effectiveMode, quizQuestion.question) > 0) && (
+                                                    <div className="mb-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-800">
+                                                        🔁 Question à revoir
+                                                    </div>
+                                                )}
                                                 <div className="mb-5 text-lg font-black leading-snug text-slate-900 sm:text-xl">
                                                     {quizQuestion.question}
                                                 </div>
@@ -5699,9 +5749,14 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         allCards.forEach((c) => {
                                             const bKey = String(c.itemId || 'block');
                                             if (!byBlock.has(bKey)) byBlock.set(bKey, []);
-                                            byBlock.get(bKey).push(c.cardId);
+                                            byBlock.get(bKey).push(c);
                                         });
-                                        sampledFillCardsRef.current[stepKey] = sampleBalancedRandom([...byBlock.values()], maxRandomCards);
+                                        const pickedCards = sampleBalancedRandom(
+                                            [...byBlock.values()],
+                                            maxRandomCards,
+                                            (c) => getMissedQuestionCount(masteryPathRef.current, effectiveMode, c.expected)
+                                        );
+                                        sampledFillCardsRef.current[stepKey] = pickedCards.map((c) => c.cardId);
                                     }
                                     const byId = new Map(allCards.map((c) => [c.cardId, c]));
                                     const picked = sampledFillCardsRef.current[stepKey].map((id) => byId.get(id)).filter(Boolean);
@@ -5761,6 +5816,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                         const isOk = evaluateFillBlankAnswer(card.blank, val);
                                         if (isOk) {
                                             showPepitoFeedback('correct');
+                                            if (!(Array.isArray(feedback?.wrongValues) && feedback.wrongValues.length > 0)) {
+                                                markMissedQuestionResolved(effectiveMode, card.expected);
+                                            }
                                             const nextCompleted = { ...completedMap, [card.cardId]: true };
                                             setFillCardCompleted((prev) => ({ ...prev, [stepKey]: nextCompleted }));
                                             setFillCardFeedback((prev) => ({
@@ -5772,6 +5830,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             advanceOrFinishCard(nextCompleted);
                                         } else {
                                             showPepitoFeedback('incorrect');
+                                            recordMissedQuestion(effectiveMode, card.expected);
                                             if (registerLearningMistakes(1)) return;
                                             const prevWrong = Array.isArray(feedback?.wrongValues) ? feedback.wrongValues : [];
                                             setFillCardFeedback((prev) => ({
@@ -5825,6 +5884,11 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                                             {renderExerciseHeader(cursor, cards.length, doneCount, effectiveMode === 'hard' ? 'bg-violet-500' : 'bg-blue-500')}
 
                                             <article key={`${stepKey}_card_${card.cardId}`} className="rounded-3xl border-2 border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                                                {module?._isPartReview && getMissedQuestionCount(masteryPath, effectiveMode, card.expected) > 0 && (
+                                                    <div className="mb-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-800">
+                                                        🔁 Mot à revoir
+                                                    </div>
+                                                )}
                                                 <div className="mb-5 text-base font-bold leading-relaxed text-slate-800 break-words sm:text-xl">
                                                     <span>{card.before}</span>
                                                     <span className={`mx-1 inline-block max-w-full rounded-xl border-2 px-2.5 py-0.5 font-black align-baseline break-words ${
