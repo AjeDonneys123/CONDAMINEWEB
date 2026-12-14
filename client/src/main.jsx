@@ -25,31 +25,53 @@ window.addEventListener('vite:preloadError', (event) => {
   } catch (_) {}
 });
 
+const topBadges = document.createElement('div');
+Object.assign(topBadges.style, {
+  position: 'fixed',
+  top: '0',
+  left: '50%',
+  transform: 'translateX(-50%)',
+  zIndex: '2147483647',
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '4px',
+  maxWidth: '80vw',
+  pointerEvents: 'none'
+});
+
+const dotBanner = document.createElement('div');
+dotBanner.textContent = 'Dot is here';
+dotBanner.lang = 'en';
+Object.assign(dotBanner.style, {
+  flexShrink: '0',
+  padding: '3px 8px',
+  borderRadius: '0 0 8px 8px',
+  background: '#6d28d9',
+  color: '#ffffff',
+  font: '700 10px/1.2 system-ui, sans-serif',
+  whiteSpace: 'nowrap'
+});
+
 const versionBadge = document.createElement('div');
 const initialCommitName = import.meta.env.VITE_APP_COMMIT_NAME || import.meta.env.VITE_APP_COMMIT || 'local';
 versionBadge.textContent = initialCommitName;
 versionBadge.setAttribute('aria-label', `Dernier commit : ${initialCommitName}`);
 versionBadge.setAttribute('title', `Dernier commit : ${initialCommitName}`);
 Object.assign(versionBadge.style, {
-  position: 'fixed',
-  top: '0',
-  left: '50%',
-  transform: 'translateX(-50%)',
-  zIndex: '2147483647',
+  minWidth: '0',
   padding: '3px 10px',
   borderRadius: '0 0 8px 8px',
   background: '#020617',
   color: '#facc15',
   font: '800 10px/1.2 monospace',
   letterSpacing: '.06em',
-  pointerEvents: 'none',
-  maxWidth: '80vw',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
   boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)'
 });
-document.body.appendChild(versionBadge);
+topBadges.append(dotBanner, versionBadge);
+document.body.appendChild(topBadges);
 
 // Récupération dynamique du nom du dernier commit
 fetch('/api/system/latest-commit')
