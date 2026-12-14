@@ -2596,6 +2596,9 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                             masteryPathRef.current = mergedFromServer;
                             saveLocalMasteryMirror(mergedFromServer);
                         }
+                        if (data?.achievementFlame?.awarded) {
+                            window.dispatchEvent(new CustomEvent('condaweb:achievement-flame', { detail: { count: Number(data.achievementFlame.count || 0) } }));
+                        }
                         return data;
                     }
                 } catch (err) {
@@ -2882,7 +2885,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
         setSaving(true);
         try {
             if (isLast) {
-                await saveProgress({ currentStep: steps.length, completed: true, validatedStepIndexes: [...next] });
+                await saveProgress({ currentStep: steps.length, completed: true, validatedStepIndexes: [...next], completionDifficulty: effectiveMode, loginSessionId: user?.achievementSessionId || '' });
                 speakAiText('Bravo, tu as terminé cette séquence.');
                 alert('Apprentissage validé ✅');
                 onQuit();
@@ -3058,7 +3061,7 @@ Si tu ne peux pas ouvrir le lien externe, dis simplement que tu ne peux pas acce
                 return;
             }
             if (isLast) {
-                await saveProgress({ currentStep: steps.length, completed: true, validatedStepIndexes: [...next] });
+                await saveProgress({ currentStep: steps.length, completed: true, validatedStepIndexes: [...next], completionDifficulty: effectiveMode, loginSessionId: user?.achievementSessionId || '' });
                 speakAiText('Bravo, tu as terminé cette séquence.');
                 if (!silent) alert('Apprentissage validé ✅');
                 onQuit();

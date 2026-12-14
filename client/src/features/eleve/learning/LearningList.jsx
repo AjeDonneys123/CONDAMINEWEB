@@ -287,6 +287,7 @@ const buildChapterReviewLesson = (chapterKey, chapterTitle, chapterLessons = [])
 };
 
 export default function LearningList({ user, openItemId = '', onOpenHandled }) {
+    const unlockAllModes = /^3/.test(String(user?.currentClass || '').trim());
     const learningUrl = `/api/eleve/learning/list/${String(user._id || user.id)}${user?.isVisitorPreview ? `?forGames=1&level=${encodeURIComponent(user.currentClass || '')}` : ''}`;
     const cachedModules = readActivityCache(learningUrl);
     const [modules, setModules] = useState(() => Array.isArray(cachedModules) ? cachedModules : []);
@@ -590,10 +591,10 @@ export default function LearningList({ user, openItemId = '', onOpenHandled }) {
                                         const modes = getLessonModeStats(lesson);
                                         const shown = displayPcts[lid] || { easy: modes.easy.pct, medium: modes.medium.pct, hard: modes.hard.pct };
                                         const score = modes.total;
-                                        const dailyLockedForNewLevel = modes.completedLevelToday && score < 3;
+                                        const dailyLockedForNewLevel = !unlockAllModes && modes.completedLevelToday && score < 3;
                                         const easyDailyLocked = !modes.easy.done && dailyLockedForNewLevel;
                                         const mediumDailyLocked = !modes.medium.done && dailyLockedForNewLevel;
-                                        const hardPrereqLocked = score < 1 && !modes.hard.done;
+                                        const hardPrereqLocked = !unlockAllModes && score < 1 && !modes.hard.done;
                                         const hardDailyLocked = !hardPrereqLocked && !modes.hard.done && dailyLockedForNewLevel;
                                         const hardLocked = hardPrereqLocked || hardDailyLocked;
                                         const gamesUnlocked = modes.easy.done;

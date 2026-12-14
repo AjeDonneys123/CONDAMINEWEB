@@ -141,6 +141,9 @@ const StudentSchema = new mongoose.Schema({
     },
     isTestAccount: { type: Boolean, default: false },
     isDil: { type: Boolean, default: false },
+    achievementFlamesCount: { type: Number, default: 0, min: 0 },
+    achievementSessionId: { type: String, default: '' },
+    lastAchievementSessionId: { type: String, default: '' },
     // Total d'étoiles gagnées dans les entraînements élèves.
     trainingStars: { type: Number, default: 0, min: 0 },
     rqpTrainingPoints: { type: Number, default: 0, min: 0, max: 3 },

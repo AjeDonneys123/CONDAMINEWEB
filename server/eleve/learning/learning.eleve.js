@@ -1119,7 +1119,7 @@ const mergeMasteryPathServer = (baseMp = null, incomingMp = null) => {
 router.post('/progress', async (req, res) => {
     try {
         const LearningModule = mongoose.model('LearningModule');
-        const { moduleId, studentId, currentStep, completed = false, sheetTimesMs = {}, validatedStepIndexes = [], masteryPath = null } = req.body || {};
+        const { moduleId, studentId, currentStep, completed = false, sheetTimesMs = {}, validatedStepIndexes = [], masteryPath = null, completionDifficulty = '', loginSessionId = '' } = req.body || {};
         if (!moduleId || !studentId) return res.status(400).json({ error: 'moduleId et studentId requis' });
 
         // Mode visiteur / prévisualisation : ne pas écrire un faux ObjectId en base (évite HTTP 500 CastError).
@@ -1130,6 +1130,15 @@ router.post('/progress', async (req, res) => {
         const sid = String(studentId);
         const studentObjectId = new mongoose.Types.ObjectId(sid);
         const hasExplicitStep = currentStep !== undefined && currentStep !== null && currentStep !== '' && Number.isFinite(Number(currentStep));
+        const awardAchievementFlame = async () => {
+            if (!completed || String(completionDifficulty).toLowerCase() !== 'hard' || !String(loginSessionId).trim()) return null;
+            const rewardedStudent = await Student.findOneAndUpdate(
+                { _id: studentObjectId, achievementSessionId: String(loginSessionId), lastAchievementSessionId: { $ne: String(loginSessionId) } },
+                { $inc: { achievementFlamesCount: 1 }, $set: { lastAchievementSessionId: String(loginSessionId) } },
+                { new: true }
+            ).lean();
+            return rewardedStudent ? { awarded: true, count: Number(rewardedStudent.achievementFlamesCount || 0) } : { awarded: false };
+        };
 
         // Mises à jour atomiques sur completions afin d'éviter toute Mongoose VersionError
         // lorsque plusieurs élèves d'une même classe (ou deux requêtes rapprochées sur mobile)
@@ -1195,7 +1204,7 @@ router.post('/progress', async (req, res) => {
                     { $set: { 'completions.$': mergedEntry } }
                 );
                 if (upd.matchedCount > 0) {
-                    return res.json({ ok: true, completion: mergedEntry });
+                    return res.json({ ok: true, completion: mergedEntry, achievementFlame: await awardAchievementFlame() });
                 }
             } else {
                 const newEntry = {
@@ -1217,7 +1226,7 @@ router.post('/progress', async (req, res) => {
                     { $push: { completions: newEntry } }
                 );
                 if (upd.modifiedCount > 0) {
-                    return res.json({ ok: true, completion: newEntry });
+                    return res.json({ ok: true, completion: newEntry, achievementFlame: await awardAchievementFlame() });
                 }
             }
         }

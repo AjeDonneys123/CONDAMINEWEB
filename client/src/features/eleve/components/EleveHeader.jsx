@@ -42,6 +42,12 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
     }
   }, [user?._id, user?.id, user?.connectionDaysCount]);
   const connectionLabel = `${connectionCount} connexion${connectionCount > 1 ? 's' : ''}`;
+  const [achievementFlames, setAchievementFlames] = useState(Math.max(0, Number(user?.achievementFlamesCount || 0)));
+  useEffect(() => {
+    const update = (event) => setAchievementFlames(Math.max(0, Number(event?.detail?.count || 0)));
+    window.addEventListener('condaweb:achievement-flame', update);
+    return () => window.removeEventListener('condaweb:achievement-flame', update);
+  }, []);
 
   // --- LOGIQUE STATS ---
   const behaviorRecords = Array.isArray(user.behaviorRecords) ? user.behaviorRecords : [];
@@ -134,8 +140,9 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
   return (
     <div className="header-wrapper">
       <div className="student-global-stars" aria-label={connectionLabel} title="Jours de connexion">
-        <span>🔥</span>
-        <strong>{connectionLabel}</strong>
+        <span>🔥</span><strong>{connectionLabel}</strong>
+        <i aria-hidden="true" />
+        <span>🏆🔥</span><strong>{achievementFlames} réalisation{achievementFlames > 1 ? 's' : ''}</strong>
       </div>
       
       {punishmentAlert}
@@ -164,7 +171,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
         <div className="condaapp-mobile-context">
           <small>ESPACE ÉLÈVE</small>
           <strong>🌍 Histoire · Géographie</strong>
-          <span>🔥 {connectionLabel}</span>
+          <span>🔥 {connectionLabel} · 🏆🔥 {achievementFlames} réalisation{achievementFlames > 1 ? 's' : ''}</span>
         </div>
       </header>
 

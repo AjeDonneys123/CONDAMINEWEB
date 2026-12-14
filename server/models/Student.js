@@ -90,6 +90,9 @@ const StudentSchema = new mongoose.Schema({
     lastLogin: { type: Date, default: Date.now },
     connectionDaysCount: { type: Number, default: 0 },
     lastConnectionDay: { type: String, default: '' },
+    achievementFlamesCount: { type: Number, default: 0, min: 0 },
+    achievementSessionId: { type: String, default: '' },
+    lastAchievementSessionId: { type: String, default: '' },
     trainingStars: { type: Number, default: 0, min: 0 },
     rqpTrainingPoints: { type: Number, default: 0, min: 0, max: 3 },
     pendingCorrectionBonus: { type: mongoose.Schema.Types.Mixed, default: null }

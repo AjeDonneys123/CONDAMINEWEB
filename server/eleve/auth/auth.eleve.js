@@ -256,6 +256,7 @@ router.post('/login', async (req, res) => {
                 student.markModified('behaviorRecords');
             }
             recordStudentDailyConnection(student);
+            student.achievementSessionId = crypto.randomUUID();
             await student.save();
             const plain = student.toObject();
             return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student' } });

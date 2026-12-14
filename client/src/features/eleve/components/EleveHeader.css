@@ -19,6 +19,7 @@
 }
 .student-global-stars span { font-size: 1.3rem; }
 .student-global-stars strong { white-space: nowrap; font-weight: 950; }
+.student-global-stars i { width: 1px; height: 1.4rem; background: #fde68a; }
 
 /* TOP BAR (Identité) */
 .top-bar { display: flex; justify-content: space-between; align-items: center; background: white; padding: 1rem 2rem; border-radius: 25px; border: 2px solid #fce7f3; }
