@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import PhotoCorrectionPilot from './PhotoCorrectionPilot';
 
 const CURRENT_TERM = 2;
 
@@ -93,5 +94,6 @@ export default function CorrectionSubmit({ user }) {
     {mode === 'training' && <div className="mt-5 rounded-[28px] border-2 border-fuchsia-200 bg-white p-5 shadow-sm"><div className="flex items-center justify-between gap-3"><h2 className="text-2xl font-black text-slate-900">Rédaction / RQP</h2><span className="rounded-full bg-fuchsia-100 px-4 py-2 text-sm font-black text-fuchsia-800">{trainingPoints}/3 points</span></div><p className="mt-2 font-bold text-slate-600">Sur quel chapitre veux-tu t’entraîner ?</p><input value={chapter} onChange={(event) => setChapter(event.target.value)} placeholder="Ex. La Révolution française" className="mt-3 w-full rounded-2xl border-2 border-fuchsia-200 p-4 text-lg font-bold outline-none focus:border-fuchsia-500" /><button type="button" disabled={generating || chapter.trim().length < 3} onClick={generateTraining} className="mt-3 w-full rounded-2xl bg-fuchsia-600 p-4 font-black text-white disabled:bg-slate-300">{generating ? 'CRÉATION DU SUJET…' : 'CRÉER MON SUJET'}</button>
       {trainingSubject && <article className="mt-5 rounded-3xl border-2 border-fuchsia-300 bg-fuchsia-50 p-5"><div className="text-xs font-black uppercase tracking-widest text-fuchsia-700">{trainingSubject.kind === 'redaction' ? 'Rédaction adaptée à ta classe' : 'RQP type brevet'}</div><h3 className="mt-2 text-2xl font-black text-slate-900">{trainingSubject.title}</h3><p className="mt-3 whitespace-pre-wrap text-lg font-bold leading-relaxed text-slate-800">{trainingSubject.subject}</p>{Array.isArray(trainingSubject.methodTips) && <ul className="mt-4 list-disc space-y-1 pl-5 font-bold text-fuchsia-900">{trainingSubject.methodTips.map((tip, index) => <li key={index}>{tip}</li>)}</ul>}<PhotoPicker files={trainingFiles} onChange={setTrainingFiles} label="Photographier ma rédaction manuscrite" /><button type="button" disabled={sending || trainingFiles.length === 0} onClick={submitTraining} className="mt-5 w-full rounded-2xl bg-emerald-600 p-4 text-lg font-black text-white shadow-lg disabled:bg-slate-300">{sending ? 'L’IA CORRIGE TA COPIE…' : 'ENVOYER À LA CORRECTION IA'}</button></article>}<ResultCard />
     </div>}
+    {import.meta.env.VITE_CONDA_PHOTO_PILOT === 'true' && <PhotoCorrectionPilot PhotoPicker={PhotoPicker} />}
   </section>;
 }

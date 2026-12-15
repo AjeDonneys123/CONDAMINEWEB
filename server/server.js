@@ -357,6 +357,7 @@ safeLoad('/api/eleve/games', './eleve/games/games.eleve');
 safeLoad('/api/eleve/learning', './eleve/learning/learning.eleve');
 safeLoad('/api/eleve/controls', './eleve/controls/controls.eleve');
 safeLoad('/api/eleve/control-recovery', './eleve/control-recovery/controlRecovery.eleve');
+safeLoad('/api/eleve/photo-correction-pilot', './eleve/control-recovery/photoCorrectionPilot.routes');
 safeLoad('/api/eleve/exposes', './eleve/exposes/exposes.eleve');
 safeLoad('/api/eleve/lectures', './eleve/lectures/lectures.eleve');
 safeLoad('/api/eleve/courses', './eleve/courses/courses.eleve');
