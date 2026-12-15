@@ -11,6 +11,7 @@ import './ProfPage.css';
 // the course-list screen created hundreds of Vite requests before the teacher
 // had chosen an area. They now load only when their tab is opened.
 const StudentsManager = lazy(() => import('./students/StudentsManager'));
+const StudentSkills = lazy(() => import('./students/StudentSkills'));
 const ActivityStudio = lazy(() => import('./activities/ActivityStudio'));
 const AdminDashboard = lazy(() => import('./admin/AdminDashboard'));
 const StudioDashboard = lazy(() => import('./studio/StudioDashboard'));
@@ -24,7 +25,7 @@ const ProfAiChat = lazy(() => import('./ai/ProfAiChat'));
 export default function ProfPage({ user, onLogout }) {
   const getInitialUser = () => ({ ...user, isDeveloper: user.isDeveloper === true });
   const isPhone = /Android|iPhone|iPod|Mobile/i.test(navigator.userAgent || '') || window.innerWidth < 769;
-  const allowedTabs = ['activities', 'exposes', 'classroom', 'scans', 'corriger', 'bots', 'ai', 'studio', 'students', 'admin', 'training'];
+  const allowedTabs = ['activities', 'exposes', 'classroom', 'scans', 'corriger', 'bots', 'ai', 'studio', 'students', 'student-skills', 'admin', 'training'];
   const urlParams = new URLSearchParams(window.location.search);
   const requestedTab = String(urlParams.get('profTab') || '').trim();
   const requestedClassId = String(urlParams.get('classId') || '').trim();
@@ -48,6 +49,7 @@ export default function ProfPage({ user, onLogout }) {
     const saved = Number(window.localStorage.getItem('condaweb-prof-term') || 2);
     return [1, 2, 3].includes(saved) ? saved : 2;
   });
+  const [skillDrafts, setSkillDrafts] = useState({});
   const [correctionInbox, setCorrectionInbox] = useState([]);
   const [showCorrectionInbox, setShowCorrectionInbox] = useState(false);
   const pendingExtensionClassRef = useRef(null);
@@ -137,7 +139,7 @@ export default function ProfPage({ user, onLogout }) {
         const isDeveloper = freshProfile?.isDeveloper === true;
         setLiveUser(prev => ({ ...prev, ...freshProfile, isDeveloper }));
         const preferredTab = String(uiState?.lastProfTab || freshProfile?.lastProfTab || '').trim();
-        if (allowedTabs.includes(preferredTab) && (!isPhone || ['exposes', 'classroom', 'scans', 'students', 'training'].includes(preferredTab))) {
+        if (allowedTabs.includes(preferredTab) && (!isPhone || ['exposes', 'classroom', 'scans', 'students', 'student-skills', 'training'].includes(preferredTab))) {
             const blockedForRole = (!isDeveloper && (preferredTab === 'studio' || preferredTab === 'admin'));
             if (!blockedForRole) setTab(preferredTab);
         }
@@ -182,7 +184,7 @@ export default function ProfPage({ user, onLogout }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          lastProfTab: tab,
+          lastProfTab: tab === 'student-skills' ? 'students' : tab,
           lastProfClassId: selectedClassId
         })
       }).catch(() => {});
@@ -245,7 +247,7 @@ export default function ProfPage({ user, onLogout }) {
   };
 
   useEffect(() => {
-    if (requestedTab && allowedTabs.includes(requestedTab) && (!isPhone || ['exposes', 'classroom', 'scans', 'students', 'training'].includes(requestedTab))) {
+    if (requestedTab && allowedTabs.includes(requestedTab) && (!isPhone || ['exposes', 'classroom', 'scans', 'students', 'student-skills', 'training'].includes(requestedTab))) {
       const blockedForRole = (!liveUser.isDeveloper && (requestedTab === 'studio' || requestedTab === 'admin'));
       if (!blockedForRole) setTab(requestedTab);
     }
@@ -298,6 +300,11 @@ export default function ProfPage({ user, onLogout }) {
                 {tab === 'corriger' && <ScansStudio key={`correct-${selectedClassId}-t${activeTerm}`} user={liveUser} globalClass={currentClassName} globalClassId={selectedClassId} classes={classes} correctionWorkspace activeTerm={activeTerm} />}
                 {tab === 'studio' && liveUser.isDeveloper && <StudioDashboard user={liveUser} />}
                 {tab === 'students' && <StudentsManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} activeTerm={activeTerm} />}
+                {tab === 'student-skills' && currentClassObj && <StudentSkills key={selectedClassId}
+                  classInfo={currentClassObj} profiles={skillDrafts[selectedClassId]}
+                  onUpdate={(update) => setSkillDrafts((current) => ({
+                    ...current, [selectedClassId]: update(current[selectedClassId] || {})
+                  }))} />}
                 {tab === 'training' && <TrainingManager globalClassId={selectedClassId} globalClass={currentClassName} user={liveUser} />}
                 {tab === 'bots' && !isPhone && <ClassBotsStudio classId={selectedClassId} className={currentClassName} />}
                 {tab === 'ai' && <ProfAiChat user={liveUser} className={currentClassName} />}

@@ -11,18 +11,19 @@ export default function ProfNav({ activeTab, onTabChange, user }) {
       ai: { id: 'ai', label: '✨ CHAT IA', color: 'bg-cyan-600' },
       training: { id: 'training', label: '🏋️ ENTRAÎNEMENT', color: 'bg-indigo-500' },
       studio: { id: 'studio', label: '🎬 STUDIO', color: 'bg-pink-600', hideOnMobile: true }, 
-      students: { id: 'students', label: '👥 ÉLÈVES', color: 'bg-blue-600' },
+      students: { id: 'students', label: '📝 CONTRÔLES', color: 'bg-blue-600' },
+      studentSkills: { id: 'student-skills', label: '👥 ÉLÈVES', color: 'bg-indigo-600' },
       admin: { id: 'admin', label: '⚙️ DEV', color: 'bg-slate-900', hideOnMobile: true }
   };
 
   let tabs = [];
 
   if (user.isDeveloper) {
-      tabs = [allTabs.activities, allTabs.exposes, allTabs.classroom, allTabs.scans, allTabs.corriger, allTabs.bots, allTabs.ai, allTabs.training, allTabs.studio, allTabs.students, allTabs.admin];
+      tabs = [allTabs.activities, allTabs.exposes, allTabs.classroom, allTabs.scans, allTabs.corriger, allTabs.bots, allTabs.ai, allTabs.training, allTabs.studio, allTabs.students, allTabs.studentSkills, allTabs.admin];
   } else if (user.role === 'admin') {
       tabs = [ { id: 'admin', label: '🛡️ ADMIN', color: 'bg-slate-800' } ];
   } else {
-      tabs = [allTabs.activities, allTabs.exposes, allTabs.classroom, allTabs.scans, allTabs.corriger, allTabs.bots, allTabs.ai, allTabs.training, allTabs.students];
+      tabs = [allTabs.activities, allTabs.exposes, allTabs.classroom, allTabs.scans, allTabs.corriger, allTabs.bots, allTabs.ai, allTabs.training, allTabs.students, allTabs.studentSkills];
   }
   return (
     <div className="flex flex-col border-b sticky top-0 z-30 bg-white">
@@ -30,6 +31,7 @@ export default function ProfNav({ activeTab, onTabChange, user }) {
       {tabs.map(t => (
         <button 
             key={t.id} 
+            aria-pressed={activeTab === t.id}
             onClick={() => onTabChange(t.id)} 
             className={`
                 /* MODIF : Flex-1 pour équilibrer sur mobile, min-width réduit */
