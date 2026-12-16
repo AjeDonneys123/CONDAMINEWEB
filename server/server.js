@@ -351,6 +351,7 @@ safeLoad('/api/studio', './prof/studio/studio.prof');
 safeLoad('/api/training-config', './training/training.routes');
 
 safeLoad('/api/eleve/auth', './eleve/auth/auth.eleve');
+safeLoad('/api/eleve/scan-corrections', './eleve/corrections/scanCorrections.eleve');
 safeLoad('/api/eleve/homework', './eleve/homework/homework.eleve');
 safeLoad('/api/eleve/classroom', './eleve/classroom/classroom.eleve');
 safeLoad('/api/eleve/games', './eleve/games/games.eleve');

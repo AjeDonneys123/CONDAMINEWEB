@@ -1014,7 +1014,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         const { allCopies, batches, activeBatch } = getActiveBatchState(session, share, explicitBatchNumber);
         const shareUrl = resolveBatchShareUrl(share, activeBatch);
         const targetCopies = activeBatch?.copies || allCopies;
-        const safeTitle = String(share?.anonymizedTitle || anonymizeClientTitle(session, allCopies)).trim() || 'Devoir';
+        const safeTitle = 'Devoir';
         const copyLines = targetCopies.length > 0
             ? targetCopies.map((c) => {
                 const pagesNote = Number(c.pageCount || c.pageUrls?.length || 1) > 1
@@ -1025,13 +1025,13 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             : '- Aucune copie';
         const subjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
         const levelLabel = String(share?.answerKeyLevel || answerKeyLevelBySession[session._id] || session.answerKeyLevel || inferLevelFromClass(session.className || globalClass || '')).trim();
-        const answerKey = String(share?.answerKey || answerKeyDraftBySession[session._id] || session.answerKey || '').trim();
+        const answerKey = String(share?.answerKey || '').trim();
         const isMultiBatch = Boolean(activeBatch?.isMultiBatch);
         const firstCopyIdx = targetCopies[0]?.copyIndex || 1;
         return [
             isMultiBatch
-                ? `Tu corriges le LOT ${activeBatch.batchNumber}/${batches.length} (copies ${activeBatch.from} à ${activeBatch.to} sur ${allCopies.length}) de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`
-                : `Tu corriges un lot de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${session.className ? ` (classe : ${session.className})` : ''}${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
+                ? `Tu corriges le LOT ${activeBatch.batchNumber}/${batches.length} (copies ${activeBatch.from} à ${activeBatch.to} sur ${allCopies.length}) de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`
+                : `Tu corriges un lot de copies manuscrites ANONYMISÉES pour le devoir "${safeTitle}"${levelLabel ? ` — Niveau : ${levelLabel}` : ''}.`,
             '',
             ...(shareUrl ? [
                 isMultiBatch
@@ -1054,7 +1054,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 `- DÉCOUPAGE PAR LOT (${activeBatch.batchNumber}/${batches.length}) : corrige UNIQUEMENT les ${targetCopies.length} copie(s) de ce lot (n°${activeBatch.from} à n°${activeBatch.to}) et conserve EXACTEMENT leurs numéros copyIndex (${activeBatch.from} à ${activeBatch.to}) et noms anonymes ("Élève #${activeBatch.from}" à "Élève #${activeBatch.to}").`
             ] : []),
             '- CONFIDENTIALITÉ / ANONYMAT : les copies sont volontairement anonymisées (un bandeau masque le haut de la copie). Utilise UNIQUEMENT "Élève #1", "Élève #2", etc. dans "studentName" et conserve exactement le bon copyIndex. Le logiciel rétablira automatiquement le vrai nom lors de l import.',
-            '- PROTOCOLE ANTI-INVENTION : tout en haut de chaque image de copie se trouve un bandeau noir avec un code jaune à 4 caractères (ex: "CODE K7M4"). Recopie ce code dans "imageCode" (si le bandeau est absent malgré une image lisible, mets "imageCode": "SANS_CODE" et corrige quand même la copie).',
+            '- PROTOCOLE ANTI-INVENTION : tout en haut de chaque image de copie se trouve un bandeau foncé avec un code à 4 caractères (ex: "CODE K7M4"). Recopie ce code dans "imageCode" (si le bandeau est absent malgré une image lisible, mets "imageCode": "SANS_CODE" et corrige quand même la copie).',
             '- En revanche, si l image ne charge vraiment pas ou est totalement illisible, INTERDICTION ABSOLUE d inventer une transcription ou une note : mets "imageCode": "INACCESSIBLE", "grade": "?", "score20": null, "appreciation": "Image inaccessible", "literalTranscription": "", "transcription": "".',
             `- Base IMPÉRATIVEMENT ta correction, tes remarques par question et ta notation (A+/A/B/C et score20) sur le CORRIGÉ DE RÉFÉRENCE ci-dessus adapté au niveau ${levelLabel}.`,
             '- Chaque copie est indexée dans l ordre ci-dessous. Garde exactement ce copyIndex dans la réponse JSON.',
@@ -1070,7 +1070,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             '- `spellingMistakes` = tableau [{ "wrong": "...", "correct": "..." }].',
             '',
             'Consignes du professeur :',
-            String(iaDraftBySession[session._id] || session.aiInstructions || '').trim() || 'Aucune consigne particulière.',
+            String(share?.instructions || '').trim() || 'Aucune consigne particulière.',
             '',
             ...(subjectCount > 0 ? [`Sujets joints sur la page : ${subjectCount}`, ''] : []),
             isMultiBatch
@@ -2121,7 +2121,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         <div className="anon-privacy-head">
                                             <div>
                                                 <strong>🛡️ Anonymisation automatique des copies pour ChatGPT</strong>
-                                                <p>Un bandeau masque le haut de chaque copie (zone nom) et aucun nom d’élève n’apparaît sur la page ou dans le prompt (remplacés par <b>Élève #1…#{groupedForAnon.length}</b>). À l’import du JSON, les vrais noms sont rétablis automatiquement.</p>
+                                                <p>Les originaux restent intacts. Avant partage, CondaWeb retire le haut de chaque page (environ quatre lignes au réglage standard) et affiche le numéro de copie. Vérifie que le nom ou la signature ne figure pas ailleurs. À l’import, seules les copies identifiées et vérifiées peuvent être remises à l’élève.</p>
                                             </div>
                                             <div className="anon-mask-controls">
                                                 <label className="anon-mask-label">
@@ -2140,7 +2140,6 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                         <option value={16}>16% (large)</option>
                                                         <option value={20}>20% (très large)</option>
                                                         <option value={25}>25% (haut complet)</option>
-                                                        <option value={0}>0% (aucun bandeau)</option>
                                                     </select>
                                                 </label>
                                             </div>

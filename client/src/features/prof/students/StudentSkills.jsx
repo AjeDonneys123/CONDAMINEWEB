@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import AssignmentFollowUp from './AssignmentFollowUp';
 import { baseLevel, criteriaFor, readProfile, scales } from './skillsReference.mjs';
 
 const blank = { skills: {}, knowledge: '' };
 const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 const button = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-indigo-800 disabled:opacity-40';
 
-export default function StudentSkills({ classInfo, profiles = {}, onUpdate }) {
+export default function StudentSkills({ classInfo, profiles = {}, onUpdate, teacherId, activeTerm }) {
   const classId = String(classInfo._id);
   const isGroup = classInfo.type === 'GROUP';
   const level = baseLevel(classInfo.level) || baseLevel(classInfo.name);
@@ -85,7 +86,9 @@ export default function StudentSkills({ classInfo, profiles = {}, onUpdate }) {
           {roster.map((student) => <option key={student.id} value={student.id}>{student.lastName} {student.firstName}</option>)}
         </select>
       </label>}
-    {validStudent && <>
+     {validStudent && <>
+      <AssignmentFollowUp key={`${studentId}-${activeTerm}`} studentId={studentId} teacherId={teacherId}
+        classId={classId} className={classInfo.name} term={activeTerm} />
       <div className="mt-5 rounded-xl bg-indigo-50 p-3 text-sm text-indigo-900">
         Les observations restent dans cette session. Exporte la fiche pour la reprendre plus tard. Aucune note n’est envoyée ni modifiée.
       </div>

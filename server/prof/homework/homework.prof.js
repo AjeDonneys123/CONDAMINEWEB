@@ -1,5 +1,6 @@
 // @signatures: ProfHomeworkRouter, listAll, create, delete, getOne
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const { Homework, Submission, Student, Classroom, HomeworkDraftDoc } = require('../models/prof.models');
 const ProfDrive = require('../core/drive.prof');
@@ -117,6 +118,37 @@ async function generateCompactDnbCorrection(lvl = {}) {
  * 📝 BLOC DEVOIRS - ISOLÉ
  * Contient toutes les opérations CRUD pour les devoirs.
  */
+
+// Teacher follow-up consumes only recorded feedback, never the copies themselves.
+router.get('/follow-up', async (req, res) => {
+    try {
+        const studentId = String(req.query.studentId || '').trim();
+        const teacherId = String(req.query.teacherId || '').trim();
+        const className = String(req.query.className || '').trim().toUpperCase().slice(0, 80);
+        const term = Number(req.query.term);
+        if (!mongoose.isValidObjectId(studentId) || !mongoose.isValidObjectId(teacherId)
+            || !className || ![1, 2, 3].includes(term)) return res.status(400).json({ error: 'Suivi incomplet.' });
+        const classPattern = new RegExp('^' + className.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*') + '$', 'i');
+        const student = await Student.findById(studentId, 'currentClass').lean();
+        if (!student || !classPattern.test(String(student.currentClass || ''))) return res.status(404).json({ error: 'Élève introuvable dans cette classe.' });
+        const assignments = await Homework.find({
+            teacherId, ...(term === 1 ? { term: { $in: [1, null] } } : { term }), $or: [
+                { assignedStudents: studentId },
+                { targetClassrooms: classPattern, $or: [{ assignedStudents: { $exists: false } }, { assignedStudents: { $size: 0 } }] }
+            ]
+        }, 'title date').sort({ date: -1 }).lean();
+        const rows = await Submission.find({ studentId, homeworkId: { $in: assignments.map(a => a._id) } }, 'homeworkId feedback')
+            .sort({ _id: -1 }).lean();
+        const byAssignment = new Map();
+        for (const row of rows) if (!byAssignment.has(String(row.homeworkId))) byAssignment.set(String(row.homeworkId), row);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(assignments.map(({ _id, title, date }) => ({
+            _id, title, date, feedback: byAssignment.get(String(_id))?.feedback || ''
+        })));
+    } catch (_) {
+        res.status(500).json({ error: 'Suivi des devoirs indisponible.' });
+    }
+});
 
 router.get('/all', async (req, res) => {
     try {
