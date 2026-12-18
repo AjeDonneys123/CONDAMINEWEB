@@ -990,9 +990,11 @@ export default function RedactionWorkspace({ homework, user, onQuit }) {
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('beforeunload', handleBeforeUnload);
+        window.addEventListener('conda:parental-pause', handleBeforeUnload);
         return () => {
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('beforeunload', handleBeforeUnload);
+            window.removeEventListener('conda:parental-pause', handleBeforeUnload);
         };
     }, []);
 

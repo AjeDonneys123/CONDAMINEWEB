@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import ParentalAccess from './ParentalAccess';
 import Progression from '../../shared/progression/Progression';
 import { baseLevel, criteriaFor, readProfile, scales } from './skillsReference.mjs';
 
@@ -87,6 +88,7 @@ export default function StudentSkills({ classInfo, user, profiles = {}, onUpdate
         </select>
       </label>}
     {validStudent && <>
+      <ParentalAccess key={`parental-${studentId}`} studentId={studentId} token={user?.progressAuthToken} />
       <Progression key={studentId} isTeacher studentId={studentId} token={user?.progressAuthToken} />
       <details className="mt-6 rounded-xl border border-slate-200 p-4">
       <summary className="cursor-pointer text-sm font-bold text-slate-800">Observations manuelles (session et import/export)</summary>
