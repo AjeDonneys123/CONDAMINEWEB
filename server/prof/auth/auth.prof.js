@@ -8,6 +8,18 @@ const bcrypt = require('bcryptjs');
 const fetch = require('node-fetch');
 const { encryptApiKey, getTeacherAiConfig, isCentralAiAccount } = require('../core/profAiKeys');
 const { signProgress, googleProgressIdentity } = require('../../services/progressAuth');
+const { pupilLogin } = require('../../services/parentalAccess.service');
+async function verifyPupilAccess(res, id, token) {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const parental = await pupilLogin(id, token);
+        if (parental) return parental;
+        res.status(403).json({ ok: false, message: 'Connecte-toi avec ton compte Google du lycée pour vérifier ton accès à CondaWeb.' });
+    } catch (_) {
+        res.status(503).json({ ok: false, message: 'Le contrôle du temps est momentanément indisponible.' });
+    }
+    return null;
+}
 const BCRYPT_HASH_RE = /^\$2[aby]\$/;
 const TEST_ACCOUNT_EMAIL = 'vuillet433@gmail.com';
 const visitorPassword = () => String(process.env.VISITOR_PROF_PASSWORD || 'spartacus');
@@ -408,6 +420,8 @@ router.post('/google-login', async (req, res) => {
                 ? await findTeacherOrAdminByGoogleEmail(email) : null;
             const progressToken = owner?.role === 'prof' && String(owner.user._id) === String(obj._id)
                 ? signProgress('teacher', obj._id) : '';
+            const parental = target.role === 'student' ? await verifyPupilAccess(res, obj._id, '') : {};
+            if (!parental) return;
             return res.json({
                 ok: true,
                 user: {
@@ -416,6 +430,7 @@ router.post('/google-login', async (req, res) => {
                     role: obj.role || target.role,
                     isDeveloper: true,
                     impersonatedByGoogleAdmin: true,
+                    ...parental,
                     ...(progressToken ? { progressAuthToken: progressToken } : {})
                 }
             });
@@ -457,7 +472,9 @@ router.post('/google-login', async (req, res) => {
                     return res.status(401).json({ ok: false, message: "Ce compte n'est pas un compte test Google." });
                 }
                 const plain = targetStudent.toObject();
-                return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student', controlAuthToken: signControlStudent(plain._id) } });
+                const parental = await verifyPupilAccess(res, plain._id, '');
+                if (!parental) return;
+                return res.json({ ok: true, user: { ...plain, ...parental, id: plain._id, role: 'student', controlAuthToken: signControlStudent(plain._id) } });
             }
         }
 
@@ -485,7 +502,9 @@ router.post('/google-login', async (req, res) => {
             const plain = user.toObject();
             const progressToken = progressIdentityVerified && email !== TEST_ACCOUNT_EMAIL && user.isTestAccount !== true
                 ? signProgress('student', plain._id) : '';
-            return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student', controlAuthToken: signControlStudent(plain._id),
+            const parental = await verifyPupilAccess(res, plain._id, progressToken);
+            if (!parental) return;
+            return res.json({ ok: true, user: { ...plain, ...parental, id: plain._id, role: 'student', controlAuthToken: signControlStudent(plain._id),
                 ...(progressToken ? { progressAuthToken: progressToken } : {}) } });
         }
 

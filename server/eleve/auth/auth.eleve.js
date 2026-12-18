@@ -4,6 +4,7 @@ const router = express.Router();
 const { Student } = require('../models/eleve.models');
 const { sendLatePunishmentMail, resetLateMailState } = require('../../services/punishmentMailer');
 const bcrypt = require('bcryptjs');
+const { pupilLogin } = require('../../services/parentalAccess.service');
 const crypto = require('crypto');
 const fetch = require('node-fetch');
 const CROSS_DECAY_MS = 14 * 24 * 60 * 60 * 1000;
@@ -249,6 +250,11 @@ router.post('/login', async (req, res) => {
     const student = await Student.findById(studentId).populate('assignedGroups', 'name type level');
     if (student) {
         const finalizeStudentLogin = async () => {
+            res.set('Cache-Control', 'private, no-store');
+            let parental;
+            try { parental = await pupilLogin(student._id); }
+            catch (_) { return res.status(503).json({ ok: false, message: 'Le contrôle du temps est momentanément indisponible.' }); }
+            if (!parental) return res.status(403).json({ ok: false, message: 'Connecte-toi avec ton compte Google du lycée pour vérifier ton accès à CondaWeb.' });
             if (applyCrossDecay(student.behaviorRecords || [])) {
                 student.markModified('behaviorRecords');
             }
@@ -259,7 +265,7 @@ router.post('/login', async (req, res) => {
             student.achievementSessionId = crypto.randomUUID();
             await student.save();
             const plain = student.toObject();
-            return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student' } });
+            return res.json({ ok: true, user: { ...plain, ...parental, id: plain._id, role: 'student' } });
         };
         const lastNameKey = String(student.lastName || '')
             .normalize('NFD')

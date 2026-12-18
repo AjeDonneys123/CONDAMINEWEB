@@ -1,9 +1,11 @@
-import React, { lazy, Suspense, useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import EleveHeader from './components/EleveHeader';
 import StatusOverview from './status/StatusOverview';
 import { STUDENT_STARS_EVENT } from './utils/studentStars';
 import { prefetchStudentActivities } from './utils/activityCache';
 import BugReportWidget from '../shared/BugReportWidget';
+import useParentalAccess, { PARENTAL_PAUSE_EVENT } from './parentalAccess/useParentalAccess';
+import ParentalAccessScreen, { UsageBadge } from './parentalAccess/ParentalAccessScreen';
 import './ElevePage.css';
 
 const Progression = lazy(() => import('../shared/progression/Progression'));
@@ -78,16 +80,41 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
   const [openPunishmentDirect, setOpenPunishmentDirect] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
   const [showOptionalWorkDetails, setShowOptionalWorkDetails] = useState(false);
+  const access = useParentalAccess(user);
+  const canUseApp = ['open', 'limited'].includes(access.state);
+  const [hasOpened, setHasOpened] = useState(false);
+  const openedAccount = useRef(null);
+  const activityContainer = useRef(null);
+  const accountKey = user?._id || user?.id || 'visitor';
 
   useEffect(() => {
+    if (canUseApp) {
+      openedAccount.current = accountKey;
+      setHasOpened(true);
+    } else if (openedAccount.current === accountKey && hasOpened) {
+      // Keep the current workspace mounted so unfinished input is not discarded.
+      window.dispatchEvent(new Event(PARENTAL_PAUSE_EVENT));
+      for (const media of activityContainer.current?.querySelectorAll('audio, video') || []) media.pause();
+      // A fullscreen child otherwise covers the pause screen.
+      if (document.fullscreenElement && document.fullscreenElement !== document.documentElement) {
+        void document.exitFullscreen?.()?.catch(() => {});
+      }
+    }
+    if (activityContainer.current) activityContainer.current.inert = !canUseApp;
+  }, [canUseApp, accountKey, hasOpened]);
+
+
+  useEffect(() => {
+      if (!canUseApp) return;
       const id = freshUser?._id || freshUser?.id;
       if (!id || !freshUser?.currentClass) return;
       prefetchStudentActivities(freshUser);
       void import('./learning/LearningList');
       void import('./homework/HomeworkList');
-  }, [freshUser?._id, freshUser?.id, freshUser?.currentClass, freshUser?.classId, freshUser?.isVisitorPreview]);
+  }, [freshUser?._id, freshUser?.id, freshUser?.currentClass, freshUser?.classId, freshUser?.isVisitorPreview, canUseApp]);
 
   useEffect(() => {
+      if (!canUseApp) return undefined;
       if (user?.isVisitorPreview === true) {
           setFreshUser(user);
           return undefined;
@@ -114,7 +141,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
           clearInterval(interval);
           document.removeEventListener('visibilitychange', onVisibilityChange);
       };
-  }, [user]);
+  }, [user, canUseApp]);
 
   useEffect(() => {
       const onStarsUpdated = (event) => {
@@ -193,7 +220,10 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
 
   return (
     <div className="eleve-page-wrapper">
+      {!canUseApp && <ParentalAccessScreen access={access} onLogout={onLogout} onBackToProf={user?.isVisitorTeacher === true ? onBackToProf : undefined} />}
+      {(canUseApp || hasOpened && openedAccount.current === accountKey) && <div ref={activityContainer} hidden={!canUseApp} aria-hidden={canUseApp ? undefined : true}>
         <div className="eleve-page-container">
+          {access.state === 'limited' && <UsageBadge seconds={access.remainingSeconds} />}
           {showPunishmentSplash && (
             <div className={`punishment-splash ${freshUser?.punishmentStatus === 'LATE' ? 'late' : ''}`}>
               <div className="ps-title">{freshUser?.punishmentStatus === 'LATE' ? 'PUNITION EN RETARD' : 'PUNITION À FAIRE'}</div>
@@ -305,6 +335,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
           </div>
         </div>
         <BugReportWidget user={freshUser} />
+      </div>}
     </div>
   );
 }

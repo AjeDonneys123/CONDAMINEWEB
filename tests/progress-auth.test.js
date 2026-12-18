@@ -65,7 +65,7 @@ test('the Google login entry point signs only the matching teacher or student; l
     const otherTeacher = doc(A, { firstName: 'Test', lastName: 'Teacher' });
     const pupil = doc(B, { firstName: 'Test', lastName: 'Pupil', email: 'student@example.invalid' });
     const testPupil = doc(C, { isTestAccount: true });
-    let email, audience;
+    let email, audience, pupilRestricted = false;
     const load = Module._load;
     Module._load = function (id, parent, isMain) {
         if (parent?.filename.endsWith('/server/prof/auth/auth.prof.js')) {
@@ -84,6 +84,11 @@ test('the Google login entry point signs only the matching teacher or student; l
                     findById: (id) => ({ populate: async () => id === C ? testPupil : pupil })
                 }
             };
+            if (id === '../../services/parentalAccess.service') return {
+                pupilLogin: async (_id, verified) => (pupilRestricted && !verified ? null : { parentalAccess: {
+                    mode: pupilRestricted ? 'limited' : 'unlimited', sessionVerified: Boolean(verified)
+                } })
+            };
             if (id === 'node-fetch') return async () => ({
                 ok: true, json: async () => ({ email_verified: true, aud: audience, email })
             });
@@ -98,7 +103,7 @@ test('the Google login entry point signs only the matching teacher or student; l
     }
 
     async function call(path, body = {}) {
-        const response = { code: 200, status(n) { this.code = n; return this; }, json(payload) { return payload; } };
+        const response = { code: 200, set() { return this; }, status(n) { this.code = n; return this; }, json(payload) { return payload; } };
         const result = await routes[path]({ body }, response);
         return { code: response.code, user: result?.user };
     }
@@ -110,7 +115,12 @@ test('the Google login entry point signs only the matching teacher or student; l
     const student = (await call('/google-login', { credential: 'synthetic' })).user;
     assert.equal(verifyStudent(student.progressAuthToken), B);
     assert.equal(verifyStudent(student.controlAuthToken), null);
+    assert.equal(student.parentalAccess.sessionVerified, true);
+    pupilRestricted = true;
+    assert.equal((await call('/google-login', { credential: 'synthetic' })).user.parentalAccess.mode, 'limited');
     audience = '';
+    assert.equal((await call('/google-login', { credential: 'synthetic' })).code, 403);
+    pupilRestricted = false;
     assert.equal((await call('/google-login', { credential: 'synthetic' })).user.progressAuthToken, undefined);
     audience = process.env.GOOGLE_CLIENT_ID;
     email = 'vuillet.jean@condamine.edu.ec';

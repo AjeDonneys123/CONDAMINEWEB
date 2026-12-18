@@ -330,6 +330,13 @@ const safeLoad = (route, path) => {
 
 safeLoad('/api/auth', './prof/auth/auth.prof');
 try {
+    const parentalAccess = require('./services/parentalAccess.routes');
+    app.use('/api/prof/parental-access', parentalAccess.prof);
+    app.use('/api/eleve/parental-access', parentalAccess.eleve);
+} catch (e) {
+    console.error('Échec chargement contrôle du temps :', e.message);
+}
+try {
     const progression = require('./services/progression.routes');
     app.use('/api/prof/progression', progression.prof);
     app.use('/api/eleve/progression', progression.eleve);
