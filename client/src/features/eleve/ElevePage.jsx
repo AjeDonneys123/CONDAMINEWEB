@@ -76,6 +76,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
   const [showPunishmentSplash, setShowPunishmentSplash] = useState(false);
   const [openPunishmentDirect, setOpenPunishmentDirect] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
+  const [showOptionalWorkDetails, setShowOptionalWorkDetails] = useState(false);
 
   useEffect(() => {
       const id = freshUser?._id || freshUser?.id;
@@ -220,6 +221,30 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
             onTabChange={setTab}
             hidePunishmentAlert={showPunishmentSplash}
           />
+          <section className="optional-work-notice" aria-label="Information sur le travail optionnel">
+            <button
+              type="button"
+              className="optional-work-toggle"
+              aria-expanded={showOptionalWorkDetails}
+              aria-controls="optional-work-details"
+              onClick={() => setShowOptionalWorkDetails((open) => !open)}
+            >
+              <span>Travail optionnel</span>
+              <span className="optional-work-toggle-detail">
+                {showOptionalWorkDetails ? 'Masquer les détails' : 'Voir les détails'}
+              </span>
+            </button>
+            {showOptionalWorkDetails && (
+              <div id="optional-work-details" className="optional-work-details">
+                <strong>L’application n’est pas obligatoire pour obtenir les points.</strong>
+                <p>
+                  Tu peux aussi créer une fiche de révision à partir des traces écrites du cours,
+                  inventer un questionnaire, puis répondre aux questions sans regarder ta fiche.
+                  Ce travail personnel permet d’obtenir les mêmes points.
+                </p>
+              </div>
+            )}
+          </section>
           <div className="eleve-main-content">
             <Suspense fallback={<TabLoading />}>
               {tab === 'status' && <><GptCorrections user={freshUser} /><StatusOverview user={freshUser} onOpenActivity={openActivityFromStatus} /></>}
