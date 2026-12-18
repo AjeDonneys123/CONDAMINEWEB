@@ -9,7 +9,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const sharp = require('sharp');
+const { makePrivateCopyPage, scrubKnownNames, PRIVACY_VERSION: COPY_PRIVACY_VERSION } = require('../../domains/scans/privacy/copyPrivacy');
 const ProfDrive = require('../core/drive.prof');
 const { sendLatePunishmentMail, resetLateMailState } = require('../../services/punishmentMailer');
 
@@ -811,6 +811,19 @@ router.get('/scans', async (req, res) => {
     }
 });
 
+function orderPrivateScanPages(share, scans) {
+    const order = new Map(share.scanIds.map((id, index) => [String(id), index]));
+    const groups = new Map();
+    for (const scan of scans.sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)))) {
+        const assignment = String(scan.assignmentInstanceId || scan.sessionId || scan.homeworkNumber || scan._id);
+        const owner = String(scan.studentId || scan.sessionId || scan._id);
+        const key = `${owner}|${assignment}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(scan);
+    }
+    return [...groups.values()].map((pages) => pages.sort((a, b) => Number(a.pageIndex || 1) - Number(b.pageIndex || 1)));
+}
+
 router.post('/scans/share', async (req, res) => {
     try {
         const requestedIds = Array.isArray(req.body?.scanIds) ? req.body.scanIds : [];
@@ -824,7 +837,8 @@ router.post('/scans/share', async (req, res) => {
         const share = await ClassroomScanShare.create({
             token,
             className: String(req.body?.className || '').trim(),
-            scanIds: existingIds,
+            scanIds: scanIds.filter((id) => existingIds.some((existing) => String(existing) === id)),
+            privacyVersion: COPY_PRIVACY_VERSION,
             expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
         });
         const origin = `${req.protocol}://${req.get('host')}`;
@@ -834,20 +848,34 @@ router.post('/scans/share', async (req, res) => {
     }
 });
 
-router.get('/scans/share/:token/image/:scanId', async (req, res) => {
+router.get('/scans/share/:token/image/:copy/:page', async (req, res) => {
     try {
-        const share = await ClassroomScanShare.findOne({ token: req.params.token, expiresAt: { $gt: new Date() } }).lean();
-        if (!share || !share.scanIds.some((id) => String(id) === String(req.params.scanId))) return res.status(404).end();
-        const scan = await ClassroomScan.findById(req.params.scanId).lean();
+        const share = await ClassroomScanShare.findOne({ token: req.params.token, privacyVersion: COPY_PRIVACY_VERSION, expiresAt: { $gt: new Date() } }).lean();
+        if (!share) return res.status(404).end();
+        const scans = await ClassroomScan.find({ _id: { $in: share.scanIds } }, 'studentId sessionId assignmentInstanceId homeworkNumber pageIndex driveFileId').lean();
+        const groups = orderPrivateScanPages(share, scans);
+        const copyNumber = Number(req.params.copy);
+        const pageNumber = Number(req.params.page);
+        if (!Number.isSafeInteger(copyNumber) || !Number.isSafeInteger(pageNumber)) return res.status(404).end();
+        const pages = groups[copyNumber - 1];
+        const scan = pages?.[pageNumber - 1];
         if (!scan?.driveFileId) return res.status(404).end();
-        res.setHeader('Content-Type', 'image/jpeg');
-        res.setHeader('Cache-Control', 'public, max-age=3600');
         const source = await ProfDrive.getFileStream(scan.driveFileId);
-        source.on('error', () => { if (!res.headersSent) res.status(502); res.end(); });
-        source.pipe(sharp().rotate(-90).jpeg({ quality: 90 })).pipe(res);
+        let size = 0;
+        const chunks = [];
+        for await (const chunk of source) {
+            size += chunk.length;
+            if (size > 25 * 1024 * 1024) throw new Error('Image trop grande.');
+            chunks.push(chunk);
+        }
+        const image = await makePrivateCopyPage(Buffer.concat(chunks), {
+            copyNumber, pageNumber, pageCount: pages.length, classroom: true
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.type('image/jpeg').send(image);
     } catch (_) {
-        if (!res.headersSent) res.status(500);
-        res.end();
+        return res.status(502).end();
     }
 });
 
@@ -856,31 +884,24 @@ router.get('/scans/share/:token', async (req, res) => {
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
     try {
-        const share = await ClassroomScanShare.findOne({ token: req.params.token, expiresAt: { $gt: new Date() } }).lean();
-        if (!share) return res.status(404).send('Lien expiré ou introuvable.');
-        const scans = await ClassroomScan.find({ _id: { $in: share.scanIds } }).lean();
-        const order = new Map(share.scanIds.map((id, index) => [String(id), index]));
-        scans.sort((a, b) => (order.get(String(a._id)) || 0) - (order.get(String(b._id)) || 0));
-        const groups = new Map();
-        scans.forEach((scan) => {
-            const key = `${scan.studentId || scan.studentName || 'eleve'}_${scan.sessionId || scan.homeworkNumber || ''}`;
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(scan);
-        });
-        const copiesHtml = [...groups.values()].map((pages, copyIndex) => {
-            pages.sort((a, b) => Number(a.pageIndex || 1) - Number(b.pageIndex || 1));
-            const first = pages[0] || {};
-            const studentName = escapeHtml(first.studentName || `Élève ${copyIndex + 1}`);
-            const assignmentName = escapeHtml(first.assignmentName || `Devoir #${first.homeworkNumber || copyIndex + 1}`);
-            const correctionPrompt = escapeHtml(first.correctionPrompt || '');
-            const promptBlock = correctionPrompt || first.correctionPromptImageUrl
-                ? `<aside><strong>Instructions de correction — ${assignmentName}</strong>${correctionPrompt ? `<p>${correctionPrompt}</p>` : ''}${first.correctionPromptImageUrl ? `<img class="prompt-image" src="${escapeHtml(first.correctionPromptImageUrl)}" alt="Document d’instructions de correction">` : ''}</aside>`
-                : '';
-            return `<section class="copy"><h2>${assignmentName} — ${studentName}</h2>${promptBlock}${pages.map((scan, pageIndex) => `<figure><div>Page ${pageIndex + 1} / ${pages.length}</div><img src="/api/classroom/scans/share/${escapeHtml(share.token)}/image/${escapeHtml(scan._id)}" alt="${studentName}, page ${pageIndex + 1}" loading="eager"></figure>`).join('')}</section>`;
+        const share = await ClassroomScanShare.findOne({ token: req.params.token, privacyVersion: COPY_PRIVACY_VERSION, expiresAt: { $gt: new Date() } }).lean();
+        if (!share) return res.status(404).send('Lien expiré : génère un nouveau lien de copies protégées.');
+        const scans = await ClassroomScan.find({ _id: { $in: share.scanIds } },
+            'studentId sessionId assignmentInstanceId homeworkNumber pageIndex correctionPrompt').lean();
+        const groups = orderPrivateScanPages(share, scans);
+        const privacyRoster = await Student.find({}, 'firstName lastName').lean();
+        const copiesHtml = groups.map((pages, copyIndex) => {
+            const copyNumber = copyIndex + 1;
+            const label = `Copie n°${copyNumber}`;
+            const prompt = escapeHtml(scrubKnownNames(pages[0]?.correctionPrompt, privacyRoster));
+            const promptBlock = prompt ? `<aside><strong>Instructions de correction</strong><p>${prompt}</p></aside>` : '';
+            return `<section class="copy"><h2>${label}</h2>${promptBlock}${pages.map((_scan, pageIndex) =>
+                `<figure><div>Page ${pageIndex + 1} / ${pages.length}</div><img src="/api/classroom/scans/share/${escapeHtml(share.token)}/image/${copyNumber}/${pageIndex + 1}" alt="${label}, page ${pageIndex + 1}" loading="eager"></figure>`).join('')}</section>`;
         }).join('');
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'private, max-age=300');
-        return res.send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Copies ${escapeHtml(share.className)}</title><style>*{box-sizing:border-box}body{margin:0;background:#eef2f7;color:#0f172a;font-family:system-ui,sans-serif}header{position:sticky;top:0;z-index:2;padding:24px;background:#062b22;color:white;border-bottom:5px solid #34d399}header h1{margin:0;font-size:28px}header p{margin:6px 0 0;color:#a7f3d0;font-weight:700}main{width:min(1840px,100%);margin:auto;padding:24px}.copy{margin:0 0 40px;padding:20px;background:white;border-radius:24px;box-shadow:0 12px 30px #0f172a18;break-after:page}.copy h2{margin:0 0 16px;padding:14px 18px;border-radius:14px;background:#172554;color:white}aside{margin:0 0 18px;padding:16px;border:3px solid #f59e0b;border-radius:14px;background:#fffbeb}aside p{white-space:pre-wrap}.prompt-image{max-width:900px;border:2px solid #f59e0b;border-radius:10px}figure{margin:0 0 20px}figure div{padding:8px 14px;background:#1e293b;color:white;font-weight:900}img{display:block;width:100%;height:auto;background:white}</style></head><body><header><h1>Copies à corriger — ${escapeHtml(share.className || 'Classe')}</h1><p>${groups.size} copie(s) · ${scans.length} page(s) · lien valable 7 jours</p></header><main>${copiesHtml}</main></body></html>`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        return res.send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Copies protégées</title><style>*{box-sizing:border-box}body{margin:0;background:#eef2f7;color:#0f172a;font-family:system-ui,sans-serif}header{position:sticky;top:0;z-index:2;padding:24px;background:#062b22;color:white;border-bottom:5px solid #34d399}header h1{margin:0;font-size:28px}header p{margin:6px 0 0;color:#a7f3d0;font-weight:700}main{width:min(1840px,100%);margin:auto;padding:24px}.copy{margin:0 0 40px;padding:20px;background:white;border-radius:24px;box-shadow:0 12px 30px #0f172a18;break-after:page}.copy h2{margin:0 0 16px;padding:14px 18px;border-radius:14px;background:#172554;color:white}aside{margin:0 0 18px;padding:16px;border:3px solid #f59e0b;border-radius:14px;background:#fffbeb}aside p{white-space:pre-wrap}.prompt-image{max-width:900px;border:2px solid #f59e0b;border-radius:10px}figure{margin:0 0 20px}figure div{padding:8px 14px;background:#1e293b;color:white;font-weight:900}img{display:block;width:100%;height:auto;background:white}</style></head><body><header><h1>Copies à corriger</h1><p>${groups.length} copie(s) · ${scans.length} page(s) · lien valable 7 jours</p></header><main>${copiesHtml}</main></body></html>`);
     } catch (e) {
         return res.status(500).send('Impossible de charger les copies.');
     }

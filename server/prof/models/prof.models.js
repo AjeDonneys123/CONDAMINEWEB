@@ -781,6 +781,7 @@ const Models = {
     }),
 
     ClassroomScanShare: getModel('ClassroomScanShare', {
+        privacyVersion: { type: Number, default: 0 },
         token: { type: String, required: true, unique: true, index: true },
         className: { type: String, default: '' },
         scanIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ClassroomScan' }],

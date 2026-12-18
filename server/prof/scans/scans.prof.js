@@ -13,31 +13,21 @@ const os = require('os');
 const path = require('path');
 const { Readable } = require('stream');
 const StructureDrive = require('../../domains/structure/experts/structure.drive');
-let sharpLib = null;
-try {
-    sharpLib = require('sharp');
-} catch (_) {
-    sharpLib = null;
-}
+const sharp = require('sharp');
+const { makePrivateCopyPage, maskPercent: sanitizeMaskTopPct, scrubKnownNames, validGrade, trustedStudentId, PRIVACY_VERSION: COPY_PRIVACY_VERSION } = require('../../domains/scans/privacy/copyPrivacy');
 
 const ScanSessionShare = mongoose.models.ScanSessionShare || mongoose.model('ScanSessionShare', new mongoose.Schema({
     token: { type: String, required: true, unique: true, index: true },
     sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScanSession', required: true, index: true },
     imageCodes: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     maskTopPct: { type: Number, default: 12, min: 0, max: 35 },
+    privacyVersion: { type: Number, default: 0 },
     anonymousMap: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     createdAt: { type: Date, default: Date.now },
     expiresAt: { type: Date, required: true, index: { expires: 0 } }
 }));
 
 const DEFAULT_ANONYMIZE_MASK_TOP_PCT = 12;
-
-function sanitizeMaskTopPct(value) {
-    if (value === undefined || value === null || value === '') return DEFAULT_ANONYMIZE_MASK_TOP_PCT;
-    const n = Number(value);
-    if (!Number.isFinite(n)) return DEFAULT_ANONYMIZE_MASK_TOP_PCT;
-    return Math.max(0, Math.min(35, Math.round(n)));
-}
 
 function anonymizeShareTitle(title = '', copiesMeta = []) {
     let raw = String(title || 'Devoir').trim();
@@ -115,123 +105,16 @@ function normalizeVerificationCode(value = '') {
 function ensureShareImageCodes(existingCodes = {}, copyCount = 0) {
     const next = { ...(existingCodes && typeof existingCodes === 'object' ? existingCodes : {}) };
     let changed = false;
+    const used = new Set();
     for (let i = 0; i < copyCount; i += 1) {
         const key = `copy:${i}`;
-        if (!normalizeVerificationCode(next[key])) {
-            next[key] = makeImageVerificationCode();
+        if (!normalizeVerificationCode(next[key]) || used.has(next[key])) {
+            do { next[key] = makeImageVerificationCode(); } while (used.has(next[key]));
             changed = true;
         }
+        used.add(next[key]);
     }
     return { codes: next, changed };
-}
-
-// 5x7 pixel-bitmap font so verification banners render crisply on any OS
-// (macOS, Render Linux, Docker) with zero system font dependency.
-const PIXEL_FONT_5X7 = {
-    '0': ['01110','10001','10011','10101','11001','10001','01110'],
-    '1': ['00100','01100','00100','00100','00100','00100','01110'],
-    '2': ['01110','10001','00001','00110','01000','10000','11111'],
-    '3': ['11110','00001','00001','01110','00001','00001','11110'],
-    '4': ['00010','00110','01010','10010','11111','00010','00010'],
-    '5': ['11111','10000','11110','00001','00001','10001','01110'],
-    '6': ['01110','10000','11110','10001','10001','10001','01110'],
-    '7': ['11111','00001','00010','00100','01000','01000','01000'],
-    '8': ['01110','10001','10001','01110','10001','10001','01110'],
-    '9': ['01110','10001','10001','01111','00001','00001','01110'],
-    'A': ['01110','10001','10001','11111','10001','10001','10001'],
-    'B': ['11110','10001','10001','11110','10001','10001','11110'],
-    'C': ['01110','10001','10000','10000','10000','10001','01110'],
-    'D': ['11100','10010','10001','10001','10001','10010','11100'],
-    'E': ['11111','10000','10000','11110','10000','10000','11111'],
-    'F': ['11111','10000','10000','11110','10000','10000','10000'],
-    'G': ['01110','10001','10000','10111','10001','10001','01110'],
-    'H': ['10001','10001','10001','11111','10001','10001','10001'],
-    'I': ['01110','00100','00100','00100','00100','00100','01110'],
-    'J': ['00111','00010','00010','00010','10010','10010','01100'],
-    'K': ['10001','10010','10100','11000','10100','10010','10001'],
-    'L': ['10000','10000','10000','10000','10000','10000','11111'],
-    'M': ['10001','11011','10101','10001','10001','10001','10001'],
-    'N': ['10001','11001','10101','10011','10001','10001','10001'],
-    'O': ['01110','10001','10001','10001','10001','10001','01110'],
-    'P': ['11110','10001','10001','11110','10000','10000','10000'],
-    'Q': ['01110','10001','10001','10001','10101','10010','01101'],
-    'R': ['11110','10001','10001','11110','10100','10010','10001'],
-    'S': ['01111','10000','10000','01110','00001','00001','11110'],
-    'T': ['11111','00100','00100','00100','00100','00100','00100'],
-    'U': ['10001','10001','10001','10001','10001','10001','01110'],
-    'V': ['10001','10001','10001','10001','10001','01010','00100'],
-    'W': ['10001','10001','10001','10001','10101','11011','10001'],
-    'X': ['10001','10001','01010','00100','01010','10001','10001'],
-    'Y': ['10001','10001','01010','00100','00100','00100','00100'],
-    'Z': ['11111','00001','00010','00100','01000','10000','11111'],
-    ':': ['00000','00100','00100','00000','00100','00100','00000'],
-    '-': ['00000','00000','00000','11111','00000','00000','00000'],
-    '#': ['01010','11111','01010','01010','11111','01010','00000'],
-    '/': ['00001','00010','00010','00100','01000','01000','10000'],
-    ' ': ['00000','00000','00000','00000','00000','00000','00000']
-};
-
-function buildVerificationBannerSvg(leftText = '', rightText = '', width = 1200, height = 48) {
-    const safeWidth = Math.max(320, Math.min(2400, Number(width || 1200)));
-    const scale = safeWidth >= 700 ? 4 : 3;
-    const topPad = Math.floor((height - 7 * scale) / 2);
-    const renderGlyphs = (raw, startX, fill) => {
-        const str = String(raw || '').toUpperCase();
-        const rects = [];
-        let cursorX = startX;
-        for (const ch of str) {
-            const glyph = PIXEL_FONT_5X7[ch] || PIXEL_FONT_5X7[' '];
-            for (let row = 0; row < 7; row += 1) {
-                for (let col = 0; col < 5; col += 1) {
-                    if (glyph[row][col] === '1') {
-                        rects.push(`<rect x="${cursorX + col * scale}" y="${topPad + row * scale}" width="${scale}" height="${scale}" fill="${fill}"/>`);
-                    }
-                }
-            }
-            cursorX += 6 * scale;
-        }
-        return rects.join('');
-    };
-    const rightLenPx = String(rightText || '').length * 6 * scale;
-    const rightX = Math.max(16, safeWidth - rightLenPx - 18);
-    return Buffer.from(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${safeWidth}" height="${height}">`
-        + `<rect width="${safeWidth}" height="${height}" fill="#0f172a"/>`
-        + `<rect x="0" y="${height - 3}" width="${safeWidth}" height="3" fill="#38bdf8"/>`
-        + renderGlyphs(leftText, 18, '#f8fafc')
-        + renderGlyphs(rightText, rightX, '#fde047')
-        + `</svg>`
-    );
-}
-
-function buildRedactionOverlaySvg(labelText = 'NOM MASQUE', width = 1200, height = 160) {
-    const safeWidth = Math.max(320, Math.min(2400, Number(width || 1200)));
-    const safeHeight = Math.max(36, Math.min(800, Number(height || 160)));
-    const scale = safeWidth >= 700 ? 4 : 3;
-    const str = String(labelText || 'NOM MASQUE').toUpperCase();
-    const totalTextPx = str.length * 6 * scale;
-    const startX = Math.max(16, Math.floor((safeWidth - totalTextPx) / 2));
-    const topPad = Math.max(8, Math.floor((safeHeight - 7 * scale) / 2));
-    const rects = [];
-    let cursorX = startX;
-    for (const ch of str) {
-        const glyph = PIXEL_FONT_5X7[ch] || PIXEL_FONT_5X7[' '];
-        for (let row = 0; row < 7; row += 1) {
-            for (let col = 0; col < 5; col += 1) {
-                if (glyph[row][col] === '1') {
-                    rects.push(`<rect x="${cursorX + col * scale}" y="${topPad + row * scale}" width="${scale}" height="${scale}" fill="#94a3b8"/>`);
-                }
-            }
-        }
-        cursorX += 6 * scale;
-    }
-    return Buffer.from(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${safeWidth}" height="${safeHeight}">`
-        + `<rect width="${safeWidth}" height="${safeHeight}" fill="#1e293b"/>`
-        + `<rect x="0" y="${safeHeight - 3}" width="${safeWidth}" height="3" fill="#475569"/>`
-        + rects.join('')
-        + `</svg>`
-    );
 }
 
 function shareCacheKey(token, kind, idx, code = '', maskTopPct = DEFAULT_ANONYMIZE_MASK_TOP_PCT, anonLabel = '') {
@@ -240,7 +123,7 @@ function shareCacheKey(token, kind, idx, code = '', maskTopPct = DEFAULT_ANONYMI
     const safeCode = normalizeVerificationCode(code) || 'plain';
     const safeMask = safeKind === 'copy' ? `m${sanitizeMaskTopPct(maskTopPct)}` : 'm0';
     const safeAnon = safeKind === 'copy' && anonLabel ? `_${String(anonLabel).replace(/[^a-zA-Z0-9]/g, '')}` : '';
-    return `${safeToken}_${safeKind}_${idx}_${safeCode}_${safeMask}${safeAnon}`;
+    return `v${COPY_PRIVACY_VERSION}_${safeToken}_${safeKind}_${idx}_${safeCode}_${safeMask}${safeAnon}`;
 }
 
 function readShareCacheBuffer(key) {
@@ -346,77 +229,19 @@ async function getOrBuildShareImageBuffer({
 
     const workPromise = (async () => {
         const rawBuf = await downloadDriveBufferWithRetry(driveId);
-        let outBuf = rawBuf;
-        if (sharpLib) {
-            try {
-                const isClassroomCopy = kind === 'copy' && (
-                    classroomUrlSet instanceof Set
-                        ? classroomUrlSet.has(targetUrl)
-                        : Boolean(await ClassroomScan.exists({ imageUrl: targetUrl }))
-                );
-                const meta = await sharpLib(rawBuf, { failOnError: false }).metadata();
-                let pipeline = sharpLib(rawBuf, { failOnError: false }).rotate();
-                if (isClassroomCopy && Number(meta?.width || 0) > Number(meta?.height || 0)) {
-                    pipeline = sharpLib(rawBuf, { failOnError: false }).rotate(-90);
-                }
-                const resized = await pipeline
-                    .resize({ width: 1500, height: 1500, fit: 'inside', withoutEnlargement: true })
-                    .toBuffer({ resolveWithObject: true });
-
-                const imgWidth = resized.info.width || 1200;
-                const imgHeight = resized.info.height || 1500;
-
-                if (kind === 'copy') {
-                    const bannerHeight = 48;
-                    const maskHeight = safeMaskPct > 0
-                        ? Math.max(40, Math.round((imgHeight * safeMaskPct) / 100))
-                        : 0;
-                    let workingBuf = resized.data;
-                    if (maskHeight > 0) {
-                        workingBuf = await sharpLib(workingBuf, { failOnError: false })
-                            .composite([{
-                                input: buildRedactionOverlaySvg(
-                                    `NOM MASQUE - ELEVE #${studentNum}`,
-                                    imgWidth,
-                                    maskHeight
-                                ),
-                                top: 0,
-                                left: 0
-                            }])
-                            .toBuffer();
-                    }
-                    let finalPipe = sharpLib(workingBuf, { failOnError: false });
-                    if (verifCode) {
-                        finalPipe = finalPipe
-                            .extend({
-                                top: bannerHeight,
-                                bottom: 0,
-                                left: 0,
-                                right: 0,
-                                background: '#0f172a'
-                            })
-                            .composite([{
-                                input: buildVerificationBannerSvg(
-                                    leftBannerLabel,
-                                    `CODE ${verifCode}`,
-                                    imgWidth,
-                                    bannerHeight
-                                ),
-                                top: 0,
-                                left: 0
-                            }]);
-                    }
-                    outBuf = await finalPipe.jpeg({ quality: 84 }).toBuffer();
-                } else {
-                    outBuf = await sharpLib(resized.data, { failOnError: false })
-                        .jpeg({ quality: 84 })
-                        .toBuffer();
-                }
-            } catch (sharpErr) {
-                console.warn('[scans share image] sharp pipeline error:', sharpErr?.message || sharpErr);
-                outBuf = rawBuf;
-            }
-        }
+        const isClassroomCopy = kind === 'copy' && (
+            classroomUrlSet instanceof Set ? classroomUrlSet.has(targetUrl)
+                : Boolean(await ClassroomScan.exists({ imageUrl: targetUrl }))
+        );
+        const [pageNumber, pageCount] = String(pageTag).replace(/^P/i, '').split('/').map(Number);
+        const outBuf = kind === 'copy'
+            ? await makePrivateCopyPage(rawBuf, {
+                copyNumber: studentNum, pageNumber, pageCount, code: verifCode,
+                maskTopPct: safeMaskPct, classroom: isClassroomCopy
+            })
+            : await sharp(rawBuf, { failOn: 'error' }).autoOrient()
+                .resize({ width: 1500, height: 1500, fit: 'inside', withoutEnlargement: true })
+                .jpeg({ quality: 84 }).toBuffer();
         writeShareCacheBuffer(cacheKey, outBuf);
         return outBuf;
     })();
@@ -782,6 +607,28 @@ router.get('/sessions', async (req, res) => {
     const includeUnassigned = String(req.query?.includeUnassigned || '').trim() === '1';
     const query = { archived: { $ne: true } };
     const term = [1, 2, 3].includes(Number(req.query?.term)) ? Number(req.query.term) : 1;
+    if (req.query?.summaryOnly === '1') {
+        const studentId = String(req.query?.studentId || '').trim();
+        if (!teacherId || !mongoose.isValidObjectId(classId) || !mongoose.isValidObjectId(studentId)) return res.json([]);
+        try {
+            const sessions = await ScanSession.find({
+                ...query, teacherId, classId,
+                ...(req.query.term ? { term } : {}),
+                'corrections.studentId': { $in: [studentId, new mongoose.Types.ObjectId(studentId)] }
+            }, 'title date corrections').sort({ date: -1 }).limit(50).lean();
+            res.setHeader('Cache-Control', 'no-store');
+            return res.json(sessions.map((session) => ({
+                _id: session._id, title: anonymizeShareTitle(session.title), date: session.date,
+                corrections: (session.corrections || []).filter((row) => String(row.studentId) === studentId &&
+                    validGrade(row.grade, row.score20) && !(row.qualityFlags || []).includes('IMAGE_UNVERIFIED'))
+                    .map(({ appreciation, questionFeedback, spellingMistakes, source, correctedAt }) => ({
+                        studentId, appreciation, questionFeedback, spellingMistakes, source, correctedAt
+                    }))
+            })).filter((session) => session.corrections.length));
+        } catch (_) {
+            return res.status(500).json({ error: 'Synthèses indisponibles.' });
+        }
+    }
     query.term = term;
     if (term === 2) {
         const start = new Date(); start.setHours(0, 0, 0, 0);
@@ -1588,8 +1435,8 @@ function buildManualImportPayload(raw = '', session, groupedCopies = null) {
         }
         const safeIndex = group.copyIndex;
         const copyUrl = String(group.url).trim();
-        const imageCode = normalizeVerificationCode(row?.imageCode || row?.code || row?.verificationCode || '');
-        const isDeclaredInaccessible = imageCode === 'INACCESSIBLE'
+        const imageCode = String(row?.imageCode || row?.code || row?.verificationCode || '').trim().slice(0, 160);
+        const isDeclaredInaccessible = normalizeVerificationCode(imageCode) === 'INACCESSIBLE'
             || String(row?.grade || '').trim() === '?'
             || /inaccessible|erreur d'acc[eè]s|non v[eé]rifiable/i.test(String(row?.appreciation || ''));
         const literal = String(row?.literalTranscription || row?.literal_final || '').trim();
@@ -1604,6 +1451,7 @@ function buildManualImportPayload(raw = '', session, groupedCopies = null) {
             pageCount: Math.max(1, Number(group.pageCount || group.pageUrls?.length || 1)),
             pages: Array.isArray(group.pages) ? group.pages : [{ pageNumber: 1, urlIndex: safeIndex - 1, url: copyUrl }],
             imageCode,
+            suppliedIndex: Number.isInteger(copyIndex) && copyIndex === safeIndex,
             isDeclaredInaccessible,
             aiResult: {
                 studentName: String(row?.studentName || row?.eleve || group.studentName || 'Inconnu').trim() || 'Inconnu',
@@ -1742,8 +1590,8 @@ async function ensureSessionAnswerKey(session, { force = false, level = '' } = {
     const generatedKey = await ScanAI.generateAnswerKey(session.subjectUrls || [], {
         levelLabel: resolvedLevel,
         className: String(session.className || '').trim(),
-        title: String(session.title || '').trim(),
-        instructions: String(session.aiInstructions || '').trim(),
+        title: 'Devoir',
+        instructions: scrubKnownNames(session.aiInstructions, await Student.find({}, 'firstName lastName').lean()).trim(),
         teacherId: String(session.teacherId || '').trim()
     });
     const updated = await ScanSession.findByIdAndUpdate(
@@ -1771,22 +1619,12 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
         : (String(copyUrl || '').includes('/proxy/') ? [String(copyUrl).trim()] : []);
     if (pageUrls.length === 0) return null;
     const primaryUrl = pageUrls[0];
-    let linkedScan = null;
-    let studentNameHint = String(options?.studentNameHint || '').trim();
-    try {
-        linkedScan = await ClassroomScan.findOne({ imageUrl: { $in: pageUrls } }).lean();
-        if (linkedScan) {
-            if (linkedScan.studentId) {
-                const byId = roster.find((s) => String(s.id) === String(linkedScan.studentId));
-                if (byId?.fullName) studentNameHint = byId.fullName;
-            }
-            if (!studentNameHint && linkedScan.studentName) {
-                studentNameHint = String(linkedScan.studentName).trim();
-            }
-        }
-    } catch (_) {}
-
-    const provider = String(options?.provider || 'albert').toLowerCase().trim();
+    const provider = String(options.provider || 'albert').toLowerCase().trim();
+    const linkedPages = await ClassroomScan.find({ imageUrl: { $in: pageUrls } }, 'imageUrl studentId studentName teacherId').lean();
+    const linkedScan = linkedPages[0] || null;
+    const trustedId = trustedStudentId(linkedPages, pageUrls);
+    const trustedStudent = trustedId ? roster.find((row) => String(row.id) === trustedId) : null;
+    const studentNameHint = trustedStudent?.fullName || (provider === 'albert' ? String(options.studentNameHint || linkedScan?.studentName || '').trim() : '');
     const answerKey = String(options?.answerKey ?? session?.answerKey ?? '').trim();
     const levelLabel = inferLevelLabel(session?.className || '', options?.levelLabel || session?.answerKeyLevel || '');
     const aiResult = await ScanAI.correctCopy(
@@ -1801,34 +1639,28 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
             studentNameHint,
             answerKey,
             levelLabel,
-            pageUrls
+            pageUrls,
+            copyNumber: Number(options.copyNumber) || 1,
+            maskTopPct: options.maskTopPct,
+            ocrMode: options.ocrMode
         }
     );
     let studentName = String(aiResult.studentName || studentNameHint || 'Inconnu').trim();
     const n = norm(studentName);
-    let matched = n && n !== 'inconnu'
-        ? (roster.find(s => s.fullNameNorm === n) || roster.find(s => s.fullNameNorm.includes(n) || n.includes(s.fullNameNorm)))
-        : null;
-    if (!matched && linkedScan) {
-        if (linkedScan.studentId) {
-            matched = roster.find((s) => String(s.id) === String(linkedScan.studentId)) || null;
-        }
-        if (!matched && linkedScan.studentName) {
-            const ln = norm(linkedScan.studentName);
-            matched = roster.find((s) => s.fullNameNorm === ln)
-                || roster.find((s) => s.fullNameNorm.includes(ln) || ln.includes(s.fullNameNorm))
-                || null;
-        }
-        if (matched?.fullName) studentName = matched.fullName;
-        else if (linkedScan.studentName) studentName = String(linkedScan.studentName).trim();
-    }
+    // Only an exact CondaWeb record can deliver anything to a student.
+    // Albert may suggest a match for teacher review; it never publishes a guessed match.
+    const matched = trustedStudent || (provider === 'albert' && n
+        ? roster.find((row) => row.fullNameNorm === n) : null);
+    if (trustedStudent) studentName = trustedStudent.fullName;
     const studentClass = matched?.className || '';
     const studentId = matched?.id || null;
     const lycee = isLyceeClass(studentClass);
-    const letter = sanitizeLetterGrade(aiResult.grade || 'B');
-    const score20 = lycee
-        ? (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : gradeToScore20(letter))
-        : (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : null);
+    const letter = ['A+', 'A', 'B', 'C'].includes(String(aiResult.grade || '').toUpperCase())
+        ? String(aiResult.grade).toUpperCase() : '?';
+    const rawScore = aiResult.score20 == null || String(aiResult.score20).trim() === '' ? NaN : Number(aiResult.score20);
+    const score20 = Number.isFinite(rawScore) && rawScore >= 0 && rawScore <= 20 ? rawScore : null;
+    const studentVisible = Boolean(trustedStudent && validGrade(letter, score20) &&
+        String(aiResult.appreciation || '').trim() && !(aiResult.qualityFlags || []).some((f) => /ERROR/.test(f)));
 
     return {
         originalUrl: primaryUrl,
@@ -1837,6 +1669,7 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
         source: String(aiResult.source || provider),
         studentName: studentName || "Inconnu",
         studentId,
+        studentVisible,
         studentClass,
         isLycee: lycee,
         grade: letter,
@@ -2079,15 +1912,18 @@ router.post('/session-share/:sessionId', async (req, res) => {
             const ensuredCodes = ensureShareImageCodes(share.imageCodes, copyCount);
             const maskChanged = Number(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT) !== resolvedMaskTopPct;
             const hadAnonMap = share.anonymousMap && typeof share.anonymousMap === 'object' && Object.keys(share.anonymousMap).length > 0;
+            const changedMap = JSON.stringify(share.anonymousMap || {}) !== JSON.stringify(anonymousMap);
+            const changedVersion = share.privacyVersion !== COPY_PRIVACY_VERSION;
+            share.privacyVersion = COPY_PRIVACY_VERSION;
             share.expiresAt = expiresAt;
             share.maskTopPct = resolvedMaskTopPct;
             share.anonymousMap = anonymousMap;
             share.markModified('anonymousMap');
-            if (ensuredCodes.changed || maskChanged || !hadAnonMap) {
+            if (ensuredCodes.changed || maskChanged || !hadAnonMap || changedVersion || changedMap) {
                 // Rotate token whenever verification codes or redaction height change
                 // so ChatGPT CDN/proxy never serves stale unredacted/pre-banner images.
                 share.token = crypto.randomBytes(24).toString('hex');
-                share.imageCodes = ensuredCodes.codes;
+                share.imageCodes = ensureShareImageCodes({}, copyCount).codes;
                 share.markModified('imageCodes');
             }
             await share.save();
@@ -2100,6 +1936,7 @@ router.post('/session-share/:sessionId', async (req, res) => {
                 imageCodes: ensuredCodes.codes,
                 maskTopPct: resolvedMaskTopPct,
                 anonymousMap,
+                privacyVersion: COPY_PRIVACY_VERSION,
                 expiresAt
             });
         }
@@ -2115,6 +1952,7 @@ router.post('/session-share/:sessionId', async (req, res) => {
         const origin = resolvePublicOrigin(req);
         const baseUrl = `${origin}/api/scans/session-share/${share.token}`;
         const batchQuery = slice.isSliced ? `?from=${slice.from}&to=${slice.to}` : '';
+        const privacyRoster = await Student.find({}, 'firstName lastName').lean();
         return res.json({
             ok: true,
             token: share.token,
@@ -2126,7 +1964,7 @@ router.post('/session-share/:sessionId', async (req, res) => {
             batchTo: slice.to,
             isBatchSliced: slice.isSliced,
             batchCopyCount: slice.copies.length,
-            anonymizedTitle: anonymizeShareTitle(session.title || 'Devoir', copiesMeta),
+            anonymizedTitle: 'Devoir',
             anonymized: true,
             maskTopPct: resolvedMaskTopPct,
             anonymousMap,
@@ -2138,7 +1976,8 @@ router.post('/session-share/:sessionId', async (req, res) => {
             readyCount: prewarm.readyCount,
             failedImages: prewarm.failedImages,
             hasVerificationCodes: true,
-            answerKey: ensured.answerKey,
+            answerKey: scrubKnownNames(ensured.answerKey, privacyRoster),
+            instructions: scrubKnownNames(session.aiInstructions, privacyRoster),
             answerKeyLevel: ensured.answerKeyLevel,
             answerKeyGenerated: ensured.generated,
             session: { ...session, groupedCopies: copiesMeta },
@@ -2151,7 +1990,7 @@ router.post('/session-share/:sessionId', async (req, res) => {
 
 router.get('/session-share/:token/manifest.json', async (req, res) => {
     try {
-        const share = await ScanSessionShare.findOne({ token: String(req.params.token || ''), expiresAt: { $gt: new Date() } }).lean();
+        const share = await ScanSessionShare.findOne({ token: String(req.params.token || ''), privacyVersion: COPY_PRIVACY_VERSION, expiresAt: { $gt: new Date() } }).lean();
         if (!share) return res.status(404).json({ error: 'Lien expiré ou introuvable.' });
         const session = await ScanSession.findById(share.sessionId).lean();
         if (!session) return res.status(404).json({ error: 'Session introuvable.' });
@@ -2161,22 +2000,24 @@ router.get('/session-share/:token/manifest.json', async (req, res) => {
         const copiesMeta = await loadCopyMetaForSession(session);
         const slice = resolveBatchSlice(copiesMeta, req.query?.from, req.query?.to);
         const maskTopPct = sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
-        const safeTitle = anonymizeShareTitle(session.title || 'Devoir', copiesMeta);
+        const safeTitle = 'Devoir';
+        const privacyRoster = await Student.find({}, 'firstName lastName').lean();
+        const safeInstructions = scrubKnownNames(session.aiInstructions, privacyRoster).trim();
+        const safeAnswerKey = scrubKnownNames(session.answerKey, privacyRoster).trim();
         const imgVersionTag = (kind, idx) => {
             const secret = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : 'sub';
-            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:m${maskTopPct}:v3`).digest('hex').slice(0, 8);
+            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:m${maskTopPct}:v4`).digest('hex').slice(0, 8);
         };
         res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.setHeader('Cache-Control', 'no-store');
         return res.json({
             ok: true,
             anonymized: true,
             title: safeTitle,
-            className: session.className || '',
             batch: slice.isSliced ? { from: slice.from, to: slice.to, totalCopies: copiesMeta.length } : null,
             answerKeyLevel: inferLevelLabel(session.className || '', session.answerKeyLevel || ''),
-            answerKey: String(session.answerKey || '').trim(),
-            instructions: String(session.aiInstructions || '').trim(),
+            answerKey: safeAnswerKey,
+            instructions: safeInstructions,
             subjects: subjects.map((_u, i) => ({
                 index: i + 1,
                 url: `${origin}/api/scans/session-share/${safeToken}/image/subject/${i}?v=${imgVersionTag('subject', i)}`
@@ -2207,7 +2048,7 @@ const handleServeShareImage = async (req, res) => {
         const sendJpeg = (buf) => {
             res.setHeader('Content-Type', 'image/jpeg');
             res.setHeader('Content-Length', String(buf.length));
-            res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+            res.setHeader('Cache-Control', 'no-store');
             res.setHeader('Access-Control-Allow-Origin', '*');
             res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
             if (req.method === 'HEAD') return res.status(200).end();
@@ -2220,7 +2061,7 @@ const handleServeShareImage = async (req, res) => {
             if (fastHit) return sendJpeg(fastHit);
         }
 
-        const share = await ScanSessionShare.findOne({ token, expiresAt: { $gt: new Date() } }).lean();
+        const share = await ScanSessionShare.findOne({ token, privacyVersion: COPY_PRIVACY_VERSION, expiresAt: { $gt: new Date() } }).lean();
         if (!share) return res.status(404).end();
         const verifCode = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : '';
         const maskTopPct = kind === 'copy' ? sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT) : 0;
@@ -2263,7 +2104,7 @@ router.get('/session-share/:token/image/:kind/:index', handleServeShareImage);
 
 router.get('/session-share/:token', async (req, res) => {
     try {
-        const share = await ScanSessionShare.findOne({ token: String(req.params.token || ''), expiresAt: { $gt: new Date() } }).lean();
+        const share = await ScanSessionShare.findOne({ token: String(req.params.token || ''), privacyVersion: COPY_PRIVACY_VERSION, expiresAt: { $gt: new Date() } }).lean();
         if (!share) return res.status(404).send('Lien expiré ou introuvable.');
         const session = await ScanSession.findById(share.sessionId).lean();
         if (!session) return res.status(404).send('Session de copies introuvable.');
@@ -2274,9 +2115,12 @@ router.get('/session-share/:token', async (req, res) => {
         const copiesMeta = await loadCopyMetaForSession(session);
         const slice = resolveBatchSlice(copiesMeta, req.query?.from, req.query?.to);
         const maskTopPct = sanitizeMaskTopPct(share.maskTopPct ?? DEFAULT_ANONYMIZE_MASK_TOP_PCT);
-        const safeTitle = anonymizeShareTitle(session.title || 'Devoir', copiesMeta);
-        const instructions = String(session.aiInstructions || '').trim();
-        const answerKey = String(session.answerKey || '').trim();
+        const safeTitle = 'Devoir';
+        const privacyRoster = await Student.find({}, 'firstName lastName').lean();
+        const safeInstructions = scrubKnownNames(session.aiInstructions, privacyRoster).trim();
+        const safeAnswerKey = scrubKnownNames(session.answerKey, privacyRoster).trim();
+        const instructions = safeInstructions;
+        const answerKey = safeAnswerKey;
         const answerKeyLevel = inferLevelLabel(session.className || '', session.answerKeyLevel || '');
 
         // Warm only this batch's images (or all if small session) in background in case the server restarted.
@@ -2291,7 +2135,7 @@ router.get('/session-share/:token', async (req, res) => {
 
         const imgVersionTag = (kind, idx) => {
             const secret = kind === 'copy' ? String(share?.imageCodes?.[`copy:${idx}`] || '') : 'sub';
-            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:m${maskTopPct}:v3`).digest('hex').slice(0, 8);
+            return crypto.createHash('sha1').update(`${share.token}:${kind}:${idx}:${secret}:m${maskTopPct}:v4`).digest('hex').slice(0, 8);
         };
         const subjectsHtml = subjects.length > 0
             ? `<section class="block subjects"><h2>📄 Sujet(s) / Barème (${subjects.length})</h2>${subjects.map((_u, i) => {
@@ -2328,7 +2172,8 @@ router.get('/session-share/:token', async (req, res) => {
         }).join('');
 
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
         return res.send(`<!doctype html>
 <html lang="fr">
 <head>
@@ -2360,7 +2205,7 @@ router.get('/session-share/:token', async (req, res) => {
 <body>
 <header>
   <h1>🛡️ Copies anonymisées — ${escapeShareHtml(safeTitle)}${slice.isSliced ? ` (Lot ${slice.from}–${slice.to} / ${copiesMeta.length})` : ''}</h1>
-  <p>${escapeShareHtml(session.className || 'Classe')} · ${slice.isSliced ? `Lot de ${slice.copies.length} copie(s) (n°${slice.from} à n°${slice.to} sur ${copiesMeta.length})` : `${copiesMeta.length} copie(s) anonymisée(s)`} · ${subjects.length} sujet(s) · noms masqués (${maskTopPct}%) · lien valable 14 jours</p>
+  <p>${slice.isSliced ? `Lot de ${slice.copies.length} copie(s) (n°${slice.from} à n°${slice.to} sur ${copiesMeta.length})` : `${copiesMeta.length} copie(s) anonymisée(s)`} · ${subjects.length} sujet(s) · noms masqués (${maskTopPct}%) · lien valable 14 jours</p>
 </header>
 <main>
   ${answerKey ? `<section class="answer-key"><h2>📘 Corrigé de référence obligatoire (adapté au niveau ${escapeShareHtml(answerKeyLevel)})</h2><pre>${escapeShareHtml(answerKey)}</pre></section>` : ''}
@@ -2432,6 +2277,8 @@ router.post('/correct/:sessionId', async (req, res) => {
                     answerKey: ensured.answerKey,
                     levelLabel: ensured.answerKeyLevel,
                     pageUrls: group.pageUrls,
+                    copyNumber: group.copyIndex,
+                    maskTopPct: req.body?.maskTopPct,
                     studentNameHint: group.hasKnownStudent ? group.studentName : ''
                 });
                 if (one) {
@@ -2511,6 +2358,8 @@ router.post('/correct-one/:sessionId', async (req, res) => {
             answerKey: ensured.answerKey,
             levelLabel: ensured.answerKeyLevel,
             pageUrls: matchedGroup.pageUrls,
+            copyNumber: matchedGroup.copyIndex,
+            maskTopPct: req.body?.maskTopPct,
             studentNameHint: matchedGroup.hasKnownStudent ? matchedGroup.studentName : ''
         });
         if (!one) return res.status(400).json({ error: "URL copie invalide" });
@@ -2577,18 +2426,19 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
             className: s.currentClass || ''
         }));
 
-        const variants = await ScanAI.correctCopyVariants(
-            copyUrl,
-            session.subjectUrls || [],
-            session.aiInstructions || '',
-            students,
-            { teacherId: String(session.teacherId || '').trim() }
-        );
-        const response = {
-            imageOnly: buildCorrectionFromAiResult(variants.imageOnly, copyUrl, roster),
-            hybrid: buildCorrectionFromAiResult(variants.hybrid, copyUrl, roster),
-            ocrRefine: buildCorrectionFromAiResult(variants.ocrRefine, copyUrl, roster)
+        const groups = await loadCopyMetaForSession(session);
+        const group = groups.find((row) => row.pageUrls.includes(copyUrl));
+        if (!group) return res.status(404).json({ error: 'Copie introuvable.' });
+        const ensured = await ensureSessionAnswerKey(session);
+        const explicit = String(req.body?.provider || process.env.SCAN_AI_PROVIDER || 'gemini').trim().toLowerCase();
+        const settings = {
+            provider: explicit, pageUrls: group.pageUrls, copyNumber: group.copyIndex,
+            answerKey: ensured.answerKey, maskTopPct: req.body?.maskTopPct
         };
+        const [imageOnly, hybrid, ocrRefine] = await Promise.all(['none', 'light', 'full'].map((ocrMode) =>
+            buildCorrectionForCopy(session, group.url, roster, students, { ...settings, ocrMode })
+        ));
+        const response = { imageOnly, hybrid, ocrRefine };
 
         const mergeTranscriptionVariants = {
             literal_final: response.hybrid?.transcriptionVariants?.literal_final || { label: 'Transcription fidèle', text: response.hybrid?.literalTranscription || response.hybrid?.transcription || '' },
@@ -2602,8 +2452,7 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
         };
         const mergedCorrection = {
             ...response.hybrid,
-            transcriptionVariants: mergeTranscriptionVariants,
-            appreciation: 'Comparatif A/B/C généré (hybride utilisé comme base).'
+            transcriptionVariants: mergeTranscriptionVariants
         };
         if (mergedCorrection.studentId) {
             await MistakeService.recordForStudent({
@@ -2649,11 +2498,8 @@ router.post('/manual-import/:sessionId', async (req, res) => {
         const shareCodes = (share && share.imageCodes && typeof share.imageCodes === 'object') ? share.imageCodes : {};
         const shareAnonMap = (share && share.anonymousMap && typeof share.anonymousMap === 'object') ? share.anonymousMap : {};
         const imported = buildManualImportPayload(req.body?.rawText || '', session, groupedCopies);
-        console.log('[manual-import] Corrections reçues:', imported.map((r) => ({
-            copyIndex: r.copyIndex,
-            imageCode: r.imageCode,
-            studentName: r.aiResult?.studentName
-        })));
+        const linkedPages = await ClassroomScan.find({ imageUrl: { $in: groupedCopies.flatMap((group) => group.pageUrls) } },
+            'imageUrl studentId teacherId').lean();
         const importedByUrl = new Map();
         const secondaryUrlsToDrop = new Set();
         let verifiedCount = 0;
@@ -2674,86 +2520,41 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             const providedTokens = providedRaw.split(/[^A-Z0-9]+/i).map((t) => normalizeVerificationCode(t)).filter(Boolean);
             const providedWhole = normalizeVerificationCode(providedRaw);
             const hasExpected = expectedCodesForCopy.length > 0;
-            const codeVerified = hasExpected
-                ? expectedCodesForCopy.some((exp) => providedTokens.includes(exp) || providedWhole.includes(exp))
-                : false;
-            if (hasExpected) {
-                if (codeVerified) verifiedCount += 1;
-                else {
-                    unverifiedCount += 1;
-                    unverifiedDetails.push(`Copie ${row.copyIndex} (code reçu : ${providedWhole || 'absent'})`);
-                }
-            }
-
-            const one = buildCorrectionFromAiResult({ ...row.aiResult, source: 'chatgpt' }, row.copyUrl, roster);
-            // Automatic de-anonymization: map anonymous copyIndex / "Élève #N" back to the real student!
             const anonEntry = shareAnonMap[String(row.copyIndex)] || null;
-            const groupEntry = groupedCopies.find((g) => Number(g.copyIndex) === Number(row.copyIndex))
-                || groupedCopies.find((g) => g.url === row.copyUrl)
-                || null;
-            const shouldRestoreRealName = !one.studentId || isAnonymousPlaceholderName(one.studentName);
-            if (shouldRestoreRealName) {
-                const candidateSid = anonEntry?.studentId || groupEntry?.studentId || null;
-                const candidateName = String(
-                    (anonEntry?.hasKnownStudent ? anonEntry?.studentName : '')
-                    || (groupEntry?.hasKnownStudent ? groupEntry?.studentName : '')
-                    || ''
-                ).trim();
-                let matchedStudent = candidateSid
-                    ? roster.find((s) => String(s.id) === String(candidateSid))
-                    : null;
-                if (!matchedStudent && candidateName) {
-                    const cn = norm(candidateName);
-                    matchedStudent = roster.find((s) => s.fullNameNorm === cn)
-                        || roster.find((s) => s.fullNameNorm.includes(cn) || cn.includes(s.fullNameNorm))
-                        || null;
-                }
-                if (matchedStudent) {
-                    one.studentId = matchedStudent.id;
-                    one.studentName = matchedStudent.fullName;
-                    one.studentClass = matchedStudent.className;
-                    one.isLycee = isLyceeClass(matchedStudent.className);
-                    deanonymizedCount += 1;
-                } else if (candidateName) {
-                    one.studentName = candidateName;
-                    deanonymizedCount += 1;
-                }
+            const samePages = anonEntry && anonEntry.primaryUrl === row.copyUrl &&
+                JSON.stringify(anonEntry.pageUrls) === JSON.stringify(row.pageUrls);
+            const codeVerified = Boolean(row.suppliedIndex && samePages && hasExpected &&
+                expectedCodesForCopy.some((exp) => providedTokens.includes(exp) || providedWhole === exp));
+            if (codeVerified) verifiedCount += 1;
+            else {
+                unverifiedCount += 1;
+                unverifiedDetails.push(`Copie ${row.copyIndex} (numéro, pages ou code à vérifier)`);
             }
-            if (!one.studentId || isAnonymousPlaceholderName(one.studentName)) {
-                try {
-                    const linkedScan = await ClassroomScan.findOne({ imageUrl: { $in: row.pageUrls || [row.copyUrl] } }).lean();
-                    if (linkedScan) {
-                        const matchedById = linkedScan.studentId
-                            ? roster.find((s) => String(s.id) === String(linkedScan.studentId))
-                            : null;
-                        if (matchedById) {
-                            one.studentId = matchedById.id;
-                            one.studentName = matchedById.fullName;
-                            one.studentClass = matchedById.className;
-                            one.isLycee = isLyceeClass(matchedById.className);
-                            deanonymizedCount += 1;
-                        } else if (linkedScan.studentName && isAnonymousPlaceholderName(one.studentName)) {
-                            one.studentName = String(linkedScan.studentName).trim();
-                            deanonymizedCount += 1;
-                        }
-                    }
-                } catch (_) {}
+            const one = buildCorrectionFromAiResult({ ...row.aiResult, studentName: `Copie #${row.copyIndex}`, source: 'chatgpt' }, row.copyUrl, []);
+            const sid = codeVerified ? trustedStudentId(linkedPages, row.pageUrls) : null;
+            const owner = sid && String(anonEntry?.studentId || '') === sid
+                ? roster.find((student) => String(student.id) === sid) : null;
+            if (owner) {
+                one.studentId = owner.id;
+                one.studentName = owner.fullName;
+                one.studentClass = owner.className;
+                one.isLycee = isLyceeClass(owner.className);
+                deanonymizedCount += 1;
             }
-            // Also restore real student name if ChatGPT wrote "Élève #N" inside appreciation text
-            if (one.studentName && !isAnonymousPlaceholderName(one.studentName)) {
-                const anonPattern = new RegExp(`(?:[ÉE]l[èe]ve|Anonyme)\\s*(?:n[°o]?\\s*)?#?\\s*${row.copyIndex}\\b`, 'gi');
-                one.appreciation = String(one.appreciation || '').replace(anonPattern, one.studentName);
-            }
-            const verificationFlag = hasExpected
-                ? (codeVerified ? 'IMAGE_VERIFIED' : 'IMAGE_UNVERIFIED')
-                : null;
+            one.studentVisible = Boolean(owner && validGrade(row.aiResult.grade, row.aiResult.score20) &&
+                String(row.aiResult.appreciation || '').trim());
+            const score = row.aiResult.score20 == null || String(row.aiResult.score20).trim() === '' ? NaN : Number(row.aiResult.score20);
+            one.score20 = Number.isFinite(score) && score >= 0 && score <= 20 ? score : null;
+            const explicitLetter = String(row.aiResult.grade || '').trim().toUpperCase();
+            one.grade = ['A+', 'A', 'B', 'C'].includes(explicitLetter) ? explicitLetter : '?';
+            const verificationFlag = codeVerified ? 'IMAGE_VERIFIED' : 'IMAGE_UNVERIFIED';
             const rawMerged = {
                 ...one,
                 originalUrl: row.copyUrl,
                 pageUrls: row.pageUrls || [row.copyUrl],
                 pageCount: row.pageCount || 1,
                 source: 'chatgpt',
-                appreciation: (hasExpected && !codeVerified)
+                appreciation: !codeVerified
                     ? `⚠️ IMAGE NON VÉRIFIÉE (ChatGPT n'a pas confirmé le code visuel de cette copie) — ${one.appreciation}`
                     : one.appreciation,
                 qualityFlags: [
@@ -2785,7 +2586,7 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             );
             for (const [copyUrl, rawMerged] of importedByUrl.entries()) {
                 const merged = mergeCorrectionBySource(existingMap.get(copyUrl), rawMerged, 'chatgpt');
-                existingMap.set(copyUrl, merged);
+                if (merged.studentVisible || !existingMap.get(copyUrl)?.studentVisible) existingMap.set(copyUrl, merged);
             }
             const orderedUrls = groupedCopies.map((g) => String(g.url));
             const ordered = orderedUrls.map((url) => existingMap.get(url)).filter(Boolean);

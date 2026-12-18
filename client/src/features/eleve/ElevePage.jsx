@@ -18,6 +18,7 @@ const ExamTrainingHub = lazy(() => import('./training/ExamTrainingHub'));
 const DilWorkspace = lazy(() => import('./dil/DilWorkspace'));
 const LearnedWorkspace = lazy(() => import('./learned/LearnedWorkspace'));
 const CorrectionSubmit = lazy(() => import('./corrections/CorrectionSubmit'));
+const PrivateScanCorrections = lazy(() => import("./corrections/PrivateScanCorrections"));
 
 const TabLoading = () => (
   <div className="flex items-center justify-center p-12 text-slate-400 font-bold text-sm animate-pulse">
@@ -247,7 +248,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
           </section>
           <div className="eleve-main-content">
             <Suspense fallback={<TabLoading />}>
-              {tab === 'status' && <><GptCorrections user={freshUser} /><StatusOverview user={freshUser} onOpenActivity={openActivityFromStatus} /></>}
+              {tab === 'status' && <><PrivateScanCorrections key={String(freshUser?._id || freshUser?.id || '')} user={freshUser} /><GptCorrections user={freshUser} /><StatusOverview user={freshUser} onOpenActivity={openActivityFromStatus} /></>}
               {tab === 'courses' && <EleveCoursesList user={freshUser} />}
               {tab === 'exams' && (
                 <LearnedWorkspace
