@@ -329,6 +329,14 @@ const safeLoad = (route, path) => {
 };
 
 safeLoad('/api/auth', './prof/auth/auth.prof');
+try {
+    const progression = require('./services/progression.routes');
+    app.use('/api/prof/progression', progression.prof);
+    app.use('/api/eleve/progression', progression.eleve);
+} catch (e) {
+    console.error('Échec chargement progression :', e.message);
+}
+
 safeLoad('/api/admin', './prof/admin/admin.prof');
 safeLoad('/api/homework', './prof/homework/homework.prof');
 safeLoad('/api/games', './prof/games/games.prof');

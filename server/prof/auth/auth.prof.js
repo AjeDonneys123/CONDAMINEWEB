@@ -7,6 +7,7 @@ const ProfDrive = require('../core/drive.prof');
 const bcrypt = require('bcryptjs');
 const fetch = require('node-fetch');
 const { encryptApiKey, getTeacherAiConfig, isCentralAiAccount } = require('../core/profAiKeys');
+const { signProgress, googleProgressIdentity } = require('../../services/progressAuth');
 const BCRYPT_HASH_RE = /^\$2[aby]\$/;
 const TEST_ACCOUNT_EMAIL = 'vuillet433@gmail.com';
 const visitorPassword = () => String(process.env.VISITOR_PROF_PASSWORD || 'spartacus');
@@ -59,6 +60,7 @@ async function verifyGoogleIdToken(idToken = '') {
         throw new Error("Email Google non vérifié");
     }
     return {
+        audience: aud,
         email: String(data?.email || '').trim().toLowerCase(),
         givenName: String(data?.given_name || '').trim(),
         familyName: String(data?.family_name || '').trim(),
@@ -385,6 +387,7 @@ router.post('/google-login', async (req, res) => {
         const { credential, targetUserId, targetFirstName, targetLastName, targetClassName } = req.body || {};
         const googleUser = await verifyGoogleIdToken(credential);
         const email = String(googleUser.email || '').trim().toLowerCase();
+        const progressIdentityVerified = googleProgressIdentity(googleUser);
         if (!email) return res.status(401).json({ ok: false, message: "Email Google introuvable." });
 
         if (email === 'vuillet.jean@condamine.edu.ec') {
@@ -399,6 +402,12 @@ router.post('/google-login', async (req, res) => {
             }
             const obj = target.user.toObject();
             delete obj.password;
+            // The school owner login can impersonate; never sign for the selected account
+            // unless it is the teacher account bound to that verified Google identity.
+            const owner = progressIdentityVerified && target.role === 'prof'
+                ? await findTeacherOrAdminByGoogleEmail(email) : null;
+            const progressToken = owner?.role === 'prof' && String(owner.user._id) === String(obj._id)
+                ? signProgress('teacher', obj._id) : '';
             return res.json({
                 ok: true,
                 user: {
@@ -406,7 +415,8 @@ router.post('/google-login', async (req, res) => {
                     id: obj._id,
                     role: obj.role || target.role,
                     isDeveloper: true,
-                    impersonatedByGoogleAdmin: true
+                    impersonatedByGoogleAdmin: true,
+                    ...(progressToken ? { progressAuthToken: progressToken } : {})
                 }
             });
         }
@@ -455,6 +465,8 @@ router.post('/google-login', async (req, res) => {
         if (profOrAdmin?.user) {
             const obj = profOrAdmin.user.toObject();
             delete obj.password;
+            const progressToken = progressIdentityVerified && profOrAdmin.role === 'prof'
+                ? signProgress('teacher', obj._id) : '';
             return res.json({
                 ok: true,
                 user: {
@@ -462,6 +474,7 @@ router.post('/google-login', async (req, res) => {
                     id: obj._id,
                     role: obj.role || profOrAdmin.role || 'prof',
                     isDeveloper: obj.isDeveloper === true || isNamedJpVuillet(obj),
+                    ...(progressToken ? { progressAuthToken: progressToken } : {}),
                     hasPersonalGeminiKey: Boolean(String(obj.geminiApiKeyEncrypted || '').trim())
                 }
             });
@@ -470,7 +483,10 @@ router.post('/google-login', async (req, res) => {
         let user = await Student.findOne({ email }).populate('assignedGroups', 'name type level');
         if (user) {
             const plain = user.toObject();
-            return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student', controlAuthToken: signControlStudent(plain._id) } });
+            const progressToken = progressIdentityVerified && email !== TEST_ACCOUNT_EMAIL && user.isTestAccount !== true
+                ? signProgress('student', plain._id) : '';
+            return res.json({ ok: true, user: { ...plain, id: plain._id, role: 'student', controlAuthToken: signControlStudent(plain._id),
+                ...(progressToken ? { progressAuthToken: progressToken } : {}) } });
         }
 
         return res.status(401).json({ ok: false, message: "Aucun compte Condamine n'est lié à cet email Google." });

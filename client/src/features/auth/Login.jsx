@@ -366,7 +366,7 @@ export default function Login({ onLoginSuccess, googleOnly = false }) {
         ) || null;
       }
 
-      if (selectedProfile?.type === 'student' && (studentResetMode || selectedProfile?.hasStudentPassword === true)) {
+      if (selectedProfile?.type === 'student' && studentResetMode) {
         const res = await fetch('/api/eleve/auth/student-password/google-verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

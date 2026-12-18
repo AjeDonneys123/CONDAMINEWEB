@@ -208,6 +208,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
         {/* Onglets à Gauche */}
         <div className="nav-tabs">
             <button onClick={() => onTabChange('status')} className={`tab-item ${activeTab === 'status' ? 'tab-active' : ''}`}>📊 STATUS</button>
+            <button type="button" onClick={() => onTabChange('progression')} className={`tab-item ${activeTab === 'progression' ? 'tab-active' : ''}`}>📈 MA PROGRESSION</button>
             <button onClick={() => onTabChange('courses')} className={`tab-item ${activeTab === 'courses' ? 'tab-active' : ''}`}>📚 COURS</button>
             <button onClick={() => onTabChange('exams')} className={`tab-item ${activeTab === 'exams' ? 'tab-active' : ''}`}>💡 J'AI APPRIS...</button>
             {user.isDil === true
@@ -239,6 +240,7 @@ export default function EleveHeader({ user, onLogout, onBackToProf, activeTab, o
         <button type="button" className={activeTab === 'learning' ? 'active' : ''} onClick={() => onTabChange('learning')}><span>🧠</span><strong>Leçons</strong></button>
         <button type="button" className={activeTab === 'francais' ? 'active' : ''} onClick={() => onTabChange('francais')}><span>🇫🇷</span><strong>Français</strong></button>
         <button type="button" className={`mobile-writing-tab ${activeTab === 'correction' ? 'active' : ''}`} onClick={() => onTabChange('correction')}><span>✍️</span><strong>Rédaction</strong></button>
+        <button type="button" className={activeTab === 'progression' ? 'active' : ''} onClick={() => onTabChange('progression')}><span>📈</span><strong>Ma progression</strong></button>
       </nav>
     </div>
   );

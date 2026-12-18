@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const fetch = require('node-fetch');
 const HomeworkAI = require('../../domains/homework/experts/homework.ai');
+const Progression = require('../../services/progression.service');
 
 const upload = multer({ dest: path.join(process.cwd(), 'public', 'uploads', 'temp') });
 
@@ -176,10 +177,32 @@ router.post('/submission/:id/correction/:provider', async (req, res) => {
             submission.aiConversationLog ? `Échange avec l’IA :\n${submission.aiConversationLog}` : ''
         ].filter(Boolean).join('\n\n');
 
+        const updateProgression = async () => {
+            // Only the final answer may be used: never send drafts, notes or chat history again.
+            const finalAnswer = String(submission.content || submission.finalText || '').trim();
+            // The legacy autosave route also writes content; a draft-only record has no grade.
+            const hasRecordedCorrection = String(submission.grade ?? '').trim() !== '';
+            if (!homework.teacherId || !finalAnswer || !hasRecordedCorrection
+                || /^\[(?:AUDIO|IMAGE|PDF|FICHIER)\]/i.test(finalAnswer)) return 'skipped';
+            try {
+                return await Progression.refresh({
+                    req, studentId: submission.studentId, ownerId: homework.teacherId,
+                    kind: 'homework', groupId: homework._id, copyId: submission._id,
+                    assignment: homework.title || 'Devoir',
+                    sourceLabel: 'Réponse remise en ligne',
+                    answer: finalAnswer,
+                    criteria: [level.instruction, level.aiHints].filter(Boolean).join('\n\n')
+                });
+            } catch (_) {
+                // Keep the completed correction usable if progression is temporarily unavailable.
+                return 'failed';
+            }
+        };
+
         if (provider === 'gemini') {
             const result = await HomeworkAI.analyze(answer, level.instruction || homework.title || '', [level.aiHints || '', processContext].filter(Boolean).join('\n\n'));
             if (!result) return res.status(502).json({ error: 'Gemini n’a pas pu corriger cette copie.' });
-            return res.json({ provider, result });
+            return res.json({ provider, result, progression: await updateProgression() });
         }
 
         const assignment = (homework.didakbotAssignments || []).find((item) => String(item.studentId) === String(submission.studentId));
@@ -222,7 +245,7 @@ router.post('/submission/:id/correction/:provider', async (req, res) => {
         if (!upstream.ok || data?.success !== true || !data?.response) {
             return res.status(502).json({ error: data?.error || 'Didak’bot n’a pas renvoyé de correction.' });
         }
-        return res.json({ provider, result: data.response });
+        return res.json({ provider, result: data.response, progression: await updateProgression() });
     } catch (error) {
         console.error('[Homework correction] Error:', error?.message || error);
         return res.status(502).json({ error: error?.message || 'La correction IA a échoué.' });
