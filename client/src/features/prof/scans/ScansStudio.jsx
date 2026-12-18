@@ -798,7 +798,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             const controller = new AbortController();
             correctionAbortRef.current = controller;
             // Laisser à Albert le temps du diagnostic après la sauvegarde de la correction.
-            const reqTimeout = setTimeout(() => controller.abort(), progressAuthToken ? 150000 : 110000);
+            const reqTimeout = setTimeout(() => controller.abort(), progressHeaders.Authorization ? 150000 : 110000);
 
             try {
                 const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
