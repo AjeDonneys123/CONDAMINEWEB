@@ -7,6 +7,8 @@ const { ScanSession, Student, ClassroomScan, Classroom } = require('../models/pr
 const ProfDrive = require('../core/drive.prof');
 const ScanAI = require('../../domains/scans/ai/scan.ai');
 const MistakeService = require('../../services/mistake.service');
+const Progression = require('../../services/progression.service');
+const { verifyTeacher } = require('../../services/progressAuth');
 const multer = require('multer');
 const fs = require('fs');
 const os = require('os');
@@ -2400,6 +2402,33 @@ async function persistSessionCorrections(sessionId, buildNextCorrections) {
     );
 }
 
+// Le rattachement repose exclusivement sur les pages liées par CondaWeb, jamais sur un nom lu par l’IA.
+async function refreshScanProgress(req, session, group, row, criteria) {
+    if (!group || !row || !session?.teacherId || verifyTeacher(Progression.readBearer(req)) !== String(session.teacherId)) return 'skipped';
+    const flags = row.qualityFlags || [];
+    if (flags.some(flag => ['ALBERT_ERROR', 'IMAGE_UNVERIFIED'].includes(flag))
+        || String(row.grade || '').trim() === '?' || !String(row.literalTranscription || '').trim()) return 'skipped';
+    try {
+        const links = await ClassroomScan.find({ imageUrl: { $in: group.pageUrls || [group.url] } }, 'studentId teacherId').lean();
+        const ids = new Set(links.filter(link => link.studentId).map(link => String(link.studentId)));
+        const studentId = [...ids][0];
+        if (ids.size !== 1 || !links.length || links.some(link => String(link.teacherId) !== String(session.teacherId))) return 'skipped';
+        if (row.studentId && String(row.studentId) !== studentId) return 'skipped';
+        return await Progression.refresh({
+            req, studentId, ownerId: session.teacherId, kind: 'scan', groupId: session._id, copyId: group.url,
+            assignment: String(session.title || 'Devoir').split('·')[0].trim(),
+            sourceLabel: Number(group.copyIndex) > 0 ? `Copie nº ${Number(group.copyIndex)}` : 'Copie scannée',
+            answer: row.literalTranscription, criteria,
+            context: [row.appreciation, ...(row.questionFeedback || [])].filter(Boolean).join('\n')
+        });
+    } catch (_) { return 'failed'; }
+}
+const progressionCounts = statuses => ({
+    updated: statuses.filter(s => s === 'updated' || s === 'unchanged').length,
+    skipped: statuses.filter(s => s === 'skipped').length,
+    failed: statuses.filter(s => s === 'failed').length
+});
+
 router.post('/correct/:sessionId', async (req, res) => {
     try {
         const rawSession = await ScanSession.findById(req.params.sessionId).lean();
@@ -2467,7 +2496,14 @@ router.post('/correct/:sessionId', async (req, res) => {
                 .filter(Boolean);
         });
         const out = savedSession ? savedSession.toObject?.() || savedSession : session;
-        res.json({ ...out, groupedCopies });
+        const updates = [];
+        if (savedSession) {
+            for (const group of groupedCopies) {
+                const row = computedByUrl.get(String(group.url));
+                if (row) updates.push(await refreshScanProgress(req, session, group, row, ensured.answerKey));
+            }
+        }
+        res.json({ ...out, groupedCopies, progression: progressionCounts(updates) });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -2541,7 +2577,9 @@ router.post('/correct-one/:sessionId', async (req, res) => {
         const flags = Array.isArray(one.qualityFlags) ? one.qualityFlags : [];
         const hadError = flags.includes('ALBERT_ERROR') || String(one.grade || '').trim() === '?';
         const outSession = savedSession.toObject?.() || savedSession;
+        const progression = progressionCounts([await refreshScanProgress(req, session, matchedGroup, one, ensured.answerKey)]);
         res.json({
+            progression,
             ok: true,
             hadError,
             errorMessage: hadError ? String(one.appreciation || 'Échec correction IA') : '',
@@ -2622,7 +2660,11 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
             return existing;
         });
 
-        res.json({ ok: true, variants: response, mergedCorrection, session: savedSession || session });
+        const groups = await loadCopyMetaForSession(session);
+        const group = groups.find(g => g.url === copyUrl);
+        const progression = progressionCounts(savedSession
+            ? [await refreshScanProgress(req, session, group, mergedCorrection, session.answerKey)] : []);
+        res.json({ ok: true, variants: response, mergedCorrection, session: savedSession || session, progression });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -2795,8 +2837,17 @@ router.post('/manual-import/:sessionId', async (req, res) => {
             return ordered;
         });
         const outSession = savedSession ? (savedSession.toObject?.() || savedSession) : session;
+        const updates = [];
+        if (savedSession) {
+            for (const group of groupedCopies) {
+                const row = importedByUrl.get(String(group.url));
+                if (row) updates.push(await refreshScanProgress(req, session, group,
+                    row.qualityFlags?.includes('IMAGE_VERIFIED') ? row : null, session.answerKey));
+            }
+        }
         res.json({
             ok: true,
+            progression: progressionCounts(updates),
             importedCount: importedByUrl.size,
             verifiedCount,
             unverifiedCount,

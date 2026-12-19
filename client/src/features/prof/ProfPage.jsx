@@ -301,7 +301,7 @@ export default function ProfPage({ user, onLogout }) {
                 {tab === 'studio' && liveUser.isDeveloper && <StudioDashboard user={liveUser} />}
                 {tab === 'students' && <StudentsManager key={`${selectedClassId}-t${activeTerm}`} globalClassId={selectedClassId} user={liveUser} activeTerm={activeTerm} />}
                 {tab === 'student-skills' && currentClassObj && <StudentSkills key={selectedClassId}
-                  classInfo={currentClassObj} profiles={skillDrafts[selectedClassId]}
+                  classInfo={currentClassObj} user={liveUser} profiles={skillDrafts[selectedClassId]}
                   onUpdate={(update) => setSkillDrafts((current) => ({
                     ...current, [selectedClassId]: update(current[selectedClassId] || {})
                   }))} />}

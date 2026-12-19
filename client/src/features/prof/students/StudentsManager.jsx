@@ -1085,7 +1085,7 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
       let completed = 0;
       for (const row of copies) {
           try {
-              const response = await fetch(`/api/homework/submission/${encodeURIComponent(row.subId)}/correction/${provider}`, { method: 'POST' });
+              const response = await fetch(`/api/homework/submission/${encodeURIComponent(row.subId)}/correction/${provider}`, { method: 'POST', headers: user?.progressAuthToken ? { Authorization: `Bearer ${user.progressAuthToken}` } : {} });
               const data = await response.json().catch(() => ({}));
               if (!response.ok) throw new Error(data?.error || 'Correction impossible.');
               setClassHomeworkModal((current) => current ? {
@@ -1109,7 +1109,7 @@ Attends maintenant que je colle les moyennes avant de produire les appréciation
       setHomeworkCorrection({ title: work.title || 'Devoir', provider, loading: true, result: null, error: '' });
       setHomeworkCorrectionLoading(provider);
       try {
-          const response = await fetch(`/api/homework/submission/${encodeURIComponent(work.subId)}/correction/${provider}`, { method: 'POST' });
+          const response = await fetch(`/api/homework/submission/${encodeURIComponent(work.subId)}/correction/${provider}`, { method: 'POST', headers: user?.progressAuthToken ? { Authorization: `Bearer ${user.progressAuthToken}` } : {} });
           const data = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(data?.error || 'La correction n’a pas pu être générée.');
           setHomeworkCorrection({ title: work.title || 'Devoir', provider, loading: false, result: data.result, error: '' });

@@ -2,7 +2,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './ScansStudio.css';
 
+function progressionNotice(summary) {
+    if (!summary) return '';
+    if (Number(summary.failed) > 0) return 'Suivi : diagnostic non mis à jour pour au moins une copie.';
+    if (Number(summary.skipped) > 0) return 'Suivi : au moins une copie sans diagnostic exploitable ou sans élève associé.';
+    if (Number(summary.updated) > 0) return 'Suivi : nouveau diagnostic à vérifier dans Élèves.';
+    return '';
+}
+
 export default function ScansStudio({ user, globalClass, globalClassId, classes = [], launchIntent = null, correctionWorkspace = false, activeTerm = 1 }) {
+    const progressHeaders = user?.progressAuthToken ? { Authorization: `Bearer ${user.progressAuthToken}` } : {};
     const [sessions, setSessions] = useState([]);
     const [activeSession, setActiveSession] = useState(null);
     const [view, setView] = useState('list'); 
@@ -788,12 +797,13 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
 
             const controller = new AbortController();
             correctionAbortRef.current = controller;
-            const reqTimeout = setTimeout(() => controller.abort(), 110000);
+            // Laisser à Albert le temps du diagnostic après la sauvegarde de la correction.
+            const reqTimeout = setTimeout(() => controller.abort(), progressHeaders.Authorization ? 150000 : 110000);
 
             try {
                 const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...progressHeaders },
                     body: JSON.stringify({ copyUrl, provider, level }),
                     signal: controller.signal
                 });
@@ -830,6 +840,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         score20,
                         ok: !hadError,
                         error: errorText,
+                        progression: progressionNotice(data?.progression),
                         durationMs
                     }, ...prev.logs]
                 } : prev));
@@ -889,12 +900,14 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         try {
             const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...progressHeaders },
                 body: JSON.stringify({ copyUrl, provider, level })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || 'Erreur relance IA');
             await loadSessions();
+            const notice = progressionNotice(data?.progression);
+            if (notice) setStatus(notice);
             if (activeResult && String(activeResult.originalUrl) === String(copyUrl) && data?.correction) {
                 setActiveResult(data.correction);
             }
@@ -1254,7 +1267,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         try {
             const res = await fetch(`/api/scans/manual-import/${sessionId}`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...progressHeaders },
                 body: JSON.stringify({ rawText })
             });
             const data = await res.json();
@@ -1262,6 +1275,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             setManualImportBySession(prev => ({ ...prev, [sessionId]: '' }));
             await loadSessions();
             const alerts = [];
+            const notice = progressionNotice(data?.progression);
+            if (notice) alerts.push(notice);
             if (Array.isArray(data?.skippedInaccessible) && data.skippedInaccessible.length > 0) {
                 alerts.push(`Images déclarées inaccessibles par ChatGPT (ignorées, aucune invention) : ${data.skippedInaccessible.join(', ')}`);
             }
@@ -1775,6 +1790,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                         {entry.ok
                                                             ? ` — ${entry.grade}${entry.score20 !== null ? ` (${entry.score20}/20)` : ''}`
                                                             : ` — ${entry.error}`}
+                                                        {entry.progression && <small className="block">{entry.progression}</small>}
                                                     </span>
                                                     <span className="albert-log-time">{formatDurationSec(entry.durationMs)}</span>
                                                 </div>

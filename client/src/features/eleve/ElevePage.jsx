@@ -6,6 +6,7 @@ import { prefetchStudentActivities } from './utils/activityCache';
 import BugReportWidget from '../shared/BugReportWidget';
 import './ElevePage.css';
 
+const Progression = lazy(() => import('../shared/progression/Progression'));
 const GamesGrid = lazy(() => import('./games/GamesGrid'));
 const CommentsList = lazy(() => import('./comments/CommentsList'));
 const ControlRecoveryList = lazy(() => import('./controlRecovery/ControlRecoveryList'));
@@ -248,6 +249,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
           <div className="eleve-main-content">
             <Suspense fallback={<TabLoading />}>
               {tab === 'status' && <><GptCorrections user={freshUser} /><StatusOverview user={freshUser} onOpenActivity={openActivityFromStatus} /></>}
+              {tab === 'progression' && <Progression key={user?._id || user?.id || 'visitor'} token={user?.progressAuthToken} demo={user?.isVisitorPreview === true} />}
               {tab === 'courses' && <EleveCoursesList user={freshUser} />}
               {tab === 'exams' && (
                 <LearnedWorkspace

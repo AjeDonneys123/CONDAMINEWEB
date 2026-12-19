@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import Progression from '../../shared/progression/Progression';
 import { baseLevel, criteriaFor, readProfile, scales } from './skillsReference.mjs';
 
 const blank = { skills: {}, knowledge: '' };
 const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 const button = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-indigo-800 disabled:opacity-40';
 
-export default function StudentSkills({ classInfo, profiles = {}, onUpdate }) {
+export default function StudentSkills({ classInfo, user, profiles = {}, onUpdate }) {
   const classId = String(classInfo._id);
   const isGroup = classInfo.type === 'GROUP';
   const level = baseLevel(classInfo.level) || baseLevel(classInfo.name);
@@ -86,6 +87,9 @@ export default function StudentSkills({ classInfo, profiles = {}, onUpdate }) {
         </select>
       </label>}
     {validStudent && <>
+      <Progression key={studentId} isTeacher studentId={studentId} token={user?.progressAuthToken} />
+      <details className="mt-6 rounded-xl border border-slate-200 p-4">
+      <summary className="cursor-pointer text-sm font-bold text-slate-800">Observations manuelles (session et import/export)</summary>
       <div className="mt-5 rounded-xl bg-indigo-50 p-3 text-sm text-indigo-900">
         Les observations restent dans cette session. Exporte la fiche pour la reprendre plus tard. Aucune note n’est envoyée ni modifiée.
       </div>
@@ -141,6 +145,7 @@ export default function StudentSkills({ classInfo, profiles = {}, onUpdate }) {
           key={studentId} value={profile.knowledge} onChange={(event) => save({ ...profile, knowledge: event.target.value })}
           placeholder="Chapitre, connaissances mobilisées et notions à consolider…" />
       </label>
+      </details>
     </>}
   </section>;
 }
