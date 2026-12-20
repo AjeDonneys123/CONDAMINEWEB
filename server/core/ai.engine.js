@@ -1,4 +1,5 @@
 const fetch = require('node-fetch');
+const { transcribeAlbertPages } = require('./albert.ocr');
 const { logGeminiUsage } = require('../services/aiUsage.service');
 const { assertAiWithinFreeTier } = require('../services/aiGuard.service');
 
@@ -58,6 +59,12 @@ const resolveAlbertModel = async (apiKey, baseUrl, signal = undefined) => {
 };
 
 const AIEngine = {
+    transcribeAlbertPages: (images) => transcribeAlbertPages(images, {
+        apiKey: resolveAlbertApiKey(),
+        baseUrl: resolveAlbertBaseUrl(),
+        fetchImpl: fetch
+    }),
+
     normalizeKeys: (obj) => {
         if (typeof obj !== 'object' || obj === null) return obj;
         if (Array.isArray(obj)) return obj.map(AIEngine.normalizeKeys);

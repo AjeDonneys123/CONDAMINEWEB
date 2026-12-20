@@ -1651,7 +1651,7 @@ function inferCorrectionSource(entry = {}) {
     if (explicit === 'albert' || explicit === 'chatgpt' || explicit === 'gemini') return explicit;
     const flags = Array.isArray(entry?.qualityFlags) ? entry.qualityFlags : [];
     if (flags.includes('MANUAL_IMPORT')) return 'chatgpt';
-    if (flags.includes('ALBERT_VISION') || flags.includes('ALBERT_ERROR')) return 'albert';
+    if (flags.includes('ALBERT_VISION') || flags.includes('ALBERT_LIGHTONOCR') || flags.includes('ALBERT_ERROR')) return 'albert';
     return 'gemini';
 }
 
@@ -1672,7 +1672,7 @@ function extractComparisonSnapshot(entry = {}, source = 'albert') {
         questionFeedback: Array.isArray(entry?.questionFeedback) ? entry.questionFeedback : [],
         transcriptionVariants: entry?.transcriptionVariants || null,
         qualityFlags: Array.isArray(entry?.qualityFlags) ? entry.qualityFlags : [],
-        ocrConfidence: Number.isFinite(Number(entry?.ocrConfidence)) ? Number(entry.ocrConfidence) : null,
+        ocrConfidence: entry?.ocrConfidence != null && Number.isFinite(Number(entry.ocrConfidence)) ? Number(entry.ocrConfidence) : null,
         mistakes: Array.isArray(entry?.mistakes) ? entry.mistakes : (Array.isArray(entry?.spellingMistakes) ? entry.spellingMistakes : [])
     };
 }
@@ -1806,9 +1806,12 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
     );
     let studentName = String(aiResult.studentName || studentNameHint || 'Inconnu').trim();
     const n = norm(studentName);
-    let matched = n && n !== 'inconnu'
-        ? (roster.find(s => s.fullNameNorm === n) || roster.find(s => s.fullNameNorm.includes(n) || n.includes(s.fullNameNorm)))
-        : null;
+    const exactMatches = n && n !== 'inconnu' ? roster.filter(s => s.fullNameNorm === n) : [];
+    let matched = provider === 'albert'
+        ? (exactMatches.length === 1 ? exactMatches[0] : null)
+        : (n && n !== 'inconnu'
+            ? (exactMatches[0] || roster.find(s => s.fullNameNorm.includes(n) || n.includes(s.fullNameNorm)))
+            : null);
     if (!matched && linkedScan) {
         if (linkedScan.studentId) {
             matched = roster.find((s) => String(s.id) === String(linkedScan.studentId)) || null;
@@ -1825,8 +1828,9 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
     const studentClass = matched?.className || '';
     const studentId = matched?.id || null;
     const lycee = isLyceeClass(studentClass);
-    const letter = sanitizeLetterGrade(aiResult.grade || 'B');
-    const score20 = lycee
+    const failedAlbert = provider === 'albert' && (aiResult.grade === '?' || aiResult.qualityFlags?.includes('ALBERT_ERROR'));
+    const letter = failedAlbert ? '?' : sanitizeLetterGrade(aiResult.grade || 'B');
+    const score20 = failedAlbert ? null : lycee
         ? (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : gradeToScore20(letter))
         : (Number.isFinite(Number(aiResult.score20)) ? Number(aiResult.score20) : null);
 
@@ -1854,7 +1858,7 @@ async function buildCorrectionForCopy(session, copyUrl, roster, students, option
                 content_feedback: { label: 'Feedback fond', text: Array.isArray(aiResult.questionFeedback) && aiResult.questionFeedback.length ? aiResult.questionFeedback.join('\n') : (aiResult.appreciation || "Pas d'avis.") }
             },
         qualityFlags: Array.isArray(aiResult.qualityFlags) ? aiResult.qualityFlags : [],
-        ocrConfidence: Number.isFinite(Number(aiResult.ocrConfidence)) ? Number(aiResult.ocrConfidence) : null,
+        ocrConfidence: aiResult.ocrConfidence != null && Number.isFinite(Number(aiResult.ocrConfidence)) ? Number(aiResult.ocrConfidence) : null,
         mistakes: Array.isArray(aiResult.spellingMistakes) ? aiResult.spellingMistakes : []
     };
 }
@@ -2434,7 +2438,7 @@ router.post('/correct/:sessionId', async (req, res) => {
                     pageUrls: group.pageUrls,
                     studentNameHint: group.hasKnownStudent ? group.studentName : ''
                 });
-                if (one) {
+                if (one && !(provider === 'albert' && one.grade === '?')) {
                     computedByUrl.set(String(group.url), one);
                     group.pageUrls.slice(1).forEach((secUrl) => secondaryUrlsToDrop.add(String(secUrl)));
                     if (one.studentId) {
@@ -2514,6 +2518,16 @@ router.post('/correct-one/:sessionId', async (req, res) => {
             studentNameHint: matchedGroup.hasKnownStudent ? matchedGroup.studentName : ''
         });
         if (!one) return res.status(400).json({ error: "URL copie invalide" });
+        if (provider === 'albert' && one.grade === '?') {
+            return res.json({
+                ok: false,
+                hadError: true,
+                errorMessage: one.appreciation,
+                durationMs: Date.now() - startedAt,
+                pageCount: matchedGroup.pageUrls.length,
+                providerCorrection: one
+            });
+        }
 
         let finalMerged = one;
         const savedSession = await persistSessionCorrections(req.params.sessionId, (fresh) => {
