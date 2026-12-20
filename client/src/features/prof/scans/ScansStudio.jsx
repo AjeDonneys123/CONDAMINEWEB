@@ -29,6 +29,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [manualPreparing, setManualPreparing] = useState(false);
     const [manualCopyingClipboard, setManualCopyingClipboard] = useState(false);
     const [selectedAssetUrls, setSelectedAssetUrls] = useState([]);
+    const [previewAsset, setPreviewAsset] = useState(null);
     const [manualZipDownloading, setManualZipDownloading] = useState(false);
     const [shareBySession, setShareBySession] = useState({});
     const CHATGPT_BATCH_SIZE = 6;
@@ -542,9 +543,11 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             body: JSON.stringify({ sessionId: activeSession._id, url, type })
         });
         setSelectedAssetUrls(prev => prev.filter(x => x !== url));
+        setPreviewAsset(prev => prev?.url === url ? null : prev);
         await loadSessions();
     };
-    const toggleAssetSelection = (url) => {
+    const toggleAssetSelection = (url, label = 'Image sélectionnée') => {
+        setPreviewAsset({ url, label });
         setSelectedAssetUrls(prev => prev.includes(url) ? prev.filter(x => x !== url) : [...prev, url]);
     };
     const clearAssetSelection = () => setSelectedAssetUrls([]);
@@ -1406,6 +1409,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const openManualGrading = async (session) => {
         setGradingSession(session);
         setSelectedGradingStudentId('');
+        const firstCopy = getGroupedCopies(session)[0];
+        const firstCopyUrl = firstCopy?.pageUrls?.[0] || firstCopy?.url || '';
+        setPreviewAsset(firstCopyUrl ? {
+            url: firstCopyUrl,
+            label: `${firstCopy.studentName || `Copie ${firstCopy.copyIndex}`} — feuille 1/${firstCopy.pageUrls?.length || 1}`
+        } : null);
         setGradingLoading(true);
         try {
             const res = await fetch('/api/admin/students');
@@ -1900,12 +1909,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             <div
                                                 key={`${url}-${idx}`}
                                                 className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
-                                                onClick={() => toggleAssetSelection(url)}
+                                                onClick={() => toggleAssetSelection(url, `Sujet — image ${idx + 1}`)}
                                                 tabIndex={0}
                                                 onKeyDown={(e) => {
                                                     if (e.key === 'Enter' || e.key === ' ') {
                                                         e.preventDefault();
-                                                        toggleAssetSelection(url);
+                                                        toggleAssetSelection(url, `Sujet — image ${idx + 1}`);
                                                     }
                                                 }}
                                             >
@@ -1935,12 +1944,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                             <div
                                                                 key={`${url}-${pIdx}`}
                                                                 className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
-                                                                onClick={() => toggleAssetSelection(url)}
+                                                                onClick={() => toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`)}
                                                                 tabIndex={0}
                                                                 onKeyDown={(e) => {
                                                                     if (e.key === 'Enter' || e.key === ' ') {
                                                                         e.preventDefault();
-                                                                        toggleAssetSelection(url);
+                                                                        toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`);
                                                                     }
                                                                 }}
                                                             >
@@ -1962,6 +1971,15 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         </div>
                                     )}
                                 </div>
+                                {previewAsset?.url && uploaded.includes(previewAsset.url) && (
+                                    <section className="scan-large-preview" aria-label="Aperçu de l'image sélectionnée">
+                                        <div className="scan-large-preview-head">
+                                            <strong>🔎 {previewAsset.label}</strong>
+                                            <button type="button" onClick={() => setPreviewAsset(null)} aria-label="Fermer l'aperçu">✕</button>
+                                        </div>
+                                        <img src={previewAsset.url} alt={previewAsset.label} />
+                                    </section>
+                                )}
                             </div>
                         )}
 
@@ -2597,7 +2615,35 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             </div>
                             <button type="button" onClick={() => setGradingSession(null)} aria-label="Fermer">✕</button>
                         </header>
-                        <div className="scan-grading-help">Touchez un élève, puis attribuez immédiatement une note de 1 à 5.</div>
+                        {getGroupedCopies(gradingSession).length > 0 && (
+                            <div className="scan-grading-copies">
+                                <div className="scan-grading-copy-tabs custom-scrollbar">
+                                    {getGroupedCopies(gradingSession).flatMap((group) => {
+                                        const pages = Array.isArray(group.pageUrls) && group.pageUrls.length > 0 ? group.pageUrls : [group.url].filter(Boolean);
+                                        return pages.map((url, pageIndex) => (
+                                            <button
+                                                type="button"
+                                                key={`${url}-${pageIndex}`}
+                                                className={previewAsset?.url === url ? 'is-active' : ''}
+                                                onClick={() => setPreviewAsset({ url, label: `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pageIndex + 1}/${pages.length}` })}
+                                            >
+                                                <img src={url} alt="" />
+                                                <span>#{group.copyIndex} · {pageIndex + 1}/{pages.length}</span>
+                                            </button>
+                                        ));
+                                    })}
+                                </div>
+                                {previewAsset?.url ? (
+                                    <div className="scan-grading-copy-preview">
+                                        <strong>{previewAsset.label}</strong>
+                                        <img src={previewAsset.url} alt={previewAsset.label} />
+                                    </div>
+                                ) : (
+                                    <div className="scan-grading-copy-hint">Clique sur une copie pour l'afficher en grand avant de noter.</div>
+                                )}
+                            </div>
+                        )}
+                        <div className="scan-grading-help">Affiche la copie, puis touche un élève et attribue immédiatement une note de 1 à 5.</div>
                         <div className="scan-grading-grid">
                             {gradingLoading && <div className="scan-grading-empty">Chargement de la classe…</div>}
                             {!gradingLoading && gradingStudents.map((student) => {

@@ -152,6 +152,16 @@
 .scan-grading-kicker { color: #d97706; font-size: .72rem; font-weight: 950; letter-spacing: .08em; text-transform: uppercase; }
 .scan-grading-header > button { width: 44px; height: 44px; flex: 0 0 auto; border: 0; border-radius: 50%; background: #fee2e2; color: #dc2626; font-size: 1.2rem; font-weight: 900; cursor: pointer; }
 .scan-grading-help { margin: 16px 20px 0; padding: 12px 14px; border-radius: 14px; background: #fffbeb; color: #92400e; font-size: .82rem; font-weight: 800; }
+.scan-grading-copies { margin: 16px 20px 0; }
+.scan-grading-copy-tabs { display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 10px; }
+.scan-grading-copy-tabs button { flex: 0 0 110px; padding: 6px; border: 2px solid #cbd5e1; border-radius: 14px; background: #fff; color: #334155; cursor: pointer; }
+.scan-grading-copy-tabs button.is-active { border-color: #2563eb; box-shadow: 0 0 0 3px #dbeafe; }
+.scan-grading-copy-tabs img { width: 100%; height: 82px; display: block; object-fit: cover; border-radius: 9px; }
+.scan-grading-copy-tabs span { display: block; margin-top: 5px; font-size: .7rem; font-weight: 900; }
+.scan-grading-copy-preview { padding: 12px; border-radius: 18px; background: #0f172a; color: #fff; text-align: center; }
+.scan-grading-copy-preview strong { display: block; margin-bottom: 10px; }
+.scan-grading-copy-preview img { width: auto; max-width: 100%; max-height: 62vh; display: block; margin: 0 auto; border-radius: 10px; background: #fff; object-fit: contain; }
+.scan-grading-copy-hint { padding: 24px; border: 2px dashed #93c5fd; border-radius: 16px; background: #eff6ff; color: #1e40af; text-align: center; font-weight: 900; }
 .scan-grading-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; padding: 20px; }
 .scan-student-grade { position: relative; min-width: 0; padding: 10px; border: 2px solid #e2e8f0; border-radius: 18px; background: #fff; transition: border-color .15s, box-shadow .15s; }
 .scan-student-grade.is-selected { border-color: #f59e0b; box-shadow: 0 8px 24px rgba(245, 158, 11, .15); }
@@ -166,6 +176,11 @@
 .scan-grade-buttons button.is-current { background: #f59e0b; color: #fff; }
 .scan-grade-buttons button:disabled { opacity: .6; cursor: wait; }
 .scan-grading-empty { grid-column: 1 / -1; padding: 36px; color: #64748b; text-align: center; font-weight: 900; }
+
+.scan-large-preview { margin-top: 18px; padding: 14px; border: 3px solid #2563eb; border-radius: 22px; background: #0f172a; }
+.scan-large-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; color: #fff; }
+.scan-large-preview-head button { width: 36px; height: 36px; border: 0; border-radius: 50%; background: #ef4444; color: #fff; font-weight: 900; cursor: pointer; }
+.scan-large-preview > img { width: auto; max-width: 100%; max-height: 78vh; display: block; margin: 0 auto; border-radius: 12px; background: #fff; object-fit: contain; }
 
 @media (max-width: 600px) {
     .scan-grading-overlay { padding: 0; }
