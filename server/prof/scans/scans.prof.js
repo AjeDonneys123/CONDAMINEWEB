@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const { ScanSession, Student, ClassroomScan, Classroom } = require('../models/prof.models');
 const ProfDrive = require('../core/drive.prof');
+const { rebuildMissingSubjectLinks, saveScanUpload } = require('./scan-subject-links');
 const ScanAI = require('../../domains/scans/ai/scan.ai');
 const MistakeService = require('../../services/mistake.service');
 const multer = require('multer');
@@ -737,18 +738,12 @@ async function syncClassroomScansToSessions({ teacherId = '', classId = '', term
         const currentCopies = Array.isArray(existing.copyUrls) ? existing.copyUrls : [];
         const currentCopySet = new Set(currentCopies);
         const missingCopies = copyUrls.filter((u) => !currentCopySet.has(u));
-        if (missingCopies.length > 0) {
-            existing.copyUrls = [...currentCopies, ...missingCopies];
-            dirty = true;
-        }
+        if (missingCopies.length > 0) dirty = true;
 
         const currentSubjects = Array.isArray(existing.subjectUrls) ? existing.subjectUrls : [];
         const currentSubjectSet = new Set(currentSubjects);
         const missingSubjects = subjectUrls.filter((u) => !currentSubjectSet.has(u));
-        if (missingSubjects.length > 0) {
-            existing.subjectUrls = [...currentSubjects, ...missingSubjects];
-            dirty = true;
-        }
+        if (missingSubjects.length > 0) dirty = true;
 
         if (!existing.classId && resolvedClassId) {
             existing.classId = resolvedClassId;
@@ -771,7 +766,19 @@ async function syncClassroomScansToSessions({ teacherId = '', classId = '', term
             dirty = true;
         }
 
-        if (dirty) await existing.save();
+        if (dirty) {
+            const scalarChanges = Object.fromEntries(
+                ['classId', 'className', 'teacherId', 'title', 'term']
+                    .filter((field) => existing.isModified(field))
+                    .map((field) => [field, existing[field]])
+            );
+            const update = {};
+            if (Object.keys(scalarChanges).length) update.$set = scalarChanges;
+            if (missingCopies.length || missingSubjects.length) update.$addToSet = {};
+            if (missingCopies.length) update.$addToSet.copyUrls = { $each: missingCopies };
+            if (missingSubjects.length) update.$addToSet.subjectUrls = { $each: missingSubjects };
+            await ScanSession.updateOne({ _id: existing._id, archived: { $ne: true } }, update);
+        }
     }
 }
 
@@ -810,10 +817,12 @@ router.get('/sessions', async (req, res) => {
             if (url && !scanByUrl.has(url)) scanByUrl.set(url, scan);
         });
     }
-    res.json(sessionsList.map((s) => ({
-        ...s,
-        groupedCopies: groupCopiesWithScanMap(s, scanByUrl)
-    })));
+    const entries = await Promise.all(sessionsList.map(async (s) => {
+        const candidates = (s.copyUrls || []).flatMap(url => scanByUrl.has(url) ? [scanByUrl.get(url)] : []);
+        const linked = await restoreKnownSubjects(s, candidates);
+        return { ...linked, groupedCopies: groupCopiesWithScanMap(linked, scanByUrl) };
+    }));
+    res.json(entries);
 });
 
 router.post('/sessions', async (req, res) => {
@@ -930,14 +939,18 @@ router.delete('/sessions/:id', async (req, res) => {
 });
 
 router.post('/upload', upload.single('file'), async (req, res) => {
-    const { sessionId, type } = req.body;
-    const folderId = await ProfDrive.getOrCreateFolder("SCANS");
-    const driveFile = await ProfDrive.uploadFile(req.file.originalname, req.file.path, folderId);
-    const url = `/api/structure/proxy/${driveFile.id}`;
-    
-    const update = type === 'SUBJECT' ? { $push: { subjectUrls: url } } : { $push: { copyUrls: url } };
-    await ScanSession.findByIdAndUpdate(sessionId, update);
-    res.json({ url });
+    try {
+        const { sessionId, type } = req.body || {};
+        const result = await saveScanUpload({ sessionId, type, file: req.file }, {
+            ScanSession, ProfDrive, isSessionId: (id) => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id)
+        });
+        res.json(result);
+    } catch (error) {
+        if (!error.status) console.warn('Envoi scan indisponible.', error.name);
+        res.status(error.status || 500).json({ error: error.status ? error.message : 'Impossible d’enregistrer le fichier.' });
+    } finally {
+        if (req.file?.path) await fs.promises.unlink(req.file.path).catch(() => {});
+    }
 });
 
 router.post('/upload-classroom', upload.single('file'), async (req, res) => {
@@ -1701,6 +1714,15 @@ function mergeCorrectionBySource(existingEntry, newEntry, source = 'albert') {
     };
 }
 
+async function restoreKnownSubjects(session, scanRows) {
+    try {
+        return await rebuildMissingSubjectLinks(session, { ScanSession, ClassroomScan, scanRows });
+    } catch (error) {
+        console.warn('Sujet scan : récupération du rattachement indisponible.', error.name);
+        return session;
+    }
+}
+
 const MISSING_SUBJECT_ERROR = "Correction refusée : aucun sujet n’est enregistré pour ce devoir. Ajoute d’abord au moins une image du sujet (onglet Sujets).";
 
 function hasSessionSubject(session = null) {
@@ -2011,7 +2033,7 @@ async function loadCopyMetaForSession(session) {
 
 router.post('/answer-key/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId).lean();
+        const session = await restoreKnownSubjects(await ScanSession.findById(req.params.sessionId).lean());
         if (!session) return res.status(404).json({ error: 'Session introuvable' });
         if (!hasSessionSubject(session)) {
             return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
@@ -2055,7 +2077,7 @@ router.put('/sessions/:sessionId/answer-key', async (req, res) => {
 
 router.post('/session-share/:sessionId', async (req, res) => {
     try {
-        const rawSession = await ScanSession.findById(req.params.sessionId).lean();
+        const rawSession = await restoreKnownSubjects(await ScanSession.findById(req.params.sessionId).lean());
         if (!rawSession) return res.status(404).json({ error: 'Session introuvable' });
         if (!hasSessionSubject(rawSession)) {
             return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
@@ -2402,7 +2424,7 @@ async function persistSessionCorrections(sessionId, buildNextCorrections) {
 
 router.post('/correct/:sessionId', async (req, res) => {
     try {
-        const rawSession = await ScanSession.findById(req.params.sessionId).lean();
+        const rawSession = await restoreKnownSubjects(await ScanSession.findById(req.params.sessionId).lean());
         if (!rawSession) return res.status(404).json({ error: "Session introuvable" });
         if (!hasSessionSubject(rawSession)) {
             return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
@@ -2476,7 +2498,7 @@ router.post('/correct/:sessionId', async (req, res) => {
 router.post('/correct-one/:sessionId', async (req, res) => {
     const startedAt = Date.now();
     try {
-        const rawSession = await ScanSession.findById(req.params.sessionId).lean();
+        const rawSession = await restoreKnownSubjects(await ScanSession.findById(req.params.sessionId).lean());
         if (!rawSession) return res.status(404).json({ error: "Session introuvable" });
         if (!hasSessionSubject(rawSession)) {
             return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
@@ -2558,7 +2580,7 @@ router.post('/correct-one/:sessionId', async (req, res) => {
 
 router.post('/correct-one-compare/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId).lean();
+        const session = await restoreKnownSubjects(await ScanSession.findById(req.params.sessionId).lean());
         if (!session) return res.status(404).json({ error: "Session introuvable" });
         if (!hasSessionSubject(session)) {
             return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
@@ -2630,7 +2652,7 @@ router.post('/correct-one-compare/:sessionId', async (req, res) => {
 
 router.post('/manual-import/:sessionId', async (req, res) => {
     try {
-        const session = await ScanSession.findById(req.params.sessionId).lean();
+        const session = await restoreKnownSubjects(await ScanSession.findById(req.params.sessionId).lean());
         if (!session) return res.status(404).json({ error: "Session introuvable" });
         if (!hasSessionSubject(session)) {
             return res.status(400).json({ error: MISSING_SUBJECT_ERROR });
