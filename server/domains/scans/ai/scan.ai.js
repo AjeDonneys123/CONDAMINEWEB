@@ -250,12 +250,16 @@ Produis un CORRIGÉ DE RÉFÉRENCE structuré, lisible et directement utilisable
    - Numéro et intitulé résumé de la question
    - Réponse attendue rédigée au niveau ${levelLabel}
    - Mots-clés / idées indispensables pour avoir tous les points
-   - Barème indicatif (points / critères A+, A, B, C)
+   - Barème précis : nombre de points par élément attendu, possibilités de points partiels et total de la question
 3) Synthèse des critères de notation globale (ce qui vaut A+ / 17-20, A / 14-16, B / 10-13, C / <10) et erreurs fréquentes à relever.
+4) Vérifie que la somme du barème vaut exactement 20 points. Si le sujet contient déjà un barème, respecte-le et donne son équivalence sur 20.
+5) Pour chaque question, ajoute une courte formulation de retour bienveillant : valoriser ce qui est acquis, puis indiquer simplement ce qui manque pour progresser.
 
 RÈGLES STRICTES :
 - Appuie-toi UNIQUEMENT sur ce qui est réellement visible sur les images du sujet. N'invente pas de questions absentes.
 - Adapte impérativement la longueur, le vocabulaire et le niveau d'exigence à une classe de ${levelLabel}.
+- Le barème doit être transparent, juste et tolérant envers les formulations équivalentes qui prouvent la compréhension.
+- Ne sois jamais humiliant ni cassant : les remarques doivent être précises, encourageantes et directement utiles à l'élève.
 - Rédige en français clair, structuré (titres, tirets, sans JSON).`;
 
         const userPrompt = [

@@ -580,6 +580,10 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 }
             }
             await loadSessions();
+            const targetSession = sessions.find((item) => String(item?._id) === String(sessionId))
+                || (String(activeSession?._id || '') === String(sessionId) ? activeSession : null)
+                || { _id: sessionId, className: globalClass || '' };
+            await handleGenerateAnswerKey(targetSession, { force: true });
         } catch (e) {
             alert(e?.message || "Impossible d'envoyer le sujet.");
         } finally {
@@ -1572,7 +1576,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                     <div>
                         <strong className="answer-key-title">📘 Corrigé de référence adapté au niveau</strong>
                         <p className="answer-key-sub">
-                            Albert et ChatGPT corrigent strictement par rapport à ce corrigé (sujet : {sessionSubjectCount} image{sessionSubjectCount > 1 ? 's' : ''}).
+                            Albert propose automatiquement un corrigé bienveillant avec un barème clair, adapté au niveau {sessionLevel} (sujet : {sessionSubjectCount} image{sessionSubjectCount > 1 ? 's' : ''}).
                         </p>
                     </div>
                     <div className="answer-key-controls">
