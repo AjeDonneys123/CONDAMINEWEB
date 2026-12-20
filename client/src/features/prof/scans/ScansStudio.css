@@ -1250,6 +1250,32 @@
 .subject-file-upload-bar .subject-upload-btn {
     background: #2563eb;
 }
+.subject-upload-actions {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.subject-paste-zone {
+    min-width: 112px;
+    padding: 7px 11px;
+    border: 2px dashed #60a5fa;
+    border-radius: 12px;
+    background: #ffffff;
+    color: #1d4ed8;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 950;
+    line-height: 1.15;
+    cursor: text;
+    outline: none;
+}
+.subject-paste-zone small { font-size: 10px; }
+.subject-paste-zone:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, .18);
+}
+.subject-paste-zone.is-disabled { opacity: .55; pointer-events: none; }
 .answer-key-panel {
     display: flex;
     flex-direction: column;

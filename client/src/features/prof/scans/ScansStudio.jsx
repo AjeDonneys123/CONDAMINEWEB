@@ -587,6 +587,16 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         }
     };
 
+    const handlePasteSubjectImages = (sessionId, event) => {
+        const files = Array.from(event?.clipboardData?.items || [])
+            .filter((item) => String(item?.type || '').startsWith('image/'))
+            .map((item) => item.getAsFile?.())
+            .filter(Boolean);
+        if (!files.length) return;
+        event.preventDefault();
+        void handleUploadSubjectFiles(sessionId, files);
+    };
+
     const handleGenerateAnswerKey = async (session, { force = true } = {}) => {
         if (!session?._id) return null;
         if (!hasSessionSubject(session)) {
@@ -1517,6 +1527,15 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                     <p>Le logiciel refuse les corrections (Albert et ChatGPT) tant qu’au moins une image du sujet n’est pas ajoutée, afin de produire un corrigé de référence adapté au niveau ({sessionLevel}).</p>
                 </div>
                 <div className="subject-required-actions">
+                    <div
+                        className={`subject-paste-zone ${isUploadingSubject ? 'is-disabled' : ''}`}
+                        tabIndex={isUploadingSubject ? -1 : 0}
+                        role="button"
+                        aria-label="Coller une image du sujet"
+                        onPaste={(event) => handlePasteSubjectImages(session._id, event)}
+                    >
+                        ⌘V / Ctrl+V<br /><small>Coller l’image</small>
+                    </div>
                     <label className={`subject-upload-btn ${isUploadingSubject ? 'is-disabled' : ''}`}>
                         {isUploadingSubject ? 'Envoi du sujet…' : '📎 Importer image(s) du sujet'}
                         <input
@@ -1792,21 +1811,32 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             <strong>📄 Sujet du devoir ({sessionSubjectCount} image{sessionSubjectCount > 1 ? 's' : ''})</strong>
                                             <span>Obligatoire pour générer le corrigé adapté au niveau et autoriser les corrections Albert / ChatGPT.</span>
                                         </div>
-                                        <label className={`subject-upload-btn ${isUploadingSubject ? 'is-disabled' : ''}`}>
-                                            {isUploadingSubject ? 'Envoi en cours…' : '📎 Importer image(s) du sujet'}
-                                            <input
-                                                type="file"
-                                                accept="image/*"
-                                                multiple
-                                                className="hidden"
-                                                disabled={isUploadingSubject}
-                                                onChange={(e) => {
-                                                    const files = e.target.files;
-                                                    void handleUploadSubjectFiles(session._id, files);
-                                                    e.target.value = '';
-                                                }}
-                                            />
-                                        </label>
+                                        <div className="subject-upload-actions">
+                                            <div
+                                                className={`subject-paste-zone ${isUploadingSubject ? 'is-disabled' : ''}`}
+                                                tabIndex={isUploadingSubject ? -1 : 0}
+                                                role="button"
+                                                aria-label="Coller une image du sujet"
+                                                onPaste={(event) => handlePasteSubjectImages(session._id, event)}
+                                            >
+                                                ⌘V / Ctrl+V<br /><small>Coller l’image</small>
+                                            </div>
+                                            <label className={`subject-upload-btn ${isUploadingSubject ? 'is-disabled' : ''}`}>
+                                                {isUploadingSubject ? 'Envoi en cours…' : '📎 Importer image(s) du sujet'}
+                                                <input
+                                                    type="file"
+                                                    accept="image/*"
+                                                    multiple
+                                                    className="hidden"
+                                                    disabled={isUploadingSubject}
+                                                    onChange={(e) => {
+                                                        const files = e.target.files;
+                                                        void handleUploadSubjectFiles(session._id, files);
+                                                        e.target.value = '';
+                                                    }}
+                                                />
+                                            </label>
+                                        </div>
                                     </div>
                                 )}
                                 {batchScan && <div className="scan-batch-tools"><strong>{batchScan.title} · Série {batchNumber} · {batchPages.length} page(s)</strong><label>Consigne de correction du devoir<textarea value={batchPrompt} onChange={(e) => setBatchPrompt(e.target.value)} placeholder="Critères, attentes, barème et remarques à transmettre à l’IA…" /></label></div>}
