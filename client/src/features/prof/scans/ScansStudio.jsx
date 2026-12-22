@@ -549,32 +549,68 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const toggleAssetSelection = (url, label = 'Image sélectionnée', additive = false) => {
         setPreviewAsset({ url, label });
-        setSelectedAssetUrls(prev => additive
-            ? (prev.includes(url) ? prev.filter(x => x !== url) : [...prev, url])
-            : [url]);
+        setSelectedAssetUrls((prev) => {
+            if (!additive) return [url];
+            const base = prev.length > 0 ? prev : (previewAsset?.url && previewAsset.url !== url ? [previewAsset.url] : []);
+            return base.includes(url) ? base.filter((x) => x !== url) : [...base, url];
+        });
+    };
+    const toggleAssetInMultiSelection = (url, label = 'Image sélectionnée') => {
+        setPreviewAsset((prev) => prev || { url, label });
+        setSelectedAssetUrls((prev) => (prev.includes(url) ? prev.filter((x) => x !== url) : [...prev, url]));
     };
     const clearAssetSelection = () => setSelectedAssetUrls([]);
 
-    const groupSelectedCopies = async (layout) => {
-        if (!activeSession?._id || selectedAssetUrls.length < 2) return;
-        const selectedCount = selectedAssetUrls.length;
+    const groupSelectedCopies = async (layout, targetSession = activeSession, explicitUrls = null) => {
+        const urlsToGroup = Array.isArray(explicitUrls) ? explicitUrls : selectedAssetUrls;
+        if (!targetSession?._id || urlsToGroup.length < 2) return;
+        const selectedCount = urlsToGroup.length;
         setGroupingCopies(true);
         try {
-            const res = await fetch(`/api/scans/sessions/${activeSession._id}/copy-group`, {
+            const res = await fetch(`/api/scans/sessions/${targetSession._id}/copy-group`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ urls: selectedAssetUrls, layout })
+                body: JSON.stringify({ urls: urlsToGroup, layout })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || 'Regroupement impossible.');
-            setActiveSession(data.session);
+            if (activeSession?._id === data.session._id) setActiveSession(data.session);
+            if (gradingSession?._id === data.session._id) setGradingSession(data.session);
             setSessions((current) => current.map((row) => row._id === data.session._id ? data.session : row));
-            const grouped = getGroupedCopies(data.session).find((group) => selectedAssetUrls.includes(group.url));
-            if (grouped) setPreviewAsset({ url: grouped.url, label: `Copie ${grouped.copyIndex} reconstituée` });
+            const grouped = getGroupedCopies(data.session).find((group) =>
+                urlsToGroup.includes(group.url) || (group.pageUrls || []).some((u) => urlsToGroup.includes(u))
+            );
+            if (grouped) {
+                setPreviewAsset({
+                    url: grouped.url,
+                    label: `${grouped.studentName || `Copie ${grouped.copyIndex}`} — copie reconstituée (${grouped.pageUrls?.length || selectedCount} photos)`
+                });
+            }
             setSelectedAssetUrls([]);
             setStatus(`${selectedCount} images regroupées en une copie ${layout === 'horizontal' ? 'horizontale' : 'verticale'}.`);
         } catch (e) {
             setStatus(e.message || 'Regroupement impossible.');
+        } finally {
+            setGroupingCopies(false);
+        }
+    };
+
+    const ungroupCopy = async (groupId, targetSession = activeSession) => {
+        if (!targetSession?._id || !groupId) return;
+        setGroupingCopies(true);
+        try {
+            const res = await fetch(`/api/scans/sessions/${targetSession._id}/copy-group/${encodeURIComponent(groupId)}`, {
+                method: 'DELETE'
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || 'Séparation impossible.');
+            if (activeSession?._id === data.session._id) setActiveSession(data.session);
+            if (gradingSession?._id === data.session._id) setGradingSession(data.session);
+            setSessions((current) => current.map((row) => row._id === data.session._id ? data.session : row));
+            setSelectedAssetUrls([]);
+            setStatus('Images séparées en copies distinctes.');
+        } catch (e) {
+            setStatus(e.message || 'Séparation impossible.');
         } finally {
             setGroupingCopies(false);
         }
@@ -1437,6 +1473,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const openManualGrading = async (session) => {
         setGradingSession(session);
         setSelectedGradingStudentId('');
+        setSelectedAssetUrls([]);
         const firstCopy = getGroupedCopies(session)[0];
         const firstCopyUrl = firstCopy?.pageUrls?.[0] || firstCopy?.url || '';
         setPreviewAsset(firstCopyUrl ? {
@@ -1478,13 +1515,14 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             setStatus('Sélectionne d’abord la copie de cet élève.');
             return;
         }
+        const visibleCopyLayout = visibleCopy?.layout === 'horizontal' ? 'horizontal' : 'vertical';
         const key = `${studentId}-${value}`;
         const previousSession = gradingSession;
         const now = new Date().toISOString();
         const optimisticGrades = [...(gradingSession.manualGrades || [])];
         const existingIndex = optimisticGrades.findIndex((row) => String(row.studentId?._id || row.studentId) === String(studentId));
-        if (existingIndex >= 0) optimisticGrades[existingIndex] = { ...optimisticGrades[existingIndex], value, gradedAt: now, copyUrls: visibleCopyUrls, copyIndex: visibleCopy.copyIndex };
-        else optimisticGrades.push({ studentId, value, gradedAt: now, copyUrls: visibleCopyUrls, copyIndex: visibleCopy.copyIndex });
+        if (existingIndex >= 0) optimisticGrades[existingIndex] = { ...optimisticGrades[existingIndex], value, gradedAt: now, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyIndex: visibleCopy.copyIndex };
+        else optimisticGrades.push({ studentId, value, gradedAt: now, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyIndex: visibleCopy.copyIndex });
         const optimisticSession = { ...gradingSession, manualGrades: optimisticGrades };
         setGradingSession(optimisticSession);
         setSessions((current) => current.map((row) => row._id === optimisticSession._id ? optimisticSession : row));
@@ -1493,13 +1531,14 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             const res = await fetch(`/api/scans/sessions/${gradingSession._id}/manual-grade`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ studentId, value, copyUrls: visibleCopyUrls, copyIndex: visibleCopy.copyIndex })
+                body: JSON.stringify({ studentId, value, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyIndex: visibleCopy.copyIndex })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || "La note n'a pas été enregistrée.");
             setGradingSession(data.session);
             setSessions((current) => current.map((row) => row._id === data.session._id ? data.session : row));
             setStatus(`Copie #${visibleCopy.copyIndex} attribuée à l’élève avec la note ${value}/5.`);
+            setSelectedAssetUrls([]);
             const groups = getGroupedCopies(data.session);
             const currentIndex = groups.findIndex((group) => Number(group.copyIndex) === Number(visibleCopy.copyIndex));
             const nextCopy = groups[currentIndex + 1];
@@ -1958,24 +1997,58 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                     ))}
                                 </div>
                                 <div className="uploaded-strip custom-scrollbar">
-                                    {uploaded.length > 0 && (
-                                        <div className="asset-selection-toolbar">
-                                            <div className="asset-selection-text">
-                                                {selectedAssetUrls.length > 0
-                                                    ? `${selectedAssetUrls.length} image(s) sélectionnée(s). Maintiens Shift pour en ajouter.`
-                                                    : "Clique sur une image, puis maintiens Shift pour sélectionner les autres parties de la même copie."}
-                                            </div>
-                                            {selectedAssetUrls.length > 0 && (
-                                                <button type="button" className="asset-selection-clear" onClick={clearAssetSelection}>Effacer</button>
-                                            )}
-                                            {view !== 'sujets' && selectedAssetUrls.length >= 2 && (
-                                                <div className="copy-group-actions">
-                                                    <button type="button" disabled={groupingCopies} onClick={() => groupSelectedCopies('vertical')}>↕ Reconstituer verticalement</button>
-                                                    <button type="button" disabled={groupingCopies} onClick={() => groupSelectedCopies('horizontal')}>↔ Reconstituer horizontalement</button>
+                                    {uploaded.length > 0 && (() => {
+                                        const workspacePreviewGroup = view !== 'sujets' && previewAsset?.url
+                                            ? getGroupedCopies(session).find((group) => group.url === previewAsset.url || (group.pageUrls || []).includes(previewAsset.url))
+                                            : null;
+                                        const workspacePreviewUrls = workspacePreviewGroup?.pageUrls?.length ? workspacePreviewGroup.pageUrls : [];
+                                        const workspaceCanGroup = selectedAssetUrls.length >= 2;
+                                        const workspaceCanSwitch = !workspaceCanGroup && workspacePreviewUrls.length > 1;
+                                        const workspaceCanOrient = workspaceCanGroup || workspaceCanSwitch;
+                                        const workspaceActiveLayout = workspacePreviewGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+                                        return (
+                                            <div className="asset-selection-toolbar">
+                                                <div className="asset-selection-text">
+                                                    {workspaceCanGroup
+                                                        ? `${selectedAssetUrls.length} images sélectionnées — choisis leur sens de reconstitution.`
+                                                        : workspaceCanSwitch
+                                                            ? `Copie #${workspacePreviewGroup.copyIndex} (${workspacePreviewUrls.length} photos · ${workspaceActiveLayout === 'horizontal' ? 'horizontale' : 'verticale'})`
+                                                            : "Shift + clic (ou +) sur plusieurs photos pour les regrouper en une même copie."}
                                                 </div>
-                                            )}
-                                        </div>
-                                    )}
+                                                {view !== 'sujets' && (
+                                                    <div className="copy-group-actions">
+                                                        <button
+                                                            type="button"
+                                                            className={workspaceCanSwitch && workspaceActiveLayout === 'vertical' ? 'is-current-layout' : ''}
+                                                            disabled={groupingCopies || !workspaceCanOrient}
+                                                            title={workspaceCanOrient ? 'Reconstituer à la verticale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
+                                                            onClick={() => workspaceCanGroup ? groupSelectedCopies('vertical', session) : groupSelectedCopies('vertical', session, workspacePreviewUrls)}
+                                                        >
+                                                            ↕ Vertical
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className={workspaceCanSwitch && workspaceActiveLayout === 'horizontal' ? 'is-current-layout' : ''}
+                                                            disabled={groupingCopies || !workspaceCanOrient}
+                                                            title={workspaceCanOrient ? 'Reconstituer à l’horizontale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
+                                                            onClick={() => workspaceCanGroup ? groupSelectedCopies('horizontal', session) : groupSelectedCopies('horizontal', session, workspacePreviewUrls)}
+                                                        >
+                                                            ↔ Horizontal
+                                                        </button>
+                                                        {workspacePreviewGroup?.manualGroupId && !workspaceCanGroup && (
+                                                            <button type="button" className="ungroup" disabled={groupingCopies} onClick={() => ungroupCopy(workspacePreviewGroup.manualGroupId, session)}>Séparer</button>
+                                                        )}
+                                                        {selectedAssetUrls.length > 0 && (
+                                                            <button type="button" className="asset-selection-clear" onClick={clearAssetSelection}>Effacer ({selectedAssetUrls.length})</button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                                {view === 'sujets' && selectedAssetUrls.length > 0 && (
+                                                    <button type="button" className="asset-selection-clear" onClick={clearAssetSelection}>Effacer</button>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
                                     {view === 'sujets' ? (
                                         uploaded.map((url, idx) => (
                                             <div
@@ -2012,25 +2085,40 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                         </span>
                                                     </div>
                                                     <div className="copy-student-pages">
-                                                        {pages.map((url, pIdx) => (
-                                                            <div
-                                                                key={`${url}-${pIdx}`}
-                                                                className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
-                                                                onClick={(event) => toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`, event.shiftKey || event.metaKey || event.ctrlKey)}
-                                                                tabIndex={0}
-                                                                onKeyDown={(e) => {
-                                                                    if (e.key === 'Enter' || e.key === ' ') {
-                                                                        e.preventDefault();
-                                                                        toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`, e.shiftKey || e.metaKey || e.ctrlKey);
-                                                                    }
-                                                                }}
-                                                            >
-                                                                {isMulti && <div className="copy-page-pill">Feuille {pIdx + 1}/{pages.length}</div>}
-                                                                <img src={url} draggable={false} alt={`${group.studentName || `Copie ${group.copyIndex}`} — Feuille ${pIdx + 1}`} />
-                                                                <button onClick={(e) => { e.stopPropagation(); handleDeleteUploaded(url, 'COPY'); }} className="thumb-del">✕</button>
-                                                                {selectedAssetUrls.includes(url) && <div className="capture-selected-badge">Sélectionnée</div>}
-                                                            </div>
-                                                        ))}
+                                                        {pages.map((url, pIdx) => {
+                                                            const selectedOrder = selectedAssetUrls.indexOf(url);
+                                                            const pageLabel = `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`;
+                                                            return (
+                                                                <div
+                                                                    key={`${url}-${pIdx}`}
+                                                                    className={`capture-thumb uploaded selectable ${selectedOrder >= 0 ? 'selected' : ''}`}
+                                                                    onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); }}
+                                                                    onClick={(event) => toggleAssetSelection(url, pageLabel, event.shiftKey || event.metaKey || event.ctrlKey)}
+                                                                    tabIndex={0}
+                                                                    onKeyDown={(e) => {
+                                                                        if (e.key === 'Enter' || e.key === ' ') {
+                                                                            e.preventDefault();
+                                                                            toggleAssetSelection(url, pageLabel, e.shiftKey || e.metaKey || e.ctrlKey);
+                                                                        }
+                                                                    }}
+                                                                >
+                                                                    {isMulti && <div className="copy-page-pill">{group.layout === 'horizontal' ? '↔' : '↕'} {pIdx + 1}/{pages.length}</div>}
+                                                                    <img src={url} draggable={false} alt={`${group.studentName || `Copie ${group.copyIndex}`} — Feuille ${pIdx + 1}`} />
+                                                                    <button
+                                                                        type="button"
+                                                                        className={`scan-copy-select-toggle is-workspace ${selectedOrder >= 0 ? 'is-selected' : ''}`}
+                                                                        title={selectedOrder >= 0 ? 'Retirer de la sélection' : 'Ajouter à la même copie'}
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            toggleAssetInMultiSelection(url, pageLabel);
+                                                                        }}
+                                                                    >
+                                                                        {selectedOrder >= 0 ? `✓ ${selectedOrder + 1}` : '+'}
+                                                                    </button>
+                                                                    <button onClick={(e) => { e.stopPropagation(); handleDeleteUploaded(url, 'COPY'); }} className="thumb-del">✕</button>
+                                                                </div>
+                                                            );
+                                                        })}
                                                     </div>
                                                 </div>
                                             );
@@ -2043,21 +2131,30 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         </div>
                                     )}
                                 </div>
-                                {previewAsset?.url && uploaded.includes(previewAsset.url) && (
-                                    <section className="scan-large-preview" aria-label="Aperçu de l'image sélectionnée">
-                                        <div className="scan-large-preview-head">
-                                            <strong>🔎 {previewAsset.label}</strong>
-                                            <button type="button" onClick={() => setPreviewAsset(null)} aria-label="Fermer l'aperçu">✕</button>
-                                        </div>
-                                        {(() => {
-                                            const previewGroup = getGroupedCopies(session).find((group) => group.url === previewAsset.url || (group.pageUrls || []).includes(previewAsset.url));
-                                            const previewUrls = previewGroup?.pageUrls?.length ? previewGroup.pageUrls : [previewAsset.url];
-                                            return <div className={`scan-reconstructed-copy ${previewGroup?.layout === 'horizontal' ? 'is-horizontal' : 'is-vertical'}`}>
+                                {previewAsset?.url && uploaded.includes(previewAsset.url) && (() => {
+                                    const previewGroup = getGroupedCopies(session).find((group) => group.url === previewAsset.url || (group.pageUrls || []).includes(previewAsset.url));
+                                    const previewUrls = previewGroup?.pageUrls?.length ? previewGroup.pageUrls : [previewAsset.url];
+                                    const previewLayout = previewGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+                                    return (
+                                        <section className="scan-large-preview" aria-label="Aperçu de l'image sélectionnée">
+                                            <div className="scan-large-preview-head">
+                                                <strong>🔎 {previewUrls.length > 1 ? `${previewGroup?.studentName || `Copie ${previewGroup?.copyIndex}`} — ${previewUrls.length} photos (${previewLayout === 'horizontal' ? '↔ horizontal' : '↕ vertical'})` : previewAsset.label}</strong>
+                                                <div className="scan-preview-head-actions">
+                                                    {view !== 'sujets' && previewUrls.length > 1 && (
+                                                        <>
+                                                            <button type="button" className={`scan-layout-chip ${previewLayout === 'vertical' ? 'is-active' : ''}`} disabled={groupingCopies} onClick={() => groupSelectedCopies('vertical', session, previewUrls)}>↕ Vertical</button>
+                                                            <button type="button" className={`scan-layout-chip ${previewLayout === 'horizontal' ? 'is-active' : ''}`} disabled={groupingCopies} onClick={() => groupSelectedCopies('horizontal', session, previewUrls)}>↔ Horizontal</button>
+                                                        </>
+                                                    )}
+                                                    <button type="button" className="scan-preview-close" onClick={() => setPreviewAsset(null)} aria-label="Fermer l'aperçu">✕</button>
+                                                </div>
+                                            </div>
+                                            <div className={`scan-reconstructed-copy ${previewLayout === 'horizontal' ? 'is-horizontal' : 'is-vertical'}`}>
                                                 {previewUrls.map((url, index) => <img key={`${url}-${index}`} src={url} alt={`${previewAsset.label} — partie ${index + 1}`} />)}
-                                            </div>;
-                                        })()}
-                                    </section>
-                                )}
+                                            </div>
+                                        </section>
+                                    );
+                                })()}
                             </div>
                         )}
 
@@ -2693,60 +2790,175 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             </div>
                             <button type="button" onClick={() => setGradingSession(null)} aria-label="Fermer">✕</button>
                         </header>
-                        {getGroupedCopies(gradingSession).length > 0 && (
-                            <div className="scan-grading-copies">
-                                <div className="scan-grading-copy-tabs custom-scrollbar">
-                                    {getGroupedCopies(gradingSession).flatMap((group) => {
-                                        const pages = Array.isArray(group.pageUrls) && group.pageUrls.length > 0 ? group.pageUrls : [group.url].filter(Boolean);
-                                        const assignedGrade = (gradingSession.manualGrades || []).find((grade) =>
-                                            (grade.copyUrls || []).some((url) => pages.includes(String(url)))
-                                        );
-                                        const assignedStudent = assignedGrade && gradingStudents.find((student) => String(student._id) === String(assignedGrade.studentId?._id || assignedGrade.studentId));
-                                        return pages.map((url, pageIndex) => (
-                                            <div
-                                                key={`${url}-${pageIndex}`}
-                                                className={`scan-copy-tab ${previewAsset?.url === url ? 'is-active' : ''}`}
-                                                role="button"
-                                                tabIndex={0}
-                                                onClick={() => setPreviewAsset({ url, label: `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pageIndex + 1}/${pages.length}` })}
-                                                onKeyDown={(event) => {
-                                                    if (event.key === 'Enter' || event.key === ' ') {
-                                                        event.preventDefault();
-                                                        setPreviewAsset({ url, label: `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pageIndex + 1}/${pages.length}` });
-                                                    }
-                                                }}
+                        {getGroupedCopies(gradingSession).length > 0 && (() => {
+                            const gradingGroups = getGroupedCopies(gradingSession);
+                            const activePreviewGroup = previewAsset?.url
+                                ? gradingGroups.find((group) => group.url === previewAsset.url || (group.pageUrls || []).includes(previewAsset.url))
+                                : null;
+                            const previewUrls = activePreviewGroup?.pageUrls?.length
+                                ? activePreviewGroup.pageUrls
+                                : (previewAsset?.url ? [previewAsset.url] : []);
+                            const activeLayout = activePreviewGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+                            const canGroupSelection = selectedAssetUrls.length >= 2;
+                            const canSwitchActiveLayout = !canGroupSelection && previewUrls.length > 1;
+                            const canOrient = canGroupSelection || canSwitchActiveLayout;
+                            const handleApplyOrientation = (layout) => {
+                                if (canGroupSelection) return groupSelectedCopies(layout, gradingSession);
+                                if (canSwitchActiveLayout) return groupSelectedCopies(layout, gradingSession, previewUrls);
+                            };
+                            return (
+                                <div className="scan-grading-copies">
+                                    <div className="scan-grading-group-toolbar">
+                                        <span>
+                                            {canGroupSelection
+                                                ? `${selectedAssetUrls.length} images sélectionnées — choisis le sens de reconstitution :`
+                                                : canSwitchActiveLayout
+                                                    ? `Copie #${activePreviewGroup.copyIndex} reconstituée (${previewUrls.length} photos · ${activeLayout === 'horizontal' ? 'horizontale' : 'verticale'})`
+                                                    : 'Shift + clic (ou bouton +) sur plusieurs photos pour les assembler en une seule copie.'}
+                                        </span>
+                                        <div className="scan-grading-group-actions">
+                                            <button
+                                                type="button"
+                                                className={canSwitchActiveLayout && activeLayout === 'vertical' ? 'is-current-layout' : ''}
+                                                disabled={groupingCopies || !canOrient}
+                                                title={canOrient ? 'Reconstituer la copie à la verticale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
+                                                onClick={() => handleApplyOrientation('vertical')}
                                             >
-                                                <img src={url} alt="" />
-                                                <span>#{group.copyIndex} · {pageIndex + 1}/{pages.length}</span>
-                                                {assignedStudent && pageIndex === 0 && (
-                                                    <span className="scan-copy-assignment">
-                                                        <b>{assignedStudent.firstName} {assignedStudent.lastName}</b>
+                                                ↕ Vertical
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={canSwitchActiveLayout && activeLayout === 'horizontal' ? 'is-current-layout' : ''}
+                                                disabled={groupingCopies || !canOrient}
+                                                title={canOrient ? 'Reconstituer la copie à l’horizontale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
+                                                onClick={() => handleApplyOrientation('horizontal')}
+                                            >
+                                                ↔ Horizontal
+                                            </button>
+                                            {activePreviewGroup?.manualGroupId && !canGroupSelection && (
+                                                <button
+                                                    type="button"
+                                                    className="ungroup"
+                                                    disabled={groupingCopies}
+                                                    onClick={() => ungroupCopy(activePreviewGroup.manualGroupId, gradingSession)}
+                                                >
+                                                    Séparer
+                                                </button>
+                                            )}
+                                            {selectedAssetUrls.length > 0 && (
+                                                <button type="button" className="clear" onClick={clearAssetSelection}>
+                                                    Effacer ({selectedAssetUrls.length})
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="scan-grading-copy-tabs custom-scrollbar">
+                                        {gradingGroups.flatMap((group) => {
+                                            const pages = Array.isArray(group.pageUrls) && group.pageUrls.length > 0 ? group.pageUrls : [group.url].filter(Boolean);
+                                            const assignedGrade = (gradingSession.manualGrades || []).find((grade) =>
+                                                (grade.copyUrls || []).some((url) => pages.includes(String(url)))
+                                            );
+                                            const assignedStudent = assignedGrade && gradingStudents.find((student) => String(student._id) === String(assignedGrade.studentId?._id || assignedGrade.studentId));
+                                            return pages.map((url, pageIndex) => {
+                                                const selectedOrder = selectedAssetUrls.indexOf(url);
+                                                const isInActiveGroup = activePreviewGroup
+                                                    ? (activePreviewGroup.pageUrls || [activePreviewGroup.url]).includes(url)
+                                                    : previewAsset?.url === url;
+                                                const label = `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pageIndex + 1}/${pages.length}`;
+                                                return (
+                                                    <div
+                                                        key={`${url}-${pageIndex}`}
+                                                        className={`scan-copy-tab ${isInActiveGroup ? 'is-active' : ''} ${selectedOrder >= 0 ? 'is-selected-for-group' : ''} ${pages.length > 1 ? 'is-grouped-page' : ''}`}
+                                                        role="button"
+                                                        tabIndex={0}
+                                                        onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); }}
+                                                        onClick={(event) => {
+                                                            toggleAssetSelection(url, label, event.shiftKey || event.metaKey || event.ctrlKey);
+                                                        }}
+                                                        onKeyDown={(event) => {
+                                                            if (event.key === 'Enter' || event.key === ' ') {
+                                                                event.preventDefault();
+                                                                toggleAssetSelection(url, label, event.shiftKey || event.metaKey || event.ctrlKey);
+                                                            }
+                                                        }}
+                                                    >
                                                         <button
                                                             type="button"
-                                                            title="Supprimer cette attribution"
-                                                            aria-label={`Supprimer l’attribution à ${assignedStudent.firstName} ${assignedStudent.lastName}`}
-                                                            disabled={!!savingGradeKey}
+                                                            className={`scan-copy-select-toggle ${selectedOrder >= 0 ? 'is-selected' : ''}`}
+                                                            title={selectedOrder >= 0 ? 'Retirer de la sélection' : 'Ajouter à la même copie'}
+                                                            aria-label={selectedOrder >= 0 ? `Retirer cette photo de la sélection (position ${selectedOrder + 1})` : 'Ajouter cette photo à la sélection multiple'}
                                                             onClick={(event) => {
                                                                 event.stopPropagation();
-                                                                removeManualGrade(String(assignedStudent._id));
+                                                                toggleAssetInMultiSelection(url, label);
                                                             }}
-                                                        >✕</button>
-                                                    </span>
+                                                        >
+                                                            {selectedOrder >= 0 ? `✓ ${selectedOrder + 1}` : '+'}
+                                                        </button>
+                                                        <img src={url} alt="" draggable={false} />
+                                                        <span>
+                                                            #{group.copyIndex} · {pages.length > 1 ? `${group.layout === 'horizontal' ? '↔' : '↕'} ${pageIndex + 1}/${pages.length}` : '1/1'}
+                                                        </span>
+                                                        {assignedStudent && pageIndex === 0 && (
+                                                            <span className="scan-copy-assignment">
+                                                                <b>{assignedStudent.firstName} {assignedStudent.lastName}</b>
+                                                                <button
+                                                                    type="button"
+                                                                    title="Supprimer cette attribution"
+                                                                    aria-label={`Supprimer l’attribution à ${assignedStudent.firstName} ${assignedStudent.lastName}`}
+                                                                    disabled={!!savingGradeKey}
+                                                                    onClick={(event) => {
+                                                                        event.stopPropagation();
+                                                                        removeManualGrade(String(assignedStudent._id));
+                                                                    }}
+                                                                >✕</button>
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                );
+                                            });
+                                        })}
+                                    </div>
+                                    {previewAsset?.url ? (
+                                        <div className="scan-grading-copy-preview">
+                                            <div className="scan-grading-preview-head">
+                                                <strong>
+                                                    {previewUrls.length > 1
+                                                        ? `${activePreviewGroup?.studentName || `Copie ${activePreviewGroup?.copyIndex}`} — ${previewUrls.length} photos reconstituées (${activeLayout === 'horizontal' ? '↔ horizontal' : '↕ vertical'})`
+                                                        : previewAsset.label}
+                                                </strong>
+                                                {previewUrls.length > 1 && (
+                                                    <div className="scan-preview-head-actions">
+                                                        <button
+                                                            type="button"
+                                                            className={`scan-layout-chip ${activeLayout === 'vertical' ? 'is-active' : ''}`}
+                                                            disabled={groupingCopies}
+                                                            onClick={() => groupSelectedCopies('vertical', gradingSession, previewUrls)}
+                                                        >
+                                                            ↕ Vertical
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className={`scan-layout-chip ${activeLayout === 'horizontal' ? 'is-active' : ''}`}
+                                                            disabled={groupingCopies}
+                                                            onClick={() => groupSelectedCopies('horizontal', gradingSession, previewUrls)}
+                                                        >
+                                                            ↔ Horizontal
+                                                        </button>
+                                                    </div>
                                                 )}
                                             </div>
-                                        ));
-                                    })}
+                                            <div className={`scan-reconstructed-copy ${activeLayout === 'horizontal' ? 'is-horizontal' : 'is-vertical'}`}>
+                                                {previewUrls.map((url, index) => (
+                                                    <img key={`${url}-${index}`} src={url} alt={`${previewAsset.label} — partie ${index + 1}`} />
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="scan-grading-copy-hint">Clique sur une copie pour l'afficher en grand avant de noter.</div>
+                                    )}
                                 </div>
-                                {previewAsset?.url ? (
-                                    <div className="scan-grading-copy-preview">
-                                        <strong>{previewAsset.label}</strong>
-                                        <img src={previewAsset.url} alt={previewAsset.label} />
-                                    </div>
-                                ) : (
-                                    <div className="scan-grading-copy-hint">Clique sur une copie pour l'afficher en grand avant de noter.</div>
-                                )}
-                            </div>
-                        )}
+                            );
+                        })()}
                         <div className="scan-grading-help">Affiche la copie, puis touche un élève et attribue immédiatement une note de 1 à 5.</div>
                         <div className="scan-grading-grid">
                             {gradingLoading && <div className="scan-grading-empty">Chargement de la classe…</div>}

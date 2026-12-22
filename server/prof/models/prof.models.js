@@ -127,6 +127,7 @@ const StudentSchema = new mongoose.Schema({
         gradedAt: { type: Date, default: Date.now },
         teacherId: { type: String, default: '' },
         copyUrls: { type: [String], default: [] },
+        copyLayout: { type: String, default: 'vertical' },
         copyIndex: { type: Number, default: null }
     }],
     activeTutorSession: {
@@ -760,6 +761,7 @@ const Models = {
             value: { type: Number, min: 1, max: 5 },
             gradedAt: { type: Date, default: Date.now },
             copyUrls: { type: [String], default: [] },
+            copyLayout: { type: String, default: 'vertical' },
             copyIndex: { type: Number, default: null }
         }]
     }),

@@ -872,6 +872,7 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
         const studentId = String(req.body?.studentId || '').trim();
         const requestedCopyUrls = [...new Set((Array.isArray(req.body?.copyUrls) ? req.body.copyUrls : [])
             .map((url) => String(url || '').trim()).filter(Boolean))];
+        const copyLayout = req.body?.copyLayout === 'horizontal' ? 'horizontal' : 'vertical';
         const copyIndex = Number.isInteger(Number(req.body?.copyIndex)) ? Number(req.body.copyIndex) : null;
         if (!studentId || !Number.isInteger(value) || value < 1 || value > 5) {
             return res.status(400).json({ error: 'Élève ou note invalide (1 à 5).' });
@@ -901,9 +902,10 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
             sessionGrade.value = value;
             sessionGrade.gradedAt = now;
             sessionGrade.copyUrls = copyUrls;
+            sessionGrade.copyLayout = copyLayout;
             sessionGrade.copyIndex = copyIndex;
         } else {
-            session.manualGrades.push({ studentId, value, gradedAt: now, copyUrls, copyIndex });
+            session.manualGrades.push({ studentId, value, gradedAt: now, copyUrls, copyLayout, copyIndex });
         }
 
         const studentGrade = (student.manualScanGrades || []).find((row) => String(row.sessionId) === String(session._id));
@@ -915,13 +917,15 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
             gradedAt: now,
             teacherId: String(session.teacherId || ''),
             copyUrls,
+            copyLayout,
             copyIndex
         };
         if (studentGrade) Object.assign(studentGrade, gradePayload);
         else student.manualScanGrades.push(gradePayload);
 
         await Promise.all([session.save(), student.save()]);
-        res.json({ ok: true, session: session.toObject(), grade: gradePayload });
+        const groupedCopies = await loadCopyMetaForSession(session);
+        res.json({ ok: true, session: { ...session.toObject(), groupedCopies }, grade: gradePayload });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -933,7 +937,10 @@ router.delete('/sessions/:id/manual-grade/:studentId', async (req, res) => {
         if (!session) return res.status(404).json({ error: 'Devoir introuvable.' });
         const studentId = String(req.params.studentId || '').trim();
         const grade = (session.manualGrades || []).find((row) => String(row.studentId) === studentId);
-        if (!grade) return res.json({ ok: true, session: session.toObject() });
+        if (!grade) {
+            const groupedCopies = await loadCopyMetaForSession(session);
+            return res.json({ ok: true, session: { ...session.toObject(), groupedCopies } });
+        }
 
         session.manualGrades = session.manualGrades.filter((row) => String(row.studentId) !== studentId);
         await Promise.all([
@@ -943,7 +950,8 @@ router.delete('/sessions/:id/manual-grade/:studentId', async (req, res) => {
                 { $pull: { manualScanGrades: { sessionId: session._id } } }
             )
         ]);
-        res.json({ ok: true, session: session.toObject() });
+        const groupedCopies = await loadCopyMetaForSession(session);
+        res.json({ ok: true, session: { ...session.toObject(), groupedCopies } });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -2070,6 +2078,21 @@ router.put('/sessions/:id/copy-group', async (req, res) => {
             .map((group) => ({ ...group, urls: (group.urls || []).filter((url) => !selected.has(String(url))) }))
             .filter((group) => group.urls.length >= 2);
         session.manualCopyGroups.push({ id: crypto.randomBytes(8).toString('hex'), urls: validUrls, layout, createdAt: new Date() });
+        session.markModified('manualCopyGroups');
+        await session.save();
+        const groupedCopies = await loadCopyMetaForSession(session);
+        res.json({ ok: true, session: { ...session.toObject(), groupedCopies } });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+router.delete('/sessions/:id/copy-group/:groupId', async (req, res) => {
+    try {
+        const session = await ScanSession.findById(req.params.id);
+        if (!session) return res.status(404).json({ error: 'Devoir introuvable.' });
+        const groupId = String(req.params.groupId || '').trim();
+        session.manualCopyGroups = (session.manualCopyGroups || []).filter((group) => String(group?.id || '') !== groupId);
         session.markModified('manualCopyGroups');
         await session.save();
         const groupedCopies = await loadCopyMetaForSession(session);

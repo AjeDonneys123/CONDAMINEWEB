@@ -75,6 +75,7 @@ const StudentSchema = new mongoose.Schema({
             gradedAt: { type: Date, default: Date.now },
             teacherId: { type: String, default: '' },
             copyUrls: { type: [String], default: [] },
+            copyLayout: { type: String, default: 'vertical' },
             copyIndex: { type: Number, default: null }
         }],
         default: []

@@ -39,7 +39,27 @@ function ManualScanGrades({ user }) {
           <span><strong className="block text-sm text-slate-900">{grade.title || 'Devoir'}</strong><span className="text-xs font-bold text-slate-500">{grade.gradedAt ? new Date(grade.gradedAt).toLocaleDateString('fr-FR') : ''}</span></span>
           <span className="rounded-full bg-emerald-600 px-3 py-1 text-sm font-black text-white">{grade.value}/5</span>
         </button>
-        {isOpen && <div className="grid gap-3 border-t border-emerald-100 p-4 md:grid-cols-2">{grade.copyUrls.map((url, index) => <a key={`${id}-${index}`} href={url} target="_blank" rel="noreferrer" className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={url} alt={`Page ${index + 1} du devoir`} className="block w-full object-contain" /><span className="block p-2 text-center text-xs font-black text-slate-500">Page {index + 1}</span></a>)}</div>}
+        {isOpen && (
+          grade.copyUrls.length > 1 ? (
+            <div className="border-t border-emerald-100 bg-slate-900 p-3">
+              <div className={`mx-auto flex overflow-auto rounded-xl bg-white ${grade.copyLayout === 'horizontal' ? 'max-h-[72vh] w-max max-w-full flex-row flex-nowrap items-start' : 'max-h-[75vh] w-full max-w-4xl flex-col'}`}>
+                {grade.copyUrls.map((url, index) => (
+                  <a key={`${id}-${index}`} href={url} target="_blank" rel="noreferrer" className="block shrink-0">
+                    <img
+                      src={url}
+                      alt={`Partie ${index + 1} du devoir`}
+                      className={grade.copyLayout === 'horizontal' ? 'block h-[64vh] max-h-[760px] w-auto max-w-none object-contain' : 'block h-auto w-full object-contain'}
+                    />
+                  </a>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="border-t border-emerald-100 p-4">
+              {grade.copyUrls.map((url, index) => <a key={`${id}-${index}`} href={url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={url} alt={`Page ${index + 1} du devoir`} className="block w-full object-contain" /></a>)}
+            </div>
+          )
+        )}
       </article>;
     })}</div>
   </section>;
