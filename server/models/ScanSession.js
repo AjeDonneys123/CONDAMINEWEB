@@ -24,7 +24,9 @@ const ScanSessionSchema = new mongoose.Schema({
     manualGrades: [{
         studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student' },
         value: { type: Number, min: 1, max: 5 },
-        gradedAt: { type: Date, default: Date.now }
+        gradedAt: { type: Date, default: Date.now },
+        copyUrls: { type: [String], default: [] },
+        copyIndex: { type: Number, default: null }
     }],
     status: { type: String, enum: ['OPEN', 'ARCHIVED'], default: 'OPEN' }
 }, { collection: 'scansessions' });

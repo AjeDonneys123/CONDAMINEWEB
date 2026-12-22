@@ -870,6 +870,9 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
     try {
         const value = Number(req.body?.value);
         const studentId = String(req.body?.studentId || '').trim();
+        const requestedCopyUrls = [...new Set((Array.isArray(req.body?.copyUrls) ? req.body.copyUrls : [])
+            .map((url) => String(url || '').trim()).filter(Boolean))];
+        const copyIndex = Number.isInteger(Number(req.body?.copyIndex)) ? Number(req.body.copyIndex) : null;
         if (!studentId || !Number.isInteger(value) || value < 1 || value > 5) {
             return res.status(400).json({ error: 'Élève ou note invalide (1 à 5).' });
         }
@@ -879,6 +882,13 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
         ]);
         if (!session) return res.status(404).json({ error: 'Devoir introuvable.' });
         if (!student) return res.status(404).json({ error: 'Élève introuvable.' });
+        const sessionCopyUrls = new Set((session.copyUrls || []).map(String));
+        const copyUrls = requestedCopyUrls.filter((url) => sessionCopyUrls.has(url));
+        if (copyUrls.length === 0) return res.status(400).json({ error: 'Sélectionne la copie visible avant d’attribuer la note.' });
+        const alreadyAssigned = (session.manualGrades || []).find((row) =>
+            String(row.studentId) !== studentId && (row.copyUrls || []).some((url) => copyUrls.includes(String(url)))
+        );
+        if (alreadyAssigned) return res.status(409).json({ error: 'Cette copie est déjà attribuée à un autre élève.' });
 
         const belongsToClass = !session.classId ||
             String(student.classId || '') === String(session.classId) ||
@@ -890,8 +900,10 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
         if (sessionGrade) {
             sessionGrade.value = value;
             sessionGrade.gradedAt = now;
+            sessionGrade.copyUrls = copyUrls;
+            sessionGrade.copyIndex = copyIndex;
         } else {
-            session.manualGrades.push({ studentId, value, gradedAt: now });
+            session.manualGrades.push({ studentId, value, gradedAt: now, copyUrls, copyIndex });
         }
 
         const studentGrade = (student.manualScanGrades || []).find((row) => String(row.sessionId) === String(session._id));
@@ -901,7 +913,9 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
             value,
             assignmentDate: session.date || now,
             gradedAt: now,
-            teacherId: String(session.teacherId || '')
+            teacherId: String(session.teacherId || ''),
+            copyUrls,
+            copyIndex
         };
         if (studentGrade) Object.assign(studentGrade, gradePayload);
         else student.manualScanGrades.push(gradePayload);

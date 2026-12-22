@@ -66,6 +66,19 @@ const StudentSchema = new mongoose.Schema({
     // Vie scolaire
     behaviorRecords: { type: [BehaviorRecordSchema], default: [] },
     teacherNotes: { type: [NoteSchema], default: [] },
+    manualScanGrades: {
+        type: [{
+            sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScanSession' },
+            title: { type: String, default: '' },
+            value: { type: Number, min: 1, max: 5 },
+            assignmentDate: { type: Date, default: Date.now },
+            gradedAt: { type: Date, default: Date.now },
+            teacherId: { type: String, default: '' },
+            copyUrls: { type: [String], default: [] },
+            copyIndex: { type: Number, default: null }
+        }],
+        default: []
+    },
 
     // --- SYSTÈME PUNITIONS V3 ---
     punishmentStatus: { type: String, enum: ['NONE', 'PENDING', 'LATE'], default: 'NONE' },

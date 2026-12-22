@@ -1439,13 +1439,24 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
 
     const saveManualGrade = async (studentId, value) => {
         if (!gradingSession?._id) return;
+        const visibleCopy = getGroupedCopies(gradingSession).find((group) => {
+            const pages = Array.isArray(group.pageUrls) && group.pageUrls.length > 0 ? group.pageUrls : [group.url].filter(Boolean);
+            return pages.includes(previewAsset?.url);
+        });
+        const visibleCopyUrls = visibleCopy
+            ? (Array.isArray(visibleCopy.pageUrls) && visibleCopy.pageUrls.length > 0 ? visibleCopy.pageUrls : [visibleCopy.url].filter(Boolean))
+            : [];
+        if (visibleCopyUrls.length === 0) {
+            setStatus('Sélectionne d’abord la copie de cet élève.');
+            return;
+        }
         const key = `${studentId}-${value}`;
         const previousSession = gradingSession;
         const now = new Date().toISOString();
         const optimisticGrades = [...(gradingSession.manualGrades || [])];
         const existingIndex = optimisticGrades.findIndex((row) => String(row.studentId?._id || row.studentId) === String(studentId));
-        if (existingIndex >= 0) optimisticGrades[existingIndex] = { ...optimisticGrades[existingIndex], value, gradedAt: now };
-        else optimisticGrades.push({ studentId, value, gradedAt: now });
+        if (existingIndex >= 0) optimisticGrades[existingIndex] = { ...optimisticGrades[existingIndex], value, gradedAt: now, copyUrls: visibleCopyUrls, copyIndex: visibleCopy.copyIndex };
+        else optimisticGrades.push({ studentId, value, gradedAt: now, copyUrls: visibleCopyUrls, copyIndex: visibleCopy.copyIndex });
         const optimisticSession = { ...gradingSession, manualGrades: optimisticGrades };
         setGradingSession(optimisticSession);
         setSessions((current) => current.map((row) => row._id === optimisticSession._id ? optimisticSession : row));
@@ -1454,13 +1465,23 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             const res = await fetch(`/api/scans/sessions/${gradingSession._id}/manual-grade`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ studentId, value })
+                body: JSON.stringify({ studentId, value, copyUrls: visibleCopyUrls, copyIndex: visibleCopy.copyIndex })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || "La note n'a pas été enregistrée.");
             setGradingSession(data.session);
             setSessions((current) => current.map((row) => row._id === data.session._id ? data.session : row));
-            setStatus(`Note ${value}/5 enregistrée.`);
+            setStatus(`Copie #${visibleCopy.copyIndex} attribuée à l’élève avec la note ${value}/5.`);
+            const groups = getGroupedCopies(data.session);
+            const currentIndex = groups.findIndex((group) => Number(group.copyIndex) === Number(visibleCopy.copyIndex));
+            const nextCopy = groups[currentIndex + 1];
+            const nextUrl = nextCopy?.pageUrls?.[0] || nextCopy?.url || '';
+            if (nextUrl) {
+                setPreviewAsset({
+                    url: nextUrl,
+                    label: `${nextCopy.studentName || `Copie ${nextCopy.copyIndex}`} — feuille 1/${nextCopy.pageUrls?.length || 1}`
+                });
+            }
         } catch (e) {
             setGradingSession(previousSession);
             setSessions((current) => current.map((row) => row._id === previousSession._id ? previousSession : row));

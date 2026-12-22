@@ -25,6 +25,26 @@ const TabLoading = () => (
   </div>
 );
 
+function ManualScanGrades({ user }) {
+  const [openId, setOpenId] = useState('');
+  const grades = (user?.manualScanGrades || []).filter((grade) => Array.isArray(grade?.copyUrls) && grade.copyUrls.length > 0);
+  if (!grades.length) return null;
+  return <section className="mx-4 mb-4 rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-4">
+    <h2 className="m-0 text-xl font-black text-emerald-900">📝 Mes devoirs notés</h2>
+    <div className="mt-3 space-y-3">{grades.map((grade) => {
+      const id = String(grade.sessionId?._id || grade.sessionId);
+      const isOpen = openId === id;
+      return <article key={id} className="overflow-hidden rounded-2xl border border-emerald-200 bg-white">
+        <button type="button" onClick={() => setOpenId(isOpen ? '' : id)} className="flex w-full items-center justify-between gap-3 p-4 text-left">
+          <span><strong className="block text-sm text-slate-900">{grade.title || 'Devoir'}</strong><span className="text-xs font-bold text-slate-500">{grade.gradedAt ? new Date(grade.gradedAt).toLocaleDateString('fr-FR') : ''}</span></span>
+          <span className="rounded-full bg-emerald-600 px-3 py-1 text-sm font-black text-white">{grade.value}/5</span>
+        </button>
+        {isOpen && <div className="grid gap-3 border-t border-emerald-100 p-4 md:grid-cols-2">{grade.copyUrls.map((url, index) => <a key={`${id}-${index}`} href={url} target="_blank" rel="noreferrer" className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={url} alt={`Page ${index + 1} du devoir`} className="block w-full object-contain" /><span className="block p-2 text-center text-xs font-black text-slate-500">Page {index + 1}</span></a>)}</div>}
+      </article>;
+    })}</div>
+  </section>;
+}
+
 function GptCorrections({ user }) {
   const [entries, setEntries] = useState([]);
   const [openId, setOpenId] = useState('');
@@ -247,7 +267,7 @@ export default function ElevePage({ user, onLogout, onBackToProf }) {
           </section>
           <div className="eleve-main-content">
             <Suspense fallback={<TabLoading />}>
-              {tab === 'status' && <><GptCorrections user={freshUser} /><StatusOverview user={freshUser} onOpenActivity={openActivityFromStatus} /></>}
+              {tab === 'status' && <><ManualScanGrades user={freshUser} /><GptCorrections user={freshUser} /><StatusOverview user={freshUser} onOpenActivity={openActivityFromStatus} /></>}
               {tab === 'courses' && <EleveCoursesList user={freshUser} />}
               {tab === 'exams' && (
                 <LearnedWorkspace
