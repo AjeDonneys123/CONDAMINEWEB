@@ -1491,6 +1491,23 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         }
     };
 
+    const removeManualGrade = async (studentId) => {
+        if (!gradingSession?._id || !studentId) return;
+        setSavingGradeKey(`remove-${studentId}`);
+        try {
+            const res = await fetch(`/api/scans/sessions/${gradingSession._id}/manual-grade/${studentId}`, { method: 'DELETE' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || "L’attribution n’a pas pu être supprimée.");
+            setGradingSession(data.session);
+            setSessions((current) => current.map((row) => row._id === data.session._id ? data.session : row));
+            setStatus('Attribution et note supprimées.');
+        } catch (e) {
+            setStatus(e.message || "L’attribution n’a pas pu être supprimée.");
+        } finally {
+            setSavingGradeKey('');
+        }
+    };
+
     const startStudentBatch = () => {
         const title = String(prompt('Titre du devoir à scanner :') || '').trim();
         if (!title) return;
@@ -2641,16 +2658,42 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 <div className="scan-grading-copy-tabs custom-scrollbar">
                                     {getGroupedCopies(gradingSession).flatMap((group) => {
                                         const pages = Array.isArray(group.pageUrls) && group.pageUrls.length > 0 ? group.pageUrls : [group.url].filter(Boolean);
+                                        const assignedGrade = (gradingSession.manualGrades || []).find((grade) =>
+                                            (grade.copyUrls || []).some((url) => pages.includes(String(url)))
+                                        );
+                                        const assignedStudent = assignedGrade && gradingStudents.find((student) => String(student._id) === String(assignedGrade.studentId?._id || assignedGrade.studentId));
                                         return pages.map((url, pageIndex) => (
-                                            <button
-                                                type="button"
+                                            <div
                                                 key={`${url}-${pageIndex}`}
-                                                className={previewAsset?.url === url ? 'is-active' : ''}
+                                                className={`scan-copy-tab ${previewAsset?.url === url ? 'is-active' : ''}`}
+                                                role="button"
+                                                tabIndex={0}
                                                 onClick={() => setPreviewAsset({ url, label: `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pageIndex + 1}/${pages.length}` })}
+                                                onKeyDown={(event) => {
+                                                    if (event.key === 'Enter' || event.key === ' ') {
+                                                        event.preventDefault();
+                                                        setPreviewAsset({ url, label: `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pageIndex + 1}/${pages.length}` });
+                                                    }
+                                                }}
                                             >
                                                 <img src={url} alt="" />
                                                 <span>#{group.copyIndex} · {pageIndex + 1}/{pages.length}</span>
-                                            </button>
+                                                {assignedStudent && pageIndex === 0 && (
+                                                    <span className="scan-copy-assignment">
+                                                        <b>{assignedStudent.firstName} {assignedStudent.lastName}</b>
+                                                        <button
+                                                            type="button"
+                                                            title="Supprimer cette attribution"
+                                                            aria-label={`Supprimer l’attribution à ${assignedStudent.firstName} ${assignedStudent.lastName}`}
+                                                            disabled={!!savingGradeKey}
+                                                            onClick={(event) => {
+                                                                event.stopPropagation();
+                                                                removeManualGrade(String(assignedStudent._id));
+                                                            }}
+                                                        >✕</button>
+                                                    </span>
+                                                )}
+                                            </div>
                                         ));
                                     })}
                                 </div>

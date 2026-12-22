@@ -927,6 +927,28 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
     }
 });
 
+router.delete('/sessions/:id/manual-grade/:studentId', async (req, res) => {
+    try {
+        const session = await ScanSession.findById(req.params.id);
+        if (!session) return res.status(404).json({ error: 'Devoir introuvable.' });
+        const studentId = String(req.params.studentId || '').trim();
+        const grade = (session.manualGrades || []).find((row) => String(row.studentId) === studentId);
+        if (!grade) return res.json({ ok: true, session: session.toObject() });
+
+        session.manualGrades = session.manualGrades.filter((row) => String(row.studentId) !== studentId);
+        await Promise.all([
+            session.save(),
+            Student.updateOne(
+                { _id: studentId },
+                { $pull: { manualScanGrades: { sessionId: session._id } } }
+            )
+        ]);
+        res.json({ ok: true, session: session.toObject() });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 router.delete('/sessions/:id', async (req, res) => {
     try {
         const existing = await ScanSession.findById(req.params.id);
