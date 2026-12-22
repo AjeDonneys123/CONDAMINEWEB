@@ -19,6 +19,7 @@ const ScanSessionSchema = new mongoose.Schema({
     isManualOnly: { type: Boolean, default: false },
     subjectUrls: [String],
     copyUrls: [String],
+    manualCopyGroups: { type: [mongoose.Schema.Types.Mixed], default: [] },
     aiInstructions: { type: String, default: "Corrige sévèrement la syntaxe." },
     corrections: [CorrectionResultSchema],
     manualGrades: [{

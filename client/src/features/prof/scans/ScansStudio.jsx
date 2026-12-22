@@ -30,6 +30,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     const [manualCopyingClipboard, setManualCopyingClipboard] = useState(false);
     const [selectedAssetUrls, setSelectedAssetUrls] = useState([]);
     const [previewAsset, setPreviewAsset] = useState(null);
+    const [groupingCopies, setGroupingCopies] = useState(false);
     const [manualZipDownloading, setManualZipDownloading] = useState(false);
     const [shareBySession, setShareBySession] = useState({});
     const CHATGPT_BATCH_SIZE = 6;
@@ -546,11 +547,38 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         setPreviewAsset(prev => prev?.url === url ? null : prev);
         await loadSessions();
     };
-    const toggleAssetSelection = (url, label = 'Image sélectionnée') => {
+    const toggleAssetSelection = (url, label = 'Image sélectionnée', additive = false) => {
         setPreviewAsset({ url, label });
-        setSelectedAssetUrls(prev => prev.includes(url) ? prev.filter(x => x !== url) : [...prev, url]);
+        setSelectedAssetUrls(prev => additive
+            ? (prev.includes(url) ? prev.filter(x => x !== url) : [...prev, url])
+            : [url]);
     };
     const clearAssetSelection = () => setSelectedAssetUrls([]);
+
+    const groupSelectedCopies = async (layout) => {
+        if (!activeSession?._id || selectedAssetUrls.length < 2) return;
+        const selectedCount = selectedAssetUrls.length;
+        setGroupingCopies(true);
+        try {
+            const res = await fetch(`/api/scans/sessions/${activeSession._id}/copy-group`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ urls: selectedAssetUrls, layout })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || 'Regroupement impossible.');
+            setActiveSession(data.session);
+            setSessions((current) => current.map((row) => row._id === data.session._id ? data.session : row));
+            const grouped = getGroupedCopies(data.session).find((group) => selectedAssetUrls.includes(group.url));
+            if (grouped) setPreviewAsset({ url: grouped.url, label: `Copie ${grouped.copyIndex} reconstituée` });
+            setSelectedAssetUrls([]);
+            setStatus(`${selectedCount} images regroupées en une copie ${layout === 'horizontal' ? 'horizontale' : 'verticale'}.`);
+        } catch (e) {
+            setStatus(e.message || 'Regroupement impossible.');
+        } finally {
+            setGroupingCopies(false);
+        }
+    };
 
     const formatDurationSec = (ms = 0) => {
         const totalSec = Math.max(0, Math.round(Number(ms || 0) / 1000));
@@ -1934,11 +1962,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                         <div className="asset-selection-toolbar">
                                             <div className="asset-selection-text">
                                                 {selectedAssetUrls.length > 0
-                                                    ? `${selectedAssetUrls.length} image(s) sélectionnée(s). Essaie maintenant Ctrl/Cmd+C.`
-                                                    : "Clique sur les images pour en sélectionner plusieurs."}
+                                                    ? `${selectedAssetUrls.length} image(s) sélectionnée(s). Maintiens Shift pour en ajouter.`
+                                                    : "Clique sur une image, puis maintiens Shift pour sélectionner les autres parties de la même copie."}
                                             </div>
                                             {selectedAssetUrls.length > 0 && (
                                                 <button type="button" className="asset-selection-clear" onClick={clearAssetSelection}>Effacer</button>
+                                            )}
+                                            {view !== 'sujets' && selectedAssetUrls.length >= 2 && (
+                                                <div className="copy-group-actions">
+                                                    <button type="button" disabled={groupingCopies} onClick={() => groupSelectedCopies('vertical')}>↕ Reconstituer verticalement</button>
+                                                    <button type="button" disabled={groupingCopies} onClick={() => groupSelectedCopies('horizontal')}>↔ Reconstituer horizontalement</button>
+                                                </div>
                                             )}
                                         </div>
                                     )}
@@ -1982,12 +2016,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                             <div
                                                                 key={`${url}-${pIdx}`}
                                                                 className={`capture-thumb uploaded selectable ${selectedAssetUrls.includes(url) ? 'selected' : ''}`}
-                                                                onClick={() => toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`)}
+                                                                onClick={(event) => toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`, event.shiftKey || event.metaKey || event.ctrlKey)}
                                                                 tabIndex={0}
                                                                 onKeyDown={(e) => {
                                                                     if (e.key === 'Enter' || e.key === ' ') {
                                                                         e.preventDefault();
-                                                                        toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`);
+                                                                        toggleAssetSelection(url, `${group.studentName || `Copie ${group.copyIndex}`} — feuille ${pIdx + 1}/${pages.length}`, e.shiftKey || e.metaKey || e.ctrlKey);
                                                                     }
                                                                 }}
                                                             >
@@ -2015,7 +2049,13 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             <strong>🔎 {previewAsset.label}</strong>
                                             <button type="button" onClick={() => setPreviewAsset(null)} aria-label="Fermer l'aperçu">✕</button>
                                         </div>
-                                        <img src={previewAsset.url} alt={previewAsset.label} />
+                                        {(() => {
+                                            const previewGroup = getGroupedCopies(session).find((group) => group.url === previewAsset.url || (group.pageUrls || []).includes(previewAsset.url));
+                                            const previewUrls = previewGroup?.pageUrls?.length ? previewGroup.pageUrls : [previewAsset.url];
+                                            return <div className={`scan-reconstructed-copy ${previewGroup?.layout === 'horizontal' ? 'is-horizontal' : 'is-vertical'}`}>
+                                                {previewUrls.map((url, index) => <img key={`${url}-${index}`} src={url} alt={`${previewAsset.label} — partie ${index + 1}`} />)}
+                                            </div>;
+                                        })()}
                                     </section>
                                 )}
                             </div>

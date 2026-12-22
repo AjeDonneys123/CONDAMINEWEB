@@ -744,6 +744,7 @@ const Models = {
         title: String, teacherId: String, chapterId: { type: mongoose.Schema.Types.ObjectId, ref: 'Chapter' },
         term: { type: Number, enum: [1, 2, 3], default: 1, index: true },
         subjectUrls: [String], copyUrls: [String], corrections: Array,
+        manualCopyGroups: { type: [mongoose.Schema.Types.Mixed], default: [] },
         aiInstructions: { type: String, default: "Corrige sévèrement la syntaxe." },
         answerKey: { type: String, default: '' },
         answerKeyLevel: { type: String, default: '' },

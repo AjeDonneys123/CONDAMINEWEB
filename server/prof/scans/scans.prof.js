@@ -1941,6 +1941,11 @@ function buildCorrectionFromAiResult(aiResult, copyUrl, roster) {
 
 function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
     const copyUrls = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
+    const manualGroups = Array.isArray(session?.manualCopyGroups) ? session.manualCopyGroups : [];
+    const manualGroupByUrl = new Map();
+    manualGroups.forEach((manualGroup) => {
+        (manualGroup?.urls || []).forEach((url) => manualGroupByUrl.set(String(url), manualGroup));
+    });
     const groups = [];
     const groupByKey = new Map();
 
@@ -1953,11 +1958,13 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
         const normalizedName = norm(rawStudentName);
         const isGenericName = !normalizedName || normalizedName === 'inconnu' || /^eleve\s*\d+$/i.test(normalizedName);
         const scanSessionId = linked?.sessionId ? String(linked.sessionId).trim() : '';
+        const manualGroup = manualGroupByUrl.get(url) || null;
 
         const candidateKeys = [];
-        if (sid) candidateKeys.push(`sid:${sid}`);
-        if (!isGenericName) candidateKeys.push(`sname:${normalizedName}`);
-        if (scanSessionId) candidateKeys.push(`scanSess:${scanSessionId}`);
+        if (manualGroup) candidateKeys.push(`manual:${manualGroup.id}`);
+        if (!manualGroup && sid) candidateKeys.push(`sid:${sid}`);
+        if (!manualGroup && !isGenericName) candidateKeys.push(`sname:${normalizedName}`);
+        if (!manualGroup && scanSessionId) candidateKeys.push(`scanSess:${scanSessionId}`);
         if (candidateKeys.length === 0) candidateKeys.push(`url:${url}`);
 
         let group = null;
@@ -1978,7 +1985,9 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
                 studentName: rawStudentName || '',
                 hasKnownStudent: !isGenericName,
                 isClassroomScan: Boolean(linked),
-                correctionPrompt: String(linked?.correctionPrompt || '').trim()
+                correctionPrompt: String(linked?.correctionPrompt || '').trim(),
+                layout: manualGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical',
+                manualGroupId: manualGroup?.id || ''
             };
             groups.push(group);
         }
@@ -1991,7 +2000,8 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
                 url,
                 scanSessionId,
                 scanPageIndex: Number(linked?.pageIndex || 0),
-                createdAtMs: linked?.createdAt ? new Date(linked.createdAt).getTime() : 0
+                createdAtMs: linked?.createdAt ? new Date(linked.createdAt).getTime() : 0,
+                manualOrder: manualGroup ? manualGroup.urls.map(String).indexOf(url) : -1
             });
             group.pageCount = group.pageUrls.length;
         }
@@ -2007,6 +2017,7 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
 
     return groups.map((g, i) => {
         const sortedPages = [...g.pages].sort((a, b) => {
+            if (g.manualGroupId && a.manualOrder !== b.manualOrder) return a.manualOrder - b.manualOrder;
             if (a.scanSessionId && a.scanSessionId === b.scanSessionId && a.scanPageIndex !== b.scanPageIndex) {
                 return a.scanPageIndex - b.scanPageIndex;
             }
@@ -2044,6 +2055,29 @@ async function loadCopyMetaForSession(session) {
     }
     return groupCopiesWithScanMap(session, scanByUrl);
 }
+
+router.put('/sessions/:id/copy-group', async (req, res) => {
+    try {
+        const session = await ScanSession.findById(req.params.id);
+        if (!session) return res.status(404).json({ error: 'Devoir introuvable.' });
+        const urls = [...new Set((Array.isArray(req.body?.urls) ? req.body.urls : []).map((url) => String(url || '').trim()).filter(Boolean))];
+        const allowed = new Set((session.copyUrls || []).map(String));
+        const validUrls = urls.filter((url) => allowed.has(url));
+        if (validUrls.length < 2) return res.status(400).json({ error: 'Sélectionne au moins deux images de la même copie.' });
+        const layout = req.body?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+        const selected = new Set(validUrls);
+        session.manualCopyGroups = (session.manualCopyGroups || [])
+            .map((group) => ({ ...group, urls: (group.urls || []).filter((url) => !selected.has(String(url))) }))
+            .filter((group) => group.urls.length >= 2);
+        session.manualCopyGroups.push({ id: crypto.randomBytes(8).toString('hex'), urls: validUrls, layout, createdAt: new Date() });
+        session.markModified('manualCopyGroups');
+        await session.save();
+        const groupedCopies = await loadCopyMetaForSession(session);
+        res.json({ ok: true, session: { ...session.toObject(), groupedCopies } });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
 
 router.post('/answer-key/:sessionId', async (req, res) => {
     try {
