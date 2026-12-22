@@ -105,7 +105,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const confidenceLabel = (corr = {}) => {
         const n = Number(corr.ocrConfidence);
-        if (!Number.isFinite(n)) return 'Confiance: inconnue';
+        if (corr.ocrConfidence == null || !Number.isFinite(n)) return 'Confiance: inconnue';
         if (n >= 0.8) return `Confiance: haute (${Math.round(n * 100)}%)`;
         if (n >= 0.55) return `Confiance: moyenne (${Math.round(n * 100)}%)`;
         return `Confiance: faible (${Math.round(n * 100)}%)`;
@@ -805,7 +805,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
 
             const controller = new AbortController();
             correctionAbortRef.current = controller;
-            const reqTimeout = setTimeout(() => controller.abort(), 110000);
+            const timeoutMs = provider === 'albert' ? 210000 : 110000;
+            const reqTimeout = setTimeout(() => controller.abort(), timeoutMs);
 
             try {
                 const res = await fetch(`/api/scans/correct-one/${sessionId}`, {
@@ -827,7 +828,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 const corr = data?.providerCorrection || data?.correction || {};
                 const studentName = String(corr.studentName || currentLabel || `Copie ${i + 1}`).trim();
                 const grade = String(corr.grade || '').trim();
-                const score20 = Number.isFinite(Number(corr.score20)) ? Number(corr.score20) : null;
+                const score20 = !hadError && corr.score20 != null && Number.isFinite(Number(corr.score20)) ? Number(corr.score20) : null;
                 const errorText = hadError
                     ? String(data?.error || data?.errorMessage || corr.appreciation || `Erreur HTTP ${res.status}`)
                     : '';
@@ -856,7 +857,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                 failedCount += 1;
                 const isAbort = e?.name === 'AbortError';
                 const errorText = isAbort
-                    ? "Temps d'attente dépassé (110s) — Albert n'a pas répondu"
+                    ? `Temps d’attente dépassé (${timeoutMs / 1000} s) : la correction n’a pas répondu.`
                     : String(e?.message || 'Erreur réseau');
                 setCorrectionProgress((prev) => (prev ? {
                     ...prev,
@@ -2361,7 +2362,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                         if (!item) return null;
                         const tabs = getTranscriptTabs(item);
                         const current = tabs.find(t => t.key === transcriptView) || tabs[0];
-                        const isHtmlLegacy = current?.key === 'orthography_corrected' && String(current?.text || '').includes('<span');
+                        const isHtmlLegacy = !item.qualityFlags?.includes('ALBERT_LIGHTONOCR')
+                            && current?.key === 'orthography_corrected' && String(current?.text || '').includes('<span');
                         const safeText = String(current?.text || '').trim() || "[vide]";
                         return (
                             <div className="v132-compare-col">
