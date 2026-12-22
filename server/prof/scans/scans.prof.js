@@ -873,6 +873,7 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
         const requestedCopyUrls = [...new Set((Array.isArray(req.body?.copyUrls) ? req.body.copyUrls : [])
             .map((url) => String(url || '').trim()).filter(Boolean))];
         const copyLayout = req.body?.copyLayout === 'horizontal' ? 'horizontal' : 'vertical';
+        const copyRotation = normalizeCopyRotation(req.body?.copyRotation);
         const copyIndex = Number.isInteger(Number(req.body?.copyIndex)) ? Number(req.body.copyIndex) : null;
         if (!studentId || !Number.isInteger(value) || value < 1 || value > 5) {
             return res.status(400).json({ error: 'Élève ou note invalide (1 à 5).' });
@@ -903,9 +904,10 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
             sessionGrade.gradedAt = now;
             sessionGrade.copyUrls = copyUrls;
             sessionGrade.copyLayout = copyLayout;
+            sessionGrade.copyRotation = copyRotation;
             sessionGrade.copyIndex = copyIndex;
         } else {
-            session.manualGrades.push({ studentId, value, gradedAt: now, copyUrls, copyLayout, copyIndex });
+            session.manualGrades.push({ studentId, value, gradedAt: now, copyUrls, copyLayout, copyRotation, copyIndex });
         }
 
         const studentGrade = (student.manualScanGrades || []).find((row) => String(row.sessionId) === String(session._id));
@@ -918,6 +920,7 @@ router.put('/sessions/:id/manual-grade', async (req, res) => {
             teacherId: String(session.teacherId || ''),
             copyUrls,
             copyLayout,
+            copyRotation,
             copyIndex
         };
         if (studentGrade) Object.assign(studentGrade, gradePayload);
@@ -1947,6 +1950,13 @@ function buildCorrectionFromAiResult(aiResult, copyUrl, roster) {
 // 🔗 PAGE PUBLIQUE DE TOUTES LES COPIES (CHATGPT)
 // ==========================================
 
+function normalizeCopyRotation(value) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return 0;
+    const snapped = (Math.round(parsed / 90) * 90) % 360;
+    return snapped < 0 ? snapped + 360 : snapped;
+}
+
 function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
     const copyUrls = Array.isArray(session?.copyUrls) ? session.copyUrls : [];
     const manualGroups = Array.isArray(session?.manualCopyGroups) ? session.manualCopyGroups : [];
@@ -1995,6 +2005,11 @@ function groupCopiesWithScanMap(session, scanByUrl = new Map()) {
                 isClassroomScan: Boolean(linked),
                 correctionPrompt: String(linked?.correctionPrompt || '').trim(),
                 layout: manualGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical',
+                rotation: manualGroup
+                    ? (typeof manualGroup.rotation === 'number'
+                        ? normalizeCopyRotation(manualGroup.rotation)
+                        : (manualGroup.layout === 'horizontal' ? 0 : 270))
+                    : 0,
                 manualGroupId: manualGroup?.id || ''
             };
             groups.push(group);
@@ -2071,13 +2086,25 @@ router.put('/sessions/:id/copy-group', async (req, res) => {
         const urls = [...new Set((Array.isArray(req.body?.urls) ? req.body.urls : []).map((url) => String(url || '').trim()).filter(Boolean))];
         const allowed = new Set((session.copyUrls || []).map(String));
         const validUrls = urls.filter((url) => allowed.has(url));
-        if (validUrls.length < 2) return res.status(400).json({ error: 'Sélectionne au moins deux images de la même copie.' });
+        if (validUrls.length < 1) return res.status(400).json({ error: 'Sélectionne au moins une image de copie.' });
         const layout = req.body?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+        const hasExplicitRotation = req.body?.rotation !== undefined && req.body?.rotation !== null && req.body?.rotation !== '';
+        const rotation = hasExplicitRotation
+            ? normalizeCopyRotation(req.body.rotation)
+            : (validUrls.length >= 2 && layout === 'vertical' ? 270 : 0);
         const selected = new Set(validUrls);
         session.manualCopyGroups = (session.manualCopyGroups || [])
             .map((group) => ({ ...group, urls: (group.urls || []).filter((url) => !selected.has(String(url))) }))
-            .filter((group) => group.urls.length >= 2);
-        session.manualCopyGroups.push({ id: crypto.randomBytes(8).toString('hex'), urls: validUrls, layout, createdAt: new Date() });
+            .filter((group) => group.urls.length >= 2 || (group.urls.length === 1 && normalizeCopyRotation(group.rotation) !== 0));
+        if (validUrls.length >= 2 || rotation !== 0) {
+            session.manualCopyGroups.push({
+                id: crypto.randomBytes(8).toString('hex'),
+                urls: validUrls,
+                layout,
+                rotation,
+                createdAt: new Date()
+            });
+        }
         session.markModified('manualCopyGroups');
         await session.save();
         const groupedCopies = await loadCopyMetaForSession(session);

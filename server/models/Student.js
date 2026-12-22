@@ -76,6 +76,7 @@ const StudentSchema = new mongoose.Schema({
             teacherId: { type: String, default: '' },
             copyUrls: { type: [String], default: [] },
             copyLayout: { type: String, default: 'vertical' },
+            copyRotation: { type: Number, default: 0 },
             copyIndex: { type: Number, default: null }
         }],
         default: []

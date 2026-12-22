@@ -4,6 +4,7 @@ import StatusOverview from './status/StatusOverview';
 import { STUDENT_STARS_EVENT } from './utils/studentStars';
 import { prefetchStudentActivities } from './utils/activityCache';
 import BugReportWidget from '../shared/BugReportWidget';
+import ReconstructedCopyViewer from '../../components/ReconstructedCopyViewer';
 import './ElevePage.css';
 
 const GamesGrid = lazy(() => import('./games/GamesGrid'));
@@ -40,25 +41,15 @@ function ManualScanGrades({ user }) {
           <span className="rounded-full bg-emerald-600 px-3 py-1 text-sm font-black text-white">{grade.value}/5</span>
         </button>
         {isOpen && (
-          grade.copyUrls.length > 1 ? (
-            <div className="border-t border-emerald-100 bg-slate-900 p-3">
-              <div className={`mx-auto flex overflow-auto rounded-xl bg-white ${grade.copyLayout === 'horizontal' ? 'max-h-[72vh] w-max max-w-full flex-row flex-nowrap items-start' : 'max-h-[75vh] w-full max-w-4xl flex-col'}`}>
-                {grade.copyUrls.map((url, index) => (
-                  <a key={`${id}-${index}`} href={url} target="_blank" rel="noreferrer" className="block shrink-0">
-                    <img
-                      src={url}
-                      alt={`Partie ${index + 1} du devoir`}
-                      className={grade.copyLayout === 'horizontal' ? 'block h-[64vh] max-h-[760px] w-auto max-w-none object-contain' : 'block h-auto w-full object-contain'}
-                    />
-                  </a>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="border-t border-emerald-100 p-4">
-              {grade.copyUrls.map((url, index) => <a key={`${id}-${index}`} href={url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={url} alt={`Page ${index + 1} du devoir`} className="block w-full object-contain" /></a>)}
-            </div>
-          )
+          <div className="border-t border-emerald-100 bg-slate-900 p-3">
+            <ReconstructedCopyViewer
+              urls={grade.copyUrls}
+              label={grade.title || 'Devoir'}
+              layout={grade.copyLayout === 'horizontal' ? 'horizontal' : 'vertical'}
+              rotation={grade.copyRotation || 0}
+              openInNewTab
+            />
+          </div>
         )}
       </article>;
     })}</div>

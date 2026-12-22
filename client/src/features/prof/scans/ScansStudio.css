@@ -178,7 +178,7 @@
 .scan-grading-copy-preview { padding: 12px; border-radius: 18px; background: #0f172a; color: #fff; text-align: center; }
 .scan-grading-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; text-align: left; }
 .scan-grading-preview-head strong { margin: 0; font-size: .88rem; }
-.scan-preview-head-actions { display: flex; align-items: center; gap: 6px; }
+.scan-preview-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .scan-layout-chip { border: 1px solid rgba(255, 255, 255, .25); border-radius: 999px; padding: 5px 10px; background: rgba(255, 255, 255, .1); color: #e2e8f0; font-size: .72rem; font-weight: 900; cursor: pointer; }
 .scan-layout-chip.is-active { background: #4f46e5; border-color: #818cf8; color: #fff; }
 .scan-layout-chip:disabled { opacity: .5; cursor: wait; }
@@ -202,11 +202,6 @@
 .scan-large-preview { margin-top: 18px; padding: 14px; border: 3px solid #2563eb; border-radius: 22px; background: #0f172a; }
 .scan-large-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; color: #fff; }
 .scan-large-preview-head .scan-preview-close { width: 36px; height: 36px; border: 0; border-radius: 50%; background: #ef4444; color: #fff; font-weight: 900; cursor: pointer; }
-.scan-reconstructed-copy { display: flex; gap: 0; max-width: 100%; max-height: 74vh; margin: 0 auto; overflow: auto; -webkit-overflow-scrolling: touch; border-radius: 12px; background: #fff; }
-.scan-reconstructed-copy.is-vertical { width: min(100%, 1080px); flex-direction: column; align-items: stretch; }
-.scan-reconstructed-copy.is-horizontal { width: max-content; max-width: 100%; flex-direction: row; align-items: flex-start; flex-wrap: nowrap; }
-.scan-reconstructed-copy img { display: block; flex: 0 0 auto; width: 100%; max-width: 100%; height: auto; max-height: none; margin: 0; border-radius: 0; object-fit: contain; background: #fff; }
-.scan-reconstructed-copy.is-horizontal img { width: auto; max-width: none; height: min(66vh, 840px); }
 
 @media (max-width: 600px) {
     .scan-grading-overlay { padding: 0; }

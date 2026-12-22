@@ -28,6 +28,7 @@ const ScanSessionSchema = new mongoose.Schema({
         gradedAt: { type: Date, default: Date.now },
         copyUrls: { type: [String], default: [] },
         copyLayout: { type: String, default: 'vertical' },
+        copyRotation: { type: Number, default: 0 },
         copyIndex: { type: Number, default: null }
     }],
     status: { type: String, enum: ['OPEN', 'ARCHIVED'], default: 'OPEN' }

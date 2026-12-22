@@ -1,5 +1,6 @@
 // @signatures: ScansStudio, handleCapture, handleUploadQueue, handleLaunchCorrection, handleOpenResult
 import React, { useState, useEffect, useRef } from 'react';
+import ReconstructedCopyViewer, { formatCopyRotation, normalizeCopyRotation } from '../../../components/ReconstructedCopyViewer';
 import './ScansStudio.css';
 
 export default function ScansStudio({ user, globalClass, globalClassId, classes = [], launchIntent = null, correctionWorkspace = false, activeTerm = 1 }) {
@@ -561,16 +562,20 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
     };
     const clearAssetSelection = () => setSelectedAssetUrls([]);
 
-    const groupSelectedCopies = async (layout, targetSession = activeSession, explicitUrls = null) => {
+    const groupSelectedCopies = async (layout, targetSession = activeSession, explicitUrls = null, explicitRotation = null) => {
         const urlsToGroup = Array.isArray(explicitUrls) ? explicitUrls : selectedAssetUrls;
-        if (!targetSession?._id || urlsToGroup.length < 2) return;
+        const hasExplicitRotation = explicitRotation !== null && explicitRotation !== undefined;
+        if (!targetSession?._id || urlsToGroup.length < (hasExplicitRotation ? 1 : 2)) return;
         const selectedCount = urlsToGroup.length;
+        const targetRotation = hasExplicitRotation
+            ? normalizeCopyRotation(explicitRotation)
+            : (layout === 'vertical' ? 270 : 0);
         setGroupingCopies(true);
         try {
             const res = await fetch(`/api/scans/sessions/${targetSession._id}/copy-group`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ urls: urlsToGroup, layout })
+                body: JSON.stringify({ urls: urlsToGroup, layout, rotation: targetRotation })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || 'Regroupement impossible.');
@@ -583,11 +588,17 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             if (grouped) {
                 setPreviewAsset({
                     url: grouped.url,
-                    label: `${grouped.studentName || `Copie ${grouped.copyIndex}`} — copie reconstituée (${grouped.pageUrls?.length || selectedCount} photos)`
+                    label: (grouped.pageUrls?.length || selectedCount) > 1
+                        ? `${grouped.studentName || `Copie ${grouped.copyIndex}`} — copie reconstituée (${grouped.pageUrls?.length || selectedCount} photos)`
+                        : `${grouped.studentName || `Copie ${grouped.copyIndex}`} — feuille 1/1`
                 });
             }
             setSelectedAssetUrls([]);
-            setStatus(`${selectedCount} images regroupées en une copie ${layout === 'horizontal' ? 'horizontale' : 'verticale'}.`);
+            if (selectedCount >= 2) {
+                setStatus(`${selectedCount} images regroupées en une copie ${layout === 'horizontal' ? 'horizontale' : 'verticale'} (${formatCopyRotation(targetRotation)}).`);
+            } else {
+                setStatus(`Orientation de la copie mise à jour (${formatCopyRotation(targetRotation)}).`);
+            }
         } catch (e) {
             setStatus(e.message || 'Regroupement impossible.');
         } finally {
@@ -1516,13 +1527,14 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             return;
         }
         const visibleCopyLayout = visibleCopy?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+        const visibleCopyRotation = normalizeCopyRotation(visibleCopy?.rotation);
         const key = `${studentId}-${value}`;
         const previousSession = gradingSession;
         const now = new Date().toISOString();
         const optimisticGrades = [...(gradingSession.manualGrades || [])];
         const existingIndex = optimisticGrades.findIndex((row) => String(row.studentId?._id || row.studentId) === String(studentId));
-        if (existingIndex >= 0) optimisticGrades[existingIndex] = { ...optimisticGrades[existingIndex], value, gradedAt: now, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyIndex: visibleCopy.copyIndex };
-        else optimisticGrades.push({ studentId, value, gradedAt: now, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyIndex: visibleCopy.copyIndex });
+        if (existingIndex >= 0) optimisticGrades[existingIndex] = { ...optimisticGrades[existingIndex], value, gradedAt: now, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyRotation: visibleCopyRotation, copyIndex: visibleCopy.copyIndex };
+        else optimisticGrades.push({ studentId, value, gradedAt: now, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyRotation: visibleCopyRotation, copyIndex: visibleCopy.copyIndex });
         const optimisticSession = { ...gradingSession, manualGrades: optimisticGrades };
         setGradingSession(optimisticSession);
         setSessions((current) => current.map((row) => row._id === optimisticSession._id ? optimisticSession : row));
@@ -1531,7 +1543,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             const res = await fetch(`/api/scans/sessions/${gradingSession._id}/manual-grade`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ studentId, value, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyIndex: visibleCopy.copyIndex })
+                body: JSON.stringify({ studentId, value, copyUrls: visibleCopyUrls, copyLayout: visibleCopyLayout, copyRotation: visibleCopyRotation, copyIndex: visibleCopy.copyIndex })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.error || "La note n'a pas été enregistrée.");
@@ -2135,23 +2147,37 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                     const previewGroup = getGroupedCopies(session).find((group) => group.url === previewAsset.url || (group.pageUrls || []).includes(previewAsset.url));
                                     const previewUrls = previewGroup?.pageUrls?.length ? previewGroup.pageUrls : [previewAsset.url];
                                     const previewLayout = previewGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+                                    const previewRotation = normalizeCopyRotation(previewGroup?.rotation);
                                     return (
                                         <section className="scan-large-preview" aria-label="Aperçu de l'image sélectionnée">
                                             <div className="scan-large-preview-head">
-                                                <strong>🔎 {previewUrls.length > 1 ? `${previewGroup?.studentName || `Copie ${previewGroup?.copyIndex}`} — ${previewUrls.length} photos (${previewLayout === 'horizontal' ? '↔ horizontal' : '↕ vertical'})` : previewAsset.label}</strong>
+                                                <strong>
+                                                    🔎 {previewUrls.length > 1
+                                                        ? `${previewGroup?.studentName || `Copie ${previewGroup?.copyIndex}`} — ${previewUrls.length} photos (${previewLayout === 'horizontal' ? '↔ horizontal' : '↕ vertical'}${previewRotation ? ` · ${formatCopyRotation(previewRotation)}` : ''})`
+                                                        : `${previewAsset.label}${previewRotation ? ` (${formatCopyRotation(previewRotation)})` : ''}`}
+                                                </strong>
                                                 <div className="scan-preview-head-actions">
                                                     {view !== 'sujets' && previewUrls.length > 1 && (
                                                         <>
-                                                            <button type="button" className={`scan-layout-chip ${previewLayout === 'vertical' ? 'is-active' : ''}`} disabled={groupingCopies} onClick={() => groupSelectedCopies('vertical', session, previewUrls)}>↕ Vertical</button>
-                                                            <button type="button" className={`scan-layout-chip ${previewLayout === 'horizontal' ? 'is-active' : ''}`} disabled={groupingCopies} onClick={() => groupSelectedCopies('horizontal', session, previewUrls)}>↔ Horizontal</button>
+                                                            <button type="button" className={`scan-layout-chip ${previewLayout === 'vertical' ? 'is-active' : ''}`} disabled={groupingCopies} onClick={() => groupSelectedCopies('vertical', session, previewUrls, 270)}>↕ Vertical</button>
+                                                            <button type="button" className={`scan-layout-chip ${previewLayout === 'horizontal' ? 'is-active' : ''}`} disabled={groupingCopies} onClick={() => groupSelectedCopies('horizontal', session, previewUrls, 0)}>↔ Horizontal</button>
+                                                        </>
+                                                    )}
+                                                    {view !== 'sujets' && (
+                                                        <>
+                                                            <button type="button" className="scan-layout-chip" disabled={groupingCopies} title="Pivoter de 90° vers la gauche" onClick={() => groupSelectedCopies(previewLayout, session, previewUrls, normalizeCopyRotation(previewRotation - 90))}>↺ -90°</button>
+                                                            <button type="button" className="scan-layout-chip" disabled={groupingCopies} title="Pivoter de 90° vers la droite" onClick={() => groupSelectedCopies(previewLayout, session, previewUrls, normalizeCopyRotation(previewRotation + 90))}>↻ +90°</button>
                                                         </>
                                                     )}
                                                     <button type="button" className="scan-preview-close" onClick={() => setPreviewAsset(null)} aria-label="Fermer l'aperçu">✕</button>
                                                 </div>
                                             </div>
-                                            <div className={`scan-reconstructed-copy ${previewLayout === 'horizontal' ? 'is-horizontal' : 'is-vertical'}`}>
-                                                {previewUrls.map((url, index) => <img key={`${url}-${index}`} src={url} alt={`${previewAsset.label} — partie ${index + 1}`} />)}
-                                            </div>
+                                            <ReconstructedCopyViewer
+                                                urls={previewUrls}
+                                                label={previewAsset.label}
+                                                layout={previewLayout}
+                                                rotation={previewRotation}
+                                            />
                                         </section>
                                     );
                                 })()}
@@ -2799,12 +2825,19 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                 ? activePreviewGroup.pageUrls
                                 : (previewAsset?.url ? [previewAsset.url] : []);
                             const activeLayout = activePreviewGroup?.layout === 'horizontal' ? 'horizontal' : 'vertical';
+                            const activeRotation = normalizeCopyRotation(activePreviewGroup?.rotation);
                             const canGroupSelection = selectedAssetUrls.length >= 2;
                             const canSwitchActiveLayout = !canGroupSelection && previewUrls.length > 1;
                             const canOrient = canGroupSelection || canSwitchActiveLayout;
                             const handleApplyOrientation = (layout) => {
-                                if (canGroupSelection) return groupSelectedCopies(layout, gradingSession);
-                                if (canSwitchActiveLayout) return groupSelectedCopies(layout, gradingSession, previewUrls);
+                                const defaultRotation = layout === 'vertical' ? 270 : 0;
+                                if (canGroupSelection) return groupSelectedCopies(layout, gradingSession, null, defaultRotation);
+                                if (canSwitchActiveLayout) return groupSelectedCopies(layout, gradingSession, previewUrls, defaultRotation);
+                            };
+                            const handleRotatePreview = (delta) => {
+                                if (previewUrls.length === 0) return;
+                                const nextAngle = normalizeCopyRotation(activeRotation + delta);
+                                return groupSelectedCopies(activeLayout, gradingSession, previewUrls, nextAngle);
                             };
                             return (
                                 <div className="scan-grading-copies">
@@ -2813,7 +2846,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             {canGroupSelection
                                                 ? `${selectedAssetUrls.length} images sélectionnées — choisis le sens de reconstitution :`
                                                 : canSwitchActiveLayout
-                                                    ? `Copie #${activePreviewGroup.copyIndex} reconstituée (${previewUrls.length} photos · ${activeLayout === 'horizontal' ? 'horizontale' : 'verticale'})`
+                                                    ? `Copie #${activePreviewGroup.copyIndex} reconstituée (${previewUrls.length} photos · ${activeLayout === 'horizontal' ? 'horizontale' : 'verticale'}${activeRotation ? ` · ${formatCopyRotation(activeRotation)}` : ''})`
                                                     : 'Shift + clic (ou bouton +) sur plusieurs photos pour les assembler en une seule copie.'}
                                         </span>
                                         <div className="scan-grading-group-actions">
@@ -2821,7 +2854,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 type="button"
                                                 className={canSwitchActiveLayout && activeLayout === 'vertical' ? 'is-current-layout' : ''}
                                                 disabled={groupingCopies || !canOrient}
-                                                title={canOrient ? 'Reconstituer la copie à la verticale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
+                                                title={canOrient ? 'Pivoter à la verticale et empiler en défilement continu' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
                                                 onClick={() => handleApplyOrientation('vertical')}
                                             >
                                                 ↕ Vertical
@@ -2830,12 +2863,12 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                                 type="button"
                                                 className={canSwitchActiveLayout && activeLayout === 'horizontal' ? 'is-current-layout' : ''}
                                                 disabled={groupingCopies || !canOrient}
-                                                title={canOrient ? 'Reconstituer la copie à l’horizontale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
+                                                title={canOrient ? 'Reconstituer côte à côte à l’horizontale' : 'Sélectionne au moins 2 images avec Shift + clic ou +'}
                                                 onClick={() => handleApplyOrientation('horizontal')}
                                             >
                                                 ↔ Horizontal
                                             </button>
-                                            {activePreviewGroup?.manualGroupId && !canGroupSelection && (
+                                            {activePreviewGroup?.manualGroupId && previewUrls.length > 1 && !canGroupSelection && (
                                                 <button
                                                     type="button"
                                                     className="ungroup"
@@ -2923,35 +2956,56 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                             <div className="scan-grading-preview-head">
                                                 <strong>
                                                     {previewUrls.length > 1
-                                                        ? `${activePreviewGroup?.studentName || `Copie ${activePreviewGroup?.copyIndex}`} — ${previewUrls.length} photos reconstituées (${activeLayout === 'horizontal' ? '↔ horizontal' : '↕ vertical'})`
-                                                        : previewAsset.label}
+                                                        ? `${activePreviewGroup?.studentName || `Copie ${activePreviewGroup?.copyIndex}`} — ${previewUrls.length} photos reconstituées (${activeLayout === 'horizontal' ? '↔ horizontal' : '↕ vertical'}${activeRotation ? ` · ${formatCopyRotation(activeRotation)}` : ''})`
+                                                        : `${previewAsset.label}${activeRotation ? ` (${formatCopyRotation(activeRotation)})` : ''}`}
                                                 </strong>
-                                                {previewUrls.length > 1 && (
-                                                    <div className="scan-preview-head-actions">
-                                                        <button
-                                                            type="button"
-                                                            className={`scan-layout-chip ${activeLayout === 'vertical' ? 'is-active' : ''}`}
-                                                            disabled={groupingCopies}
-                                                            onClick={() => groupSelectedCopies('vertical', gradingSession, previewUrls)}
-                                                        >
-                                                            ↕ Vertical
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            className={`scan-layout-chip ${activeLayout === 'horizontal' ? 'is-active' : ''}`}
-                                                            disabled={groupingCopies}
-                                                            onClick={() => groupSelectedCopies('horizontal', gradingSession, previewUrls)}
-                                                        >
-                                                            ↔ Horizontal
-                                                        </button>
-                                                    </div>
-                                                )}
+                                                <div className="scan-preview-head-actions">
+                                                    {previewUrls.length > 1 && (
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                className={`scan-layout-chip ${activeLayout === 'vertical' ? 'is-active' : ''}`}
+                                                                disabled={groupingCopies}
+                                                                onClick={() => groupSelectedCopies('vertical', gradingSession, previewUrls, 270)}
+                                                            >
+                                                                ↕ Vertical
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className={`scan-layout-chip ${activeLayout === 'horizontal' ? 'is-active' : ''}`}
+                                                                disabled={groupingCopies}
+                                                                onClick={() => groupSelectedCopies('horizontal', gradingSession, previewUrls, 0)}
+                                                            >
+                                                                ↔ Horizontal
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        className="scan-layout-chip"
+                                                        disabled={groupingCopies}
+                                                        title="Pivoter de 90° vers la gauche"
+                                                        onClick={() => handleRotatePreview(-90)}
+                                                    >
+                                                        ↺ -90°
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="scan-layout-chip"
+                                                        disabled={groupingCopies}
+                                                        title="Pivoter de 90° vers la droite"
+                                                        onClick={() => handleRotatePreview(90)}
+                                                    >
+                                                        ↻ +90°
+                                                    </button>
+                                                </div>
                                             </div>
-                                            <div className={`scan-reconstructed-copy ${activeLayout === 'horizontal' ? 'is-horizontal' : 'is-vertical'}`}>
-                                                {previewUrls.map((url, index) => (
-                                                    <img key={`${url}-${index}`} src={url} alt={`${previewAsset.label} — partie ${index + 1}`} />
-                                                ))}
-                                            </div>
+                                            <ReconstructedCopyViewer
+                                                urls={previewUrls}
+                                                label={previewAsset.label}
+                                                layout={activeLayout}
+                                                rotation={activeRotation}
+                                            />
                                         </div>
                                     ) : (
                                         <div className="scan-grading-copy-hint">Clique sur une copie pour l'afficher en grand avant de noter.</div>
