@@ -191,7 +191,18 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         return primary ? [primary] : [];
     };
 
+    const sessionLoadVersion = useRef(0);
+    const applySavedSubjectLinks = (sessionId, subjectUrls) => {
+        sessionLoadVersion.current += 1;
+        const update = (session) => (
+            String(session?._id || '') === String(sessionId) ? { ...session, subjectUrls } : session
+        );
+        setSessions((prev) => prev.map(update));
+        setActiveSession(update);
+    };
+
     const loadSessions = async () => {
+        const version = ++sessionLoadVersion.current;
         const params = new URLSearchParams();
         if (teacherId) params.set('teacherId', teacherId);
         if (normalizedGlobalClassId) params.set('syncClassId', normalizedGlobalClassId);
@@ -199,6 +210,8 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         params.set('includeUnassigned', '1');
         const res = await fetch(`/api/scans/sessions?${params.toString()}`);
         const data = await res.json();
+        if (!res.ok || !Array.isArray(data)) throw new Error('Impossible d’actualiser les sessions.');
+        if (version !== sessionLoadVersion.current) return data;
         setSessions(data);
         setIaDraftBySession(prev => {
             const next = { ...prev };
@@ -227,13 +240,16 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             });
             return next;
         });
-        if (activeSession) {
-            const updated = data.find(s => s._id === activeSession._id);
-            setActiveSession(updated);
-        }
+        setActiveSession((current) => {
+            if (!current) return current;
+            return data.find((session) => String(session._id) === String(current._id)) || current;
+        });
+        return data;
     };
 
-    useEffect(() => { loadSessions(); }, [teacherId, normalizedGlobalClassId, isDesktopMode, activeTerm]);
+    useEffect(() => {
+        loadSessions().catch((error) => setStatus(error.message));
+    }, [teacherId, normalizedGlobalClassId, isDesktopMode, activeTerm]);
     useEffect(() => { localQueueRef.current = localQueue; }, [localQueue]);
     useEffect(() => {
         if (!correctionProgress?.active) return undefined;
@@ -402,7 +418,10 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
             }
             const url = URL.createObjectURL(blob);
             const id = Date.now() + Math.floor(Math.random() * 1000);
-            const item = { blob, url, id, status: view === 'scan' ? 'pending' : 'draft' };
+            const item = {
+                blob, url, id, sessionId: activeSession?._id, type: view === 'sujets' ? 'SUBJECT' : 'COPY',
+                status: view === 'scan' ? 'pending' : 'draft'
+            };
             setLocalQueue(prev => [...prev, item]);
             if (view === 'scan' && batchScan) {
                 void uploadBatchPage(item);
@@ -490,7 +509,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         formData.append('sessionId', sessionId);
         formData.append('type', type);
         try {
-            await fetch('/api/scans/upload', { method: 'POST', body: formData });
+            const res = await fetch('/api/scans/upload', { method: 'POST', body: formData });
+            const result = await res.json().catch(() => ({}));
+            if (!res.ok || !result.url) throw new Error(result.error || 'Le fichier n’a pas été enregistré.');
             URL.revokeObjectURL(item.url);
             setLocalQueue(prev => prev.filter(x => x.id !== id));
             await loadSessions();
@@ -504,26 +525,42 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         }
     };
 
-    const handleUploadQueue = async () => {
-        if (localQueue.length === 0) return;
+    const queueForSession = (sessionId, type) => localQueue.filter((item) =>
+        String(item.sessionId) === String(sessionId) && item.type === type
+    );
+
+    const handleUploadQueue = async (session, type) => {
+        const items = queueForSession(session._id, type).filter((item) => item.status !== 'uploading');
+        if (!items.length) return;
         setLoading(true);
-        setStatus("Téléchargement vers le Drive...");
-        const type = view === 'sujets' ? 'SUBJECT' : 'COPY';
-
-        for (const item of localQueue) {
-            if (item.status === 'uploading') continue;
-            const formData = new FormData();
-            formData.append('file', item.blob, `scan_${Date.now()}.jpg`);
-            formData.append('sessionId', activeSession._id);
-            formData.append('type', type);
-            await fetch('/api/scans/upload', { method: 'POST', body: formData });
-            URL.revokeObjectURL(item.url);
+        setStatus("Enregistrement des fichiers…");
+        try {
+            let uploadedSubject = false;
+            for (const item of items) {
+                if (queueTimersRef.current[item.id]) {
+                    clearTimeout(queueTimersRef.current[item.id]);
+                    delete queueTimersRef.current[item.id];
+                }
+                const result = await uploadSessionFile(session._id, item.blob, type, `scan_${item.id}.jpg`);
+                if (type === 'SUBJECT') {
+                    if (Array.isArray(result.subjectUrls)) applySavedSubjectLinks(session._id, result.subjectUrls);
+                    uploadedSubject = true;
+                }
+                URL.revokeObjectURL(item.url);
+                setLocalQueue((previous) => previous.filter((row) => row.id !== item.id));
+            }
+            const fresh = (await loadSessions()).find((row) => String(row._id) === String(session._id));
+            if (uploadedSubject) {
+                if (!hasSessionSubject(fresh)) throw new Error("Le sujet n’apparaît pas encore sur cette session.");
+                setStatus("Sujet rattaché à cette session.");
+                await handleGenerateAnswerKey(fresh, { force: true });
+            } else setStatus("Copies enregistrées.");
+        } catch (error) {
+            setStatus(error.message);
+            alert(error.message);
+        } finally {
+            setLoading(false);
         }
-
-        setLocalQueue([]);
-        await loadSessions();
-        setLoading(false);
-        setView('list');
     };
 
     const handleRemoveQueued = (id) => {
@@ -566,27 +603,30 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         try { correctionAbortRef.current?.abort(); } catch (_) {}
     };
 
+    const uploadSessionFile = async (sessionId, file, type, name) => {
+        const formData = new FormData();
+        formData.append('file', file, name);
+        formData.append('sessionId', sessionId);
+        formData.append('type', type);
+        const res = await fetch('/api/scans/upload', { method: 'POST', body: formData });
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok || !result.url) throw new Error(result.error || "Le rattachement du fichier n’a pas été confirmé.");
+        return result;
+    };
+
     const handleUploadSubjectFiles = async (sessionId, fileList) => {
         const files = Array.from(fileList || []).filter(Boolean);
         if (!sessionId || files.length === 0) return;
         setSubjectUploadingId(String(sessionId));
         try {
             for (const file of files) {
-                const formData = new FormData();
-                formData.append('file', file, file.name || `sujet_${Date.now()}.jpg`);
-                formData.append('sessionId', sessionId);
-                formData.append('type', 'SUBJECT');
-                const res = await fetch('/api/scans/upload', { method: 'POST', body: formData });
-                if (!res.ok) {
-                    const errData = await res.json().catch(() => ({}));
-                    throw new Error(errData?.error || 'Erreur envoi sujet');
-                }
+                const result = await uploadSessionFile(sessionId, file, 'SUBJECT', file.name || `sujet_${Date.now()}.jpg`);
+                if (Array.isArray(result.subjectUrls)) applySavedSubjectLinks(sessionId, result.subjectUrls);
             }
-            await loadSessions();
-            const targetSession = sessions.find((item) => String(item?._id) === String(sessionId))
-                || (String(activeSession?._id || '') === String(sessionId) ? activeSession : null)
-                || { _id: sessionId, className: globalClass || '' };
-            await handleGenerateAnswerKey(targetSession, { force: true });
+            const fresh = (await loadSessions()).find((session) => String(session._id) === String(sessionId));
+            if (!hasSessionSubject(fresh)) throw new Error("Le sujet n’apparaît pas encore sur cette session.");
+            setStatus("Sujet rattaché à cette session.");
+            await handleGenerateAnswerKey(fresh, { force: true });
         } catch (e) {
             alert(e?.message || "Impossible d'envoyer le sujet.");
         } finally {
@@ -1542,7 +1582,9 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
         setCollapsedSessions(prev => ({ ...prev, [sessionId]: !prev[sessionId] }));
     };
     const renderWorkspace = (session) => {
-        const uploaded = view === 'sujets' ? (session.subjectUrls || []) : (session.copyUrls || []);
+        const assetType = view === 'sujets' ? 'SUBJECT' : 'COPY';
+        const visibleQueue = queueForSession(session._id, assetType);
+        const uploaded = assetType === 'SUBJECT' ? (session.subjectUrls || []) : (session.copyUrls || []);
         const showingResultDetail = Boolean(activeResult && !workspaceCollapsed);
         const sessionHasSubject = hasSessionSubject(session);
         const sessionSubjectCount = Array.isArray(session.subjectUrls) ? session.subjectUrls.length : 0;
@@ -1711,8 +1753,10 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                             </>
                         ) : <button onClick={() => { setView('list'); setActiveSession(null); setWorkspaceCollapsed(false); }} className="act-btn btn-delete">✕</button>}
                     </div>
-                    {localQueue.length > 0 && (
-                        <button onClick={handleUploadQueue} className="ws-save-btn">SAUVEGARDER ({localQueue.length})</button>
+                    {!batchScan && visibleQueue.length > 0 && (
+                        <button type="button" disabled={loading} onClick={() => void handleUploadQueue(session, assetType)} className="ws-save-btn">
+                            SAUVEGARDER ({visibleQueue.length})
+                        </button>
                     )}
                 </div>
                 )}
@@ -1905,7 +1949,7 @@ export default function ScansStudio({ user, globalClass, globalClassId, classes 
                                     {localQueue.length === 0 && view === 'scan' && (
                                         <div className="capture-empty">Les captures apparaissent ici avant envoi.</div>
                                     )}
-                                    {localQueue.map(img => (
+                                    {visibleQueue.map(img => (
                                         <div key={img.id} className="capture-thumb">
                                             <img src={img.url} />
                                             <button onClick={() => handleRemoveQueued(img.id)} className="thumb-del">✕</button>
